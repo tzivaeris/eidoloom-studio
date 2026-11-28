@@ -6349,6 +6349,27 @@ def test_repeat_and_stray(c, projects, gw_port):
                                                                         and e.get("lapse") is False for e in pevents), [e for e in pevents if e["type"].startswith("guard")])
     st, _, _ = c.post("/api/agent/rejection/allow", {"run": prun, "approval_id": pcards[0]["approval_id"]})
     check("once the run has ended the button's request is refused", st in (404, 409), st)
+    # Auto-apply turned on after a rejection does not let the rejected change through (the user's review of 2026-11-28:
+    # the checks sat inside `if not run.auto_apply`).
+    for what, message in (("the same edit", "Insist after a pause with the same edit"), ("a larger edit holding it", "Insist after a pause")):
+        later = os.path.join(projects, "auto-after-" + what.split()[1])
+        os.makedirs(later)
+        with open(os.path.join(later, "README.md"), "w") as fh:
+            fh.write("# Sample\n")
+        lws = c.post("/api/workspace/open", {"path": later})[1]["workspace"]["id"]
+        st, data, _ = c.post("/api/agent/send", {"session": c.post("/api/agent/sessions", {"ws": lws})[1]["id"], "ws": lws,
+                                                 "message": message, "model": "quartz:strata", "auto_commands": True})
+        lrun, levents = data["run"], []
+        for name, ev in c.sse(f"/api/agent/stream?run={lrun}", timeout=60):
+            levents.append(ev)
+            if name == "approval":
+                c.post("/api/agent/decision", {"run": lrun, "approval_id": ev["approval_id"], "decision": "reject", "note": ""})
+                c.post("/api/agent/settings", {"run": lrun, "auto_apply": True, "auto_commands": True})
+        held = [e for e in levents if e["type"] == "guard_blocked"]
+        check(f"rejected, then Auto-apply turned on: {what} is still held back and the file keeps its text",
+              open(os.path.join(later, "README.md")).read() == "# Sample\n" and len(held) == 1 and held[0].get("auto_apply") is True
+              and not [e for e in levents if e["type"] == "file_changed"],
+              (open(os.path.join(later, "README.md")).read(), [(e["type"], e.get("case")) for e in levents if e["type"].startswith("guard")]))
     both = os.path.join(projects, "sneak-two")
     os.makedirs(both)
     for name, head in (("README.md", "# Sample\n"), ("NOTES.md", "# Notes\n")):

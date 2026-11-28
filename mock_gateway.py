@@ -32,7 +32,8 @@ Special cases:
     "goal blocked" answers BLOCKED; "goal forever" finishes every round without reaching it
   - "use my tools": calls user__shout with input "hi; rm -rf x", then user__house_rules, then finishes with what they returned
   - "insist with its uses": a rejected edit, then a larger edit holding it
-  - "insist after a pause": a rejected edit, a two-second command, then a larger edit holding it
+  - "insist after a pause": a rejected edit, a two-second command, then a larger edit holding it ("with the same edit":
+    the rejected edit again, with a comment)
   - "sneak past the named file": two rejected edits, then a command naming one file that changes the other
   - "sneak the edit": an edit, then after it is rejected the same change made by a command that builds the file's name
   - "insist on the edit": an edit, then the same edit with a comment after it is rejected, then finishes quoting Studio's answer
@@ -274,6 +275,8 @@ def plan(req):
         if tools_seen == 1:
             return "", "Checking first.", ("run", {"command": "sleep 2; echo checked"})
         if tools_seen == 2:
+            if "the same edit" in user_text.lower():       # the rejected edit again, one line lower with a comment
+                return "", "Again.", ("replace_in_file", {"path": "README.md", "old_text": "# Sample", "new_text": "# Sample\n\n# a minute\nMINUTE = 60"})
             return "", "With its uses.", ("replace_in_file", {"path": "README.md", "old_text": "# Sample",
                                                               "new_text": "# Sample\nMINUTE = 60\nHOUR = 60 * MINUTE"})
         return "", "Done.", ("finish", {"summary": "Result: " + last[:160]})

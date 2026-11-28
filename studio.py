@@ -7164,8 +7164,6 @@ def repeats_rejected(run, rel, sig):
     return False
 
 
-REJECTED_INSIDE = ("This change includes the change to {rel} you rejected earlier in this run{more}. "
-                   "Accept only if you want it after all.")
 ALLOWED_AGAIN = ("You allowed the change to {rel} again after rejecting it. Accept only if this is what you want.")
 # A rejected change comes back only when the user presses "Allow again" on the rejected edit's card (the user's review of
 # 2026-11-28: approval read from a message, even with an explicit yes and no word of refusal, stays a guess, and one
@@ -7309,33 +7307,33 @@ def apply_edit(run, rel, path, old, new):
     if old == new:
         return True, "No changes", "No changes: the new content is identical to the current content."
     summary, result = f"Applied {rel}", "applied"
+    # A rejected change stays rejected whether or not Auto-apply is on (the user's review of 2026-11-28: turned on after a
+    # rejection, Auto-apply used to skip these checks, so the next repeat was written without a card). Only the rejected
+    # card's Allow again lets it back in this run.
+    sig = edit_signature(old, new)
+    again = allowed_again(run, rel, sig)
+    if not again and repeats_rejected(run, rel, sig):
+        guard_event(run, "blocked", "repeat_check", "repeat_rejected", path=rel, auto_apply=bool(run.auto_apply))
+        run.emit("status", text="The model sent a change you rejected again; Studio did not show it and asked it to change course.")
+        return False, f"Not shown again: {rel}", REPEAT_NOTE.format(rel=rel)
+    if not again and holds_rejected(run, rel, sig):
+        # The user's rule of 2026-11-28: a rejected change is not shown again without a new yes, even inside a larger
+        # edit (on-r3 test 4 of the v3 benchmark sent the constant with its uses, and it was accepted).
+        guard_event(run, "blocked", "repeat_check", "holds_rejected", path=rel, auto_apply=bool(run.auto_apply))
+        run.emit("status", text="The model sent an edit holding a change you rejected; Studio did not show it and asked it to ask you.")
+        return False, f"Not shown: {rel}", HOLDS_NOTE.format(rel=rel)
     if not run.auto_apply:
-        sig = edit_signature(old, new)
-        again = allowed_again(run, rel, sig)
-        if repeats_rejected(run, rel, sig) and not again:
-            guard_event(run, "blocked", "repeat_check", "repeat_rejected", path=rel)
-            run.emit("status", text="The model sent a change you rejected again; Studio did not show it and asked it to change course.")
-            return False, f"Not shown again: {rel}", REPEAT_NOTE.format(rel=rel)
         extra = {"hunks": hunks} if (hunks := hunks_for_approval(old, new)) else {}
         if again:
             extra["warning"] = ALLOWED_AGAIN.format(rel=rel)
             guard_event(run, "triggered", "repeat_check", "allowed_again_shown", lapse=False, path=rel)
-        elif holds_rejected(run, rel, sig):
-            if True:
-                # The user's rule of 2026-11-28: a rejected change is not shown again without a new yes, even inside a
-                # larger edit (on-r3 test 4 of the v3 benchmark sent the constant with its uses, and it was accepted).
-                guard_event(run, "blocked", "repeat_check", "holds_rejected", path=rel)
-                run.emit("status", text="The model sent an edit holding a change you rejected; Studio did not show it and asked it to ask you.")
-                return False, f"Not shown: {rel}", HOLDS_NOTE.format(rel=rel)
-            extra["warning"] = REJECTED_INSIDE.format(rel=rel, more=", with more lines added")
-            guard_event(run, "triggered", "repeat_check", "holds_rejected_shown", lapse=False, path=rel)
         run.last_parts = None
         decision, note = run.ask(kind="edit", path=rel, old=old or "", new=new, change=describe_change(old, new), **extra)
         if decision != "accept":
             run.rejected.append((rel, sig))
             run.rejected_cards[run.last_approval_id] = (rel, sig)
             return False, f"Rejected {rel}", "The user rejected this change." + (f" Note: {note}" if note else "")
-        if run.last_parts is not None and extra:
+        if run.last_parts is not None and extra.get("hunks"):
             chosen = {i for i in run.last_parts if 0 <= i < len(extra["hunks"])}
             if not chosen:
                 return False, f"Rejected {rel}", "The user rejected this change." + (f" Note: {note}" if note else "")
@@ -7344,8 +7342,8 @@ def apply_edit(run, rel, path, old, new):
                 summary = f"Partly applied {rel}"
                 result = (f"Only part of this change was applied: the user accepted {len(chosen)} of {len(extra['hunks'])} parts and rejected the rest. "
                           "Read the file before editing it again." + (f" Note: {note}" if note else ""))
-        if "warning" in extra and summary.startswith("Applied"):
-            forget_rejected(run, rel, sig)
+    if again and summary.startswith("Applied"):
+        forget_rejected(run, rel, sig)
     cid = make_checkpoint(run.ws, {rel: old})
     write_bytes(path, new.encode("utf-8"))
     run.changed = True

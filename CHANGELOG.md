@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **A rejected change stays rejected under Auto-apply**: turning Auto-apply on after rejecting an edit no longer lets
+  the agent's next try at that change through without a card.
 - **Allow again**: a change you rejected comes back in the same run only when you press Allow again on its card. Words
   in a message, even a plain yes, no longer count, since one message can say yes to one change and no to another. The
   choice is recorded in the chat.
