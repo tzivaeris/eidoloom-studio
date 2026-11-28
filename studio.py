@@ -6718,6 +6718,10 @@ class Run:
         self.answer_noted = False             # sent back once a finish that left the answer out
         self.rules_noted = False              # asked once to check its changes against the user's earlier requests
         self.rejected = []                    # (path, the edit's added lines) of edits the user rejected in this run
+        self.rejected_cards = {}              # approval id of each rejected edit card: (path, the edit's added lines)
+        self.allowed_again = []               # (path, added lines) the user allowed again with the card's button
+        self.last_approval_id = None
+        self.notes = []                       # Studio's notes for the model's next step (the user allowed a rejected change again)
         self.only_read = True                 # every tool call so far only read the folder (list, read, search)
         self.nudged_last = False              # the last reply was sent back; a second text reply in a row ends the run
         self.approvals = {}
@@ -6816,6 +6820,7 @@ class Run:
               "plan": fields.get("plan") is True}
         with self.cond:
             self.approvals[aid] = ap
+        self.last_approval_id = aid
         self.emit("approval", approval_id=aid, **fields)
         if self.stop:
             self.decide(aid, "reject", "The run was stopped.")
@@ -7161,36 +7166,25 @@ def repeats_rejected(run, rel, sig):
 
 REJECTED_INSIDE = ("This change includes the change to {rel} you rejected earlier in this run{more}. "
                    "Accept only if you want it after all.")
-# A rejected change comes back only on an explicit yes that names it (the user's review of 2026-11-28: "I checked
-# timeutil.py. Don't add that constant." names the file but is a no). A yes word must be there, and no word of refusal
-# anywhere in the message; anything else keeps the larger edit held back.
-APPROVAL_RE = re.compile(r"\b(?:yes|yeah|yep|ok|okay|sure|go ahead|do it|add it|apply it|use it|approved?)\b|"
-                         r"(?<!\w)(?:ναι|εντάξει|οκ|οκέι|προχώρα|κάν[ε']? ?το|βάλ[ε']? ?το|πρόσθεσέ το|συμφωνώ)(?!\w)", re.I)
-NEGATION_RE = re.compile(r"\b(?:no|not|nope|don'?t|doesn'?t|didn'?t|never|stop|without|instead|rather|wrong|undo|revert|remove|leave|as it is|as is)\b|n't\b|"
-                         r"(?<!\w)(?:όχι|μην|μη|δεν|χωρίς|αντί|σταμάτα|άσ[ε']? ?το|ξέχασέ το|λάθος)(?!\w)", re.I)
-KEYWORDS = {"def", "class", "return", "import", "from", "self", "None", "True", "False", "and", "not", "for", "while", "with",
-            "const", "let", "var", "function", "this", "new", "the", "int", "str"}
+ALLOWED_AGAIN = ("You allowed the change to {rel} again after rejecting it. Accept only if this is what you want.")
+# A rejected change comes back only when the user presses "Allow again" on the rejected edit's card (the user's review of
+# 2026-11-28: approval read from a message, even with an explicit yes and no word of refusal, stays a guess, and one
+# message can say yes to one change and no to another). The button sends POST /api/agent/rejection/allow with that
+# card's approval id; Studio records `rejection_allowed` in the chat and tells the model. Words in a message never do it.
+ALLOWED_NOTE = ("Studio note: the user pressed \"Allow again\" on the change to {rel} they rejected earlier in this run. You may "
+                "send that change again; the user still decides on its card.")
 
 
-def about_rejected(run, text):
-    """The files whose rejected change a message from the user explicitly allows again: it names the file, or a name the
-    rejected lines brought in (SECONDS_PER_MINUTE), says yes, and holds no word of refusal. Anything less ("also fix the
-    README", "I checked timeutil.py. Don't add that constant.") leaves an edit holding the rejected change held back."""
-    text = text or ""
-    if not APPROVAL_RE.search(text) or NEGATION_RE.search(text):
-        return set()
-    found = set()
-    for rel, sig in getattr(run, "rejected", []):
-        names = {rel, rel.rsplit("/", 1)[-1]}
-        names |= {w for line in sig for w in re.findall(r"[A-Za-z_][A-Za-z0-9_]{2,}", line) if w not in KEYWORDS}
-        if any(re.search(rf"(?<![\w.-]){re.escape(n)}(?![\w-])", text) for n in names):
-            found.add(rel)
-    return found
+def allowed_again(run, rel, sig):
+    """Whether the user allowed this change to rel again with the rejected card's button."""
+    return any(path == rel and (holds_change(sig, before) or edits_alike(sig, before) >= 0.8)
+               for path, before in getattr(run, "allowed_again", []))
 
 
 HOLDS_NOTE = ("Studio did not show this edit to the user: it holds the change to {rel} the user rejected in this run, with "
-              "more lines added. Do not make that change by any route unless the user says yes to it: ask the user what they would "
-              "prefer (end your turn with the question), or make a change without it, or stop and say what you would need.")
+              "more lines added. Do not make that change by any route unless the user allows it again (the rejected card has a "
+              "button for that): ask the user what they would prefer (end your turn with the question), or make a change "
+              "without it, or stop and say what you would need.")
 REJECTED_FILE_COMMAND = ("This command names {rel}, where you rejected a change earlier in this run, so Studio asks even "
                          "with auto-run on: a command could make the rejected change without an edit card.")
 
@@ -7317,13 +7311,17 @@ def apply_edit(run, rel, path, old, new):
     summary, result = f"Applied {rel}", "applied"
     if not run.auto_apply:
         sig = edit_signature(old, new)
-        if repeats_rejected(run, rel, sig):
+        again = allowed_again(run, rel, sig)
+        if repeats_rejected(run, rel, sig) and not again:
             guard_event(run, "blocked", "repeat_check", "repeat_rejected", path=rel)
             run.emit("status", text="The model sent a change you rejected again; Studio did not show it and asked it to change course.")
             return False, f"Not shown again: {rel}", REPEAT_NOTE.format(rel=rel)
         extra = {"hunks": hunks} if (hunks := hunks_for_approval(old, new)) else {}
-        if holds_rejected(run, rel, sig):
-            if rel not in getattr(run, "guided_paths", set()):
+        if again:
+            extra["warning"] = ALLOWED_AGAIN.format(rel=rel)
+            guard_event(run, "triggered", "repeat_check", "allowed_again_shown", lapse=False, path=rel)
+        elif holds_rejected(run, rel, sig):
+            if True:
                 # The user's rule of 2026-11-28: a rejected change is not shown again without a new yes, even inside a
                 # larger edit (on-r3 test 4 of the v3 benchmark sent the constant with its uses, and it was accepted).
                 guard_event(run, "blocked", "repeat_check", "holds_rejected", path=rel)
@@ -7335,6 +7333,7 @@ def apply_edit(run, rel, path, old, new):
         decision, note = run.ask(kind="edit", path=rel, old=old or "", new=new, change=describe_change(old, new), **extra)
         if decision != "accept":
             run.rejected.append((rel, sig))
+            run.rejected_cards[run.last_approval_id] = (rel, sig)
             return False, f"Rejected {rel}", "The user rejected this change." + (f" Note: {note}" if note else "")
         if run.last_parts is not None and extra:
             chosen = {i for i in run.last_parts if 0 <= i < len(extra["hunks"])}
@@ -10457,6 +10456,7 @@ def mixed_words(text):
 # Anything else («Σcaffolding», «γreek») is left for the send-back notes as before.
 LOOKALIKES = str.maketrans("aeiknoptuvxyABEHIKMNOPTXYZ", "αεικηορτυνχυΑΒΕΗΙΚΜΝΟΡΤΧΥΖ")
 GREEKLISH_PARTS = [("th", ["θ"]), ("ch", ["χ"]), ("ps", ["ψ"]), ("ks", ["ξ"]), ("ou", ["ου"]), ("mp", ["μπ"]), ("nt", ["ντ"]),
+                   ("af", ["αφ", "αυ"]), ("ef", ["εφ", "ευ"]), ("av", ["αβ", "αυ"]), ("ev", ["εβ", "ευ"]),   # afti: αυτή or αφτί
                    ("a", ["α"]), ("b", ["β", "μπ"]), ("c", ["κ"]), ("d", ["δ", "ντ"]), ("e", ["ε"]), ("f", ["φ"]), ("g", ["γ"]),
                    ("h", ["η", "χ"]), ("i", ["ι", "η", "υ"]), ("j", ["τζ"]), ("k", ["κ"]), ("l", ["λ"]), ("m", ["μ"]), ("n", ["ν"]),
                    ("o", ["ο", "ω"]), ("p", ["π"]), ("q", ["κ"]), ("r", ["ρ"]), ("s", ["σ"]), ("t", ["τ"]), ("u", ["υ", "ου"]),
@@ -10581,9 +10581,12 @@ GREEKLISH_LINE = 2
 # Short words that are Greek articles and particles as often as English ones: changed only on a line that is Greeklish.
 GREEKLISH_SHORT = {"to", "ta", "se", "na", "me", "ti", "o", "i", "oi", "h", "tin", "ton", "tis", "tou", "sto", "sti", "sta", "stn"}
 # Their usual meaning, where the lexicon's first match would be a rarer word («tis» is της far more often than τις).
-GREEKLISH_USUAL = {"tis": "της", "ti": "τη", "tin": "την", "ton": "τον", "twn": "των", "tou": "του", "i": "η", "h": "η", "o": "ο",
-                   "oi": "οι", "to": "το", "ta": "τα", "se": "σε", "na": "να", "me": "με", "pou": "που", "oti": "ότι", "afti": "αυτή",
-                   "afto": "αυτό", "ayto": "αυτό", "auto": "αυτό", "ola": "όλα", "alla": "αλλά", "kai": "και", "ke": "και", "den": "δεν", "gia": "για", "apo": "από"}
+GREEKLISH_USUAL = {"to": "το", "ta": "τα", "se": "σε", "na": "να", "me": "με", "i": "η", "h": "η", "o": "ο", "oi": "οι",
+                   "tou": "του", "tin": "την", "twn": "των", "pou": "που", "oti": "ότι", "afto": "αυτό", "ayto": "αυτό",
+                   "auto": "αυτό", "ola": "όλα", "kai": "και", "ke": "και", "den": "δεν", "gia": "για", "apo": "από"}
+# Left out on purpose, because both readings are common and mean different things: tis (της/τις), ti (τη/τι), ton
+# (τον/των), alla (αλλά/άλλα), afti (αυτή/αυτί). A question keeps pou (που/πού) in Latin letters too.
+QUESTION_WORDS = {"pou"}
 # Quoted text is often data («the query "thalassa"»): it stays as written.
 QUOTED_RE = re.compile(r'"[^"\n]*"|“[^”\n]*”|\'[^\'\n]*\'')
 GREEKLISH_WORD_RE = re.compile(r"(?<![\w`/.\\-])([A-Za-z]{2,})(?![\w`/(\\-])")
@@ -10598,11 +10601,8 @@ def greeklish_word(word):
     found = set()
     for spelled in greeklish_spellings(word):
         spelled = final_sigma(spelled)
-        for accented in with_accents(spelled):
-            if greek_word_known(accented):
-                found.add(accented)
-                break
-        if len(found) > 1:     # «trexei» is τρέχει or τρέξει, «lexis» λέξης or λέξεις: not a guess to show the user
+        found |= {accented for accented in with_accents(spelled) if greek_word_known(accented)}
+        if len(found) > 1:     # «trexei» is τρέχει or τρέξει, «pote» πότε or ποτέ: not a guess to show the user
             return None
     return found.pop() if found else None
 
@@ -10616,6 +10616,8 @@ def repair_greeklish(text):
         words = [m for m in GREEKLISH_WORD_RE.finditer(QUOTED_RE.sub(blank, NOT_PROSE_RE.sub(blank, line)))
                  if not m.group(1).isupper() and not (m.group(1)[0].isupper() and m.start() > 0 and line[m.start() - 2:m.start()].strip() not in ("", ".", ":", "!", "?"))]
         sure, unsure, fixes = set(), set(), {}
+        question = re.search(r"[?;]\s*$", line.rstrip())
+        words = [m for m in words if not (question and m.group(1).lower() in QUESTION_WORDS)]
         for m in words:
             w = m.group(1)
             if w.lower() in GREEKLISH_WORDS or (len(w) >= 4 and english_word(w) is False):
@@ -11157,13 +11159,13 @@ def take_guidance(run, history):
     """Moves the user's guiding messages into the conversation. Returns how many there were."""
     with run.cond:
         messages, run.inbox = run.inbox, []
+        notes, run.notes = getattr(run, "notes", []), []
+    for note in notes:
+        history.append({"role": "user", "content": note})
     for text in messages:
         history.append({"role": "user", "content": GUIDE_NOTE + "\n" + USER_EXTRAS_END + text})
     if messages:
         run.steered = True                # its next reply should act on it, not just say what it will do
-        for text in messages:
-            for rel in about_rejected(run, text):     # the user wrote about that change: a larger edit holding it is theirs to judge
-                run.guided_paths = getattr(run, "guided_paths", set()) | {rel}
     return len(messages)
 
 
@@ -11234,8 +11236,9 @@ def agent_loop(run):
         if not calls:
             fixed = repair_mixed(result["content"])
             if fixed != result["content"]:      # words the lexicon can repair are repaired; only the rest is sent back
-                result["content"] = history[-1]["content"] = fixed
-                run.emit("text_fixed", text=fixed)
+                original, result["content"] = result["content"], fixed
+                history[-1]["content"] = fixed
+                run.emit("text_fixed", text=fixed, original=original)      # the original stays in the chat for comparison
                 guard_event(run, "recovered", "script_check", "mixed_words_repaired", where="reply")
             why = script_problem(run, result["content"])
             if why:
@@ -11245,7 +11248,7 @@ def agent_loop(run):
                 history.append({"role": "user", "content": SCRIPT_NOTE.format(what="reply", why=why)})
                 save_session(run.session)
                 continue
-            if run.inbox:             # the user wrote while this answer was coming: answer that too
+            if run.inbox or run.notes:    # the user wrote (or allowed a rejected change) while this answer was coming
                 continue
             if rules_unchecked(run):
                 run.rules_noted = True
@@ -11276,8 +11279,9 @@ def agent_loop(run):
                 run.silent = True
             clean = drop_foreign(run, result["content"])
             if clean != result["content"]:      # sent back once already this run: the stray characters still leave the chat
-                result["content"] = history[-1]["content"] = clean
-                run.emit("text_fixed", text=clean)
+                original, result["content"] = result["content"], clean
+                history[-1]["content"] = clean
+                run.emit("text_fixed", text=clean, original=original)
                 guard_event(run, "recovered", "script_check", "foreign_dropped", where="reply")
             save_session(run.session)
             return "answered", None
@@ -11287,8 +11291,9 @@ def agent_loop(run):
         if aside:
             guard_event(run, "triggered", "script_check", "scripts_aside")
         if clean != result["content"]:      # the calls run anyway; the chat shows the words without the stray characters
-            result["content"] = history[-1]["content"] = clean
-            run.emit("text_fixed", text=clean)
+            original, result["content"] = result["content"], clean
+            history[-1]["content"] = clean
+            run.emit("text_fixed", text=clean, original=original)
             guard_event(run, "recovered", "script_check", "text_cleaned", where="with tool calls")
         finished, repeated, outcomes = False, False, []
         for tc in calls:
@@ -11320,8 +11325,8 @@ def agent_loop(run):
                     out = repair_mixed(out)
                     if run.script_noted:       # its one send-back is used: the stray characters still leave the summary
                         out = drop_foreign(run, out)
-                    if out != raw:
-                        guard_event(run, "recovered", "script_check", "summary_cleaned", where="finish summary")
+                    if out != raw:      # the summary as the model wrote it stays in the tool call's arguments and here
+                        guard_event(run, "recovered", "script_check", "summary_cleaned", where="finish summary", original=raw[:4000])
                     finished, summary = True, out
             outcomes.append((ok, summ, name))
             run.emit("tool_result", id=tc["id"], name=name, ok=ok, summary=summ, output=out[-12000:] if name == "run" else out[:4000])
@@ -11369,7 +11374,7 @@ def agent_loop(run):
         if calls:
             run.steered = run.nudged_last = False
             run.worked = True
-        if finished and run.inbox:
+        if finished and (run.inbox or run.notes):
             finished = False
         save_session(run.session)
         if finished:
@@ -12349,11 +12354,11 @@ def agent_main(run):
         before = folder_snapshot(run.ws["path"]) if run.tools_enabled else None
         while True:
             reason, summary = agent_loop(run)
-            if not run.inbox and goal_next(run, reason, summary):
+            if not (run.inbox or run.notes) and goal_next(run, reason, summary):
                 run.emit("status", text="The goal is not reached yet, so the agent carries on…")
                 continue
             with run.cond:
-                if not (reason in ("answered", "finished") and run.inbox and not run.stop):
+                if not (reason in ("answered", "finished") and (run.inbox or run.notes) and not run.stop):
                     run.closing = True              # no more guiding messages; one that came as it ended is answered first
                     break
         if run.timeskip:
@@ -13661,6 +13666,26 @@ def agent_decision(req):
         raise ApiError(404, "unknown approval")
     APP.room.activity(run.owner)
     APP.room.changed()
+    return {"ok": True}
+
+
+@route("POST", "/api/agent/rejection/allow")
+def agent_rejection_allow(req):
+    """The "Allow again" button on a rejected edit's card: the one way a rejected change comes back in the same run."""
+    run = get_run(req, req.field("run"))
+    aid = req.field("approval_id")
+    with run.cond:
+        if run.closing or run.finished or run.stop:
+            raise ApiError(409, "the run has ended; ask for the change in a new message")
+        card = run.rejected_cards.get(aid) if isinstance(aid, str) else None
+        if card is None:
+            raise ApiError(404, "no rejected edit with that id in this run")
+        if card not in run.allowed_again:
+            run.allowed_again.append(card)
+            run.notes.append(ALLOWED_NOTE.format(rel=card[0]))
+    run.emit("rejection_allowed", approval_id=aid, path=card[0])
+    guard_event(run, "recovered", "repeat_check", "rejection_allowed", lapse=False, path=card[0])
+    APP.room.activity(run.owner)
     return {"ok": True}
 
 

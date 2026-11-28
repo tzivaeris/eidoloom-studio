@@ -250,6 +250,26 @@ try {
   await page.evaluate(() => { const b = document.querySelector('#tg-apply'); if (b.getAttribute('aria-checked') === 'true') b.click(); const c = document.querySelector('#tg-cmd'); if (c.getAttribute('aria-checked') === 'true') c.click(); });
   await page.waitForTimeout(200);
 
+  section('allow a rejected change again');
+  fs.writeFileSync(path.join(cards, 'README.md'), '# Sample\n');
+  await send('Insist after a pause');
+  await page.waitForSelector('.m-appr.pending');
+  await page.click('.m-appr.pending button[data-act="reject"]');
+  await page.waitForSelector('.m-appr.rejected .allow-again', { timeout: 8000 }).catch(() => {});
+  check('a rejected edit card offers Allow again while its run works', await page.locator('.m-appr.rejected .allow-again').count() === 1);
+  await page.click('.m-appr.rejected .allow-again');
+  await page.waitForSelector('.m-appr.rejected .allowed-again', { timeout: 8000 }).catch(() => {});
+  check('pressing it marks the card', await page.locator('.m-appr.rejected .allowed-again').count() === 1);
+  await page.waitForSelector('.m-appr.pending', { timeout: 15000 });          // the slow command
+  await page.click('.m-appr.pending button[data-act="accept"]');
+  await page.waitForFunction(() => [...document.querySelectorAll('.m-appr.pending')].some(n => n.innerText.includes('README.md')), null, { timeout: 15000 });
+  const again = await page.locator('.m-appr.pending').innerText();
+  check('the larger edit holding it is then shown, saying it was allowed again', again.includes('allowed the change'), again.slice(0, 300));
+  await page.click('.m-appr.pending button[data-act="accept"]');
+  await ended();
+  check('and is applied', fs.readFileSync(path.join(cards, 'README.md'), 'utf8').includes('HOUR = 60 * MINUTE'));
+  check('the button goes away when the run ends', await page.locator('.allow-again').count() === 0);
+
   section('commands in the chat box');
   const typed = project('typed', { 'README.md': '# Sample once\n', 'Makefile': 'test:\n\t@echo all-good\n', 'deep.txt': 'pelican\n' });
   git(typed, 'init', '-q', '-b', 'main'); git(typed, 'add', '-A'); git(typed, 'commit', '-q', '-m', 'start');

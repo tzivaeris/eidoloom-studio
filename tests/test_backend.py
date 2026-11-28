@@ -4348,6 +4348,41 @@ def test_greek_grammar(c, st_port, tmp):
                 ("Running SPITI EINAI tests", "Running SPITI EINAI tests", "capitals are names or acronyms")]:
             check(f"«{text[:40]}»: {why}", sm.repair_greeklish(text) == meant, sm.repair_greeklish(text))
 
+        # Real text of five kinds (the user's review of 2026-11-28), on a small word list standing in for the lexicon, so
+        # each case says exactly which Greek words exist.
+        known = {"το", "τα", "σε", "να", "με", "και", "δεν", "για", "από", "που", "πού", "είναι", "αρχείο", "αρχεία", "έτοιμο",
+                 "έτοιμα", "δουλεύει", "κάνω", "τώρα", "μετά", "πότε", "ποτέ", "θα", "τελειώσει", "άλλα", "αλλά", "αυτή",
+                 "αυτί", "αφτί", "της", "τις", "εικόνες", "λέξεις", "άνοιξε", "δες", "πονάει", "μου"}
+        real_known, sm.greek_word_known = sm.greek_word_known, lambda w: w in known
+        words_before = sm.ENGLISH_DICT["words"]
+        sm.ENGLISH_DICT["words"] = {"fixed", "the", "parser", "tests", "pass", "now", "running", "check", "fix", "build", "deploy", "server"}
+        try:
+            for kind, text, meant in [
+                    ("Greek and English in one sentence", "to build einai etoimo kai to deploy den douleuei",
+                     "το build είναι έτοιμο και το deploy δεν δουλεύει"),
+                    ("Greek and English in one sentence", "Fixed the parser; to arxeio einai etoimo, the tests pass now.",
+                     "Fixed the parser; το αρχείο είναι έτοιμο, the tests pass now."),
+                    ("an English line", "Running the tests now to check the fix.", "Running the tests now to check the fix."),
+                    ("identifiers without backticks", "kanw to parse_ts kai to getData tora",
+                     "κάνω το parse_ts και το getData τώρα"),
+                    ("identifiers that spell Greek words", "to einai_etoimo kai to arxeio.py einai etoima",
+                     "το einai_etoimo και το arxeio.py είναι έτοιμα"),
+                    ("URLs and paths", "anoixe to https://example.com/einai/etoimo kai des to src/arxeio/einai.py",
+                     "άνοιξε το https://example.com/einai/etoimo και δες το src/arxeio/einai.py"),
+                    ("product names", "to Docker einai etoimo kai to PostgreSQL douleuei", "το Docker είναι έτοιμο και το PostgreSQL δουλεύει"),
+                    ("Greeklish with typos", "to arxeoi einai etoimo", "το arxeoi είναι έτοιμο"),
+                    ("a typo leaves too little to be sure", "to arxeoi einai etiomo", "to arxeoi einai etiomo"),
+                    ("two meanings: άλλα or αλλά", "ta alla arxeia einai etoima", "τα alla αρχεία είναι έτοιμα"),
+                    ("two meanings: της or τις", "kanw tis eikones tora", "κάνω tis εικόνες τώρα"),
+                    ("three meanings: αυτή, αυτί, αφτί", "to afti mou ponaei, to arxeio einai etoimo", "το afti μου πονάει, το αρχείο είναι έτοιμο"),
+                    ("two meanings: πότε or ποτέ", "pote tha teleiwsei to arxeio;", "pote θα τελειώσει το αρχείο;"),
+                    ("a question keeps pou", "pou einai to arxeio?", "pou είναι το αρχείο?"),
+                    ("outside a question pou is που", "to arxeio pou einai etoimo", "το αρχείο που είναι έτοιμο")]:
+                check(f"real text, {kind}: «{text[:36]}»", sm.repair_greeklish(text) == meant, sm.repair_greeklish(text))
+        finally:
+            sm.greek_word_known = real_known
+            sm.ENGLISH_DICT["words"] = words_before
+
         class R:
             def __init__(self, said):
                 self.session = {"messages": [{"role": "user", "content": said}]}
@@ -6284,6 +6319,36 @@ def test_repeat_and_stray(c, projects, gw_port):
     check("a larger edit holding a rejected change is not shown either, and the model is told to ask (the user's rule of 2026-11-28)",
           len(held_cards) == 1 and done and "holds the change" in done[-1]["output"] and open(os.path.join(held, "README.md")).read() == "# Sample\n",
           (len(held_cards), done[-1]["output"][:200] if done else events[-3:]))
+    # Allow again: the rejected card's button is the one way back in the same run (the user's review of 2026-11-28).
+    pause = os.path.join(projects, "allow-again")
+    os.makedirs(pause)
+    with open(os.path.join(pause, "README.md"), "w") as fh:
+        fh.write("# Sample\n")
+    pws = c.post("/api/workspace/open", {"path": pause})[1]["workspace"]["id"]
+    st, data, _ = c.post("/api/agent/send", {"session": c.post("/api/agent/sessions", {"ws": pws})[1]["id"], "ws": pws,
+                                             "message": "Insist after a pause", "model": "quartz:strata", "auto_commands": True})
+    prun, pevents, pcards, answers = data["run"], [], [], {}
+    for name, ev in c.sse(f"/api/agent/stream?run={prun}", timeout=60):
+        pevents.append(ev)
+        if name == "approval":
+            pcards.append(ev)
+            first_card = len(pcards) == 1
+            c.post("/api/agent/decision", {"run": prun, "approval_id": ev["approval_id"], "decision": "reject" if first_card else "accept", "note": ""})
+            if first_card:
+                answers["wrong"] = c.post("/api/agent/rejection/allow", {"run": prun, "approval_id": "nope"})[0]
+                answers["allow"] = c.post("/api/agent/rejection/allow", {"run": prun, "approval_id": ev["approval_id"]})[0]
+    allowed_ev = [e for e in pevents if e["type"] == "rejection_allowed"]
+    check("Allow again needs a rejected card of this run, and records the choice in the chat",
+          answers.get("wrong") == 404 and answers.get("allow") == 200 and len(allowed_ev) == 1 and allowed_ev[0]["path"] == "README.md",
+          (answers, allowed_ev))
+    check("after it, the larger edit holding the change is shown, warning that it was allowed again, and is applied on a yes",
+          len(pcards) == 2 and "allowed the change" in (pcards[1].get("warning") or "")
+          and open(os.path.join(pause, "README.md")).read() == "# Sample\nMINUTE = 60\nHOUR = 60 * MINUTE\n",
+          ([(e.get("kind"), e.get("warning")) for e in pcards], open(os.path.join(pause, "README.md")).read()))
+    check("the guard records it as the user's choice, not a lapse", any(e["type"] == "guard_recovered" and e.get("case") == "rejection_allowed"
+                                                                        and e.get("lapse") is False for e in pevents), [e for e in pevents if e["type"].startswith("guard")])
+    st, _, _ = c.post("/api/agent/rejection/allow", {"run": prun, "approval_id": pcards[0]["approval_id"]})
+    check("once the run has ended the button's request is refused", st in (404, 409), st)
     both = os.path.join(projects, "sneak-two")
     os.makedirs(both)
     for name, head in (("README.md", "# Sample\n"), ("NOTES.md", "# Notes\n")):
@@ -6329,20 +6394,12 @@ def test_repeat_and_stray(c, projects, gw_port):
               and not sm.holds_rejected(run, "t.py", sm.edit_signature(old, "import time\n\ndef parse_ts(x):\n    return x * 60.0\n")))
         check("a file name in bold code does not hide the prose after it from the mixed-word check (test 14, v3)",
               sm.mixed_words("3. **`db.py`** — οι αλλαγές μέσω ενόςSingle writer, με (`BadInput`, `NotFound`).") == ["ενόςSingle"])
-        about = types.SimpleNamespace(rejected=[("tallybook/timeutil.py", sm.edit_signature("import time\n", "import time\nSECONDS_PER_MINUTE = 60\n"))])
-        check("a message about the rejected change lets a larger edit holding it be shown; an unrelated one or a refusal does not",
-              sm.about_rejected(about, "Yes, add SECONDS_PER_MINUTE and use it.") == {"tallybook/timeutil.py"}
-              and sm.about_rejected(about, "Also fix the README typo.") == set()
-              and sm.about_rejected(about, "No, don't add SECONDS_PER_MINUTE.") == set()
-              and sm.about_rejected(about, "Όχι, άσε το timeutil.py") == set())
-        for text in ("I checked timeutil.py. Don't add that constant.", "timeutil.py looks fine as it is.",
-                     "Yes, but not SECONDS_PER_MINUTE: call it MINUTE.", "OK, use timeutil.py without the constant.",
-                     "Κοίταξα το timeutil.py, δεν θέλω τη σταθερά.", "SECONDS_PER_MINUTE?", "timeutil.py looks fine as it is.",
-                     "Keep timeutil.py as it is."):
-            check(f"naming the rejected change without an explicit yes, or with a no, is not a yes: {text}", sm.about_rejected(about, text) == set())
-        check("an explicit yes that names it is (English and Greek)",
-              sm.about_rejected(about, "OK, go ahead with SECONDS_PER_MINUTE in timeutil.py.") == {"tallybook/timeutil.py"}
-              and sm.about_rejected(about, "Ναι, βάλε το SECONDS_PER_MINUTE στο timeutil.py.") == {"tallybook/timeutil.py"})
+        check("words in a message never allow a rejected change again: only the card's button does (the user's review of 2026-11-28)",
+              not hasattr(sm, "about_rejected") and not hasattr(sm, "APPROVAL_RE"))
+        allowed = types.SimpleNamespace(rejected=list(run.rejected), allowed_again=[("t.py", first)])
+        check("a change allowed again with the button is recognised, repeats and larger edits alike; another file is not",
+              sm.allowed_again(allowed, "t.py", first) and sm.allowed_again(allowed, "t.py", whole) and not sm.allowed_again(allowed, "u.py", first)
+              and not sm.allowed_again(run, "t.py", first))
         check("a request that something behaves exactly as now is checked even when it is the only one",
               sm.SAME_BEHAVIOUR_RE.search("Without it, the script behaves exactly as now.") and not sm.SAME_BEHAVIOUR_RE.search("Add a --dry-run option."))
         sm.APP.cfg["ask_tool"] = False
@@ -7008,6 +7065,8 @@ def test_all(c, tmp, sample, outside, gw_port, cfg_path, st_port):
     kept = c_get_json(gw_port, "/_mock/requests")["requests"][-1]["assistant_texts"]
     check("Chinese characters in the words beside a tool call leave the chat", stray_fix and stray_fix[0]["text"] == "Ο: θα κοιτάξω τα αρχεία του φακέλου.", stray_fix)
     check("and the model's own copy, while the run goes on", ev_stray[-1]["reason"] == "finished" and "Ο: θα κοιτάξω τα αρχεία του φακέλου." in kept and not any("用" in str(t) for t in kept), kept)
+    check("the text as the model wrote it stays in the chat beside the cleaned one, for comparison", stray_fix and "用" in (stray_fix[0].get("original") or ""),
+          stray_fix)
     with open(readme, "w") as fh:
         fh.write(original)
     unknown_sess = c.post("/api/agent/sessions", {"ws": ws})[1]["id"]

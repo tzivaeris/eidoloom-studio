@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- **Allow again**: a change you rejected comes back in the same run only when you press Allow again on its card. Words
+  in a message, even a plain yes, no longer count, since one message can say yes to one change and no to another. The
+  choice is recorded in the chat.
+- **Greeklish repair is more careful**: a word with two readings (πότε/ποτέ, άλλα/αλλά, της/τις) stays as written, and
+  every repair keeps the text as the model wrote it beside the corrected one.
 - **Greeklish between the agent's steps is turned back into Greek**: in a Greek chat, a line written in Latin letters
   («to arxeio einai etoimo») becomes Greek word by word where the lexicon leaves no doubt. English words, code, quoted
   text and names stay, and a line in another language is left alone.

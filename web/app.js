@@ -6367,7 +6367,7 @@ const A = {
   stick: true, doneSeen: false, retry: 0, stopping: false, lastReason: '', raf: 0, sendBusy: false,
 };
 const msgsEl = $('#msgs');
-const SSE_TYPES = ['user', 'text_fixed', 'status', 'token', 'thinking', 'tool_call', 'tool_result', 'approval', 'approval_resolved', 'file_changed', 'skill_saved', 'plan', 'page_view', 'open_live', 'open_browser', 'tool_picture', 'tool_progress', 'sent_back', 'usage', 'check', 'git_branch', 'compacted', 'files', 'goal', 'timeskip', 'error', 'done', 'codex_usage'];
+const SSE_TYPES = ['user', 'text_fixed', 'status', 'token', 'thinking', 'tool_call', 'tool_result', 'approval', 'approval_resolved', 'rejection_allowed', 'file_changed', 'skill_saved', 'plan', 'page_view', 'open_live', 'open_browser', 'tool_picture', 'tool_progress', 'sent_back', 'usage', 'check', 'git_branch', 'compacted', 'files', 'goal', 'timeskip', 'error', 'done', 'codex_usage'];
 
 function scrollNow() { msgsEl.scrollTop = msgsEl.scrollHeight; }
 function scrollMaybe() { if (A.stick) scrollNow(); }
@@ -7265,6 +7265,18 @@ function resolveApprovalUI(id, decision, parts, answers) {
   a.acts.style.alignItems = 'center';
   const t = diffTabFor(id); if (t) { t.resolved = true; setTimeout(() => closeTab(t, { force: true }), decision ? 350 : 0); }
 }
+// A rejected edit's way back in the same run: words in a message never count as a yes to it (the user's review of
+// 2026-11-28), only this button, tied to the card's approval id.
+function allowAgainButton(id) {
+  const b = el('button', { class: 'btn sm ghost allow-again', title: 'Let the agent make this change after all. Until you press this, Studio holds back any edit that repeats or contains it.', text: 'Allow again' });
+  b.onclick = async () => {
+    if (!A.run) { toast('This run is no longer active', 'warn'); return; }
+    b.disabled = true;
+    try { await POST('/api/agent/rejection/allow', { run: A.run, approval_id: id }); }
+    catch (e) { b.disabled = false; errToast(e, 'Could not allow it again'); }
+  };
+  return b;
+}
 async function agentDecide(id, decision, parts, answers) {
   const a = A.approvals.get(id); if (!a || a.resolved || a.busy) return;
   if (!A.run) { toast('This run is no longer active', 'warn'); return; }
@@ -7406,6 +7418,12 @@ function handleEvent(type, d, live) {
     case 'approval_resolved': {
       const a = A.approvals.get(d.approval_id);
       if (a && !a.resolved) { resolveApprovalUI(d.approval_id, d.decision, d.parts, d.answers); if (live) { A.pending = Math.max(0, A.pending - 1); renderStatus(); } }
+      if (a && live && a.kind === 'edit' && d.decision === 'reject') a.acts.append(allowAgainButton(d.approval_id));
+      break;
+    }
+    case 'rejection_allowed': {      // the user let a rejected change come back in this run (the card's own button)
+      const a = A.approvals.get(d.approval_id);
+      if (a) { a.acts.querySelector('.allow-again')?.remove(); a.acts.append(el('span', { class: 'res allowed-again', text: '↺ Allowed again' })); }
       break;
     }
     case 'file_changed': {
@@ -7498,6 +7516,7 @@ function handleEvent(type, d, live) {
     case 'error': { finishCur(); addBlock(el('div', { class: 'm-err', text: d.text || 'Error' })); break; }
     case 'done': {
       finishCur(); if (live) A.lastReason = d.reason || '';
+      msgsEl.querySelectorAll('.allow-again').forEach(b => b.remove());      // only while its run works
       if (d.goal) { A.goal = d.goal; renderGoal(); }
       const turns = d.turns ?? A.turn;
       const reason = d.reason || 'finished';
