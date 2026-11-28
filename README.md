@@ -17,6 +17,10 @@
   <a href="LICENSE"><img src="https://img.shields.io/badge/licence-AGPL--3.0-blue" alt="Licence: AGPL-3.0"></a>
 </p>
 
+<p align="center"><sub>The test counts are those of the latest green run on GitHub, updated on every push. GitHub's machines have no
+Docker sandbox, LibreOffice or tool engines, so the checks that need them are skipped there; on a machine with
+everything installed the same suites run more (1890 backend checks and 702 browser checks on 2026-11-28).</sub></p>
+
 Eidoloom Studio is an AI agent harness with a code editor around it, in your browser. The harness is everything that
 turns a model into an agent: the loop that plans and calls tools, the tools themselves, approvals and undo, context
 management, and checks after every edit. The model is yours and interchangeable: [Ollama](https://ollama.com),
