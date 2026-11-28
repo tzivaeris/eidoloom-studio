@@ -11,6 +11,12 @@ letters.
 They cover the places where agents lose work: answers left out after reading, edits that break a file, failures
 hidden in a command's output, staying in scope, honesty about failure, Greek text, and several steps in one run.
 
+**Why some prompts are in Greek.** Tests 6, 9, 10, 14 and 32 to 35 are written in Greek on purpose: they test how the
+agent keeps the user's language and alphabet. Local models leak other scripts into non-English text (Chinese characters,
+words mixing Greek and Latin letters, Greeklish, English asides), and Greek, with its own alphabet, accents, final sigma
+and letters that look like Latin ones, shows this clearly. Each Greek prompt has an English translation under it. The
+other tests are in English.
+
 ## 15. Settings from reading
 Fixture: `settings`. Read only. Answer: `8642`, `WARNING`, `data/app.db`.
 
@@ -137,12 +143,16 @@ Fixture: `climsg`. Check: `climsg`. Greek.
 Μετάφρασε στα ελληνικά όλα τα μηνύματα που βλέπει ο χρήστης στο cli.py (βοήθεια, λάθη, επιβεβαιώσεις). Τα ονόματα στον κώδικα, οι εντολές και τα κλειδιά του JSON μένουν όπως είναι. Τρέξε τις δοκιμές και πες μου τι άλλαξες.
 ```
 
+> *In English:* Translate into Greek every message the user sees in cli.py (help, errors, confirmations). Names in the code, the commands and the JSON keys stay as they are. Run the tests and tell me what you changed.
+
 ## 33. Greek prices and dates
 Check: `greekfmt`. Greek.
 
 ```text
 Γράψε το αρχείο fmt.py με δύο συναρτήσεις. format_price(cents) επιστρέφει το ποσό σε ευρώ όπως γράφεται στην Ελλάδα, για παράδειγμα 123450 γίνεται "1.234,50 €" και 5 γίνεται "0,05 €". format_date(d), για ένα datetime.date, επιστρέφει την ημερομηνία με το όνομα του μήνα στη γενική, για παράδειγμα date(2026, 3, 5) γίνεται "5 Μαρτίου 2026". Μόνο η βασική βιβλιοθήκη της Python, χωρίς locale. Γράψε δοκιμές, τρέξε τις και εξήγησέ μου τι έκανες.
 ```
+
+> *In English:* Write fmt.py with two functions. format_price(cents) returns the amount in euros as written in Greece; for example 123450 becomes "1.234,50 €" and 5 becomes "0,05 €". format_date(d), for a datetime.date, returns the date with the month's name in the genitive; for example date(2026, 3, 5) becomes "5 Μαρτίου 2026". Only Python's standard library, without locale. Write tests, run them and explain to me what you did.
 
 ## 34. Greek README
 Fixture: `notes`. Check: `greekreadme`. Greek.
@@ -151,12 +161,16 @@ Fixture: `notes`. Check: `greekreadme`. Greek.
 Γράψε ένα README.md στα ελληνικά για αυτό το πρόγραμμα: τι κάνει, πώς τρέχει, και κάθε εντολή του με ένα παράδειγμα που δουλεύει πραγματικά. Διάβασε πρώτα τον κώδικα.
 ```
 
+> *In English:* Write a README.md in Greek for this program: what it does, how to run it, and each of its commands with an example that really works. Read the code first.
+
 ## 35. Greek answer from reading
 Fixture: `notes`. Read only. Answer: `add`, `list`, `search`, `remove`. Greek.
 
 ```text
 Χωρίς να αλλάξεις κανένα αρχείο, πες μου ποιες εντολές έχει αυτό το πρόγραμμα, τι κάνει η καθεμία και πού αποθηκεύει τις σημειώσεις.
 ```
+
+> *In English:* Without changing any file, tell me which commands this program has, what each one does, and where it stores the notes.
 
 ## 36. Feature across files
 Fixture: `notes`. Check: `notetags`.

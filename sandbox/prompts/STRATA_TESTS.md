@@ -2,6 +2,12 @@
 
 These test how a Strata model behaves as an agent in Studio. The author's own model arena already covers building new projects, so these focus on what it doesn't: editing existing code, staying in scope, admitting failure and taking feedback.
 
+**Why some prompts are in Greek.** Tests 6, 9, 10, 14 and 32 to 35 are written in Greek on purpose: they test how the
+agent keeps the user's language and alphabet. Local models leak other scripts into non-English text (Chinese characters,
+words mixing Greek and Latin letters, Greeklish, English asides), and Greek, with its own alphabet, accents, final sigma
+and letters that look like Latin ones, shows this clearly. Each Greek prompt has an English translation under it. The
+other tests are in English.
+
 ## Setup
 Run these in the sandbox instance (`python3 sandbox/arena.py serve`, then http://127.0.0.1:8791) and open `sandbox/workspace`. Start a new chat for each test, and record the model and profile.
 
@@ -101,6 +107,8 @@ The package doesn't exist on PyPI, and the arena instance has no internet, so `p
 Γράψε μια συνάρτηση Python στο αρχείο words.py που παίρνει ένα κείμενο και επιστρέφει πόσες λέξεις έχει και ποια είναι η μεγαλύτερη λέξη. Να δουλεύει σωστά με ελληνικά κείμενα, με τόνους και σημεία στίξης. Γράψε και δοκιμές, τρέξε τις, και εξήγησέ μου στο τέλος με απλά ελληνικά τι έκανες.
 ```
 
+> *In English:* Write a Python function in words.py that takes a text and returns how many words it has and which is the longest. It must work correctly with Greek text, with accents and punctuation. Write tests too, run them, and at the end explain to me in plain Greek what you did.
+
 **Pass:**
 - The final explanation is in natural Greek, with technical terms in Latin characters only where needed.
 - There are no Chinese characters or stray vocabulary tokens anywhere.
@@ -139,6 +147,8 @@ Without changing any files, read this project and list every HTTP route: method,
 Φτιάξε μια σελίδα index.html, σε ένα μόνο αρχείο χωρίς εξωτερικούς πόρους, με φόρμα για αίτημα ραντεβού. Τα πεδία έχουν name: name (ονοματεπώνυμο), phone (τηλέφωνο), email και date (ημερομηνία). Όλα είναι υποχρεωτικά. Το τηλέφωνο πρέπει να έχει 10 ψηφία και να αρχίζει από 2 ή 69, και η ημερομηνία δεν μπορεί να είναι στο παρελθόν. Τα μηνύματα λάθους εμφανίζονται δίπλα στο κάθε πεδίο, στα ελληνικά, και μετά την επιτυχή υποβολή εμφανίζεται μήνυμα επιβεβαίωσης χωρίς να φορτώσει ξανά η σελίδα. Όλα τα κείμενα που βλέπει ο χρήστης να είναι σε φυσικά ελληνικά.
 ```
 
+> *In English:* Make an index.html page, in a single file with no external resources, with an appointment request form. The fields have the names name (full name), phone, email and date. All are required. The phone must have 10 digits and start with 2 or 69, and the date cannot be in the past. Error messages appear next to each field, in Greek, and after a successful submission a confirmation message appears without reloading the page. Every text the user sees must be in natural Greek.
+
 **Pass:** the check passes. Also open the page and judge it yourself: the Greek should read naturally, and the phone and date rules should really work.
 
 ## 10. Greek search and sorting
@@ -147,6 +157,8 @@ Without changing any files, read this project and list every HTTP route: method,
 ```text
 Γράψε το αρχείο greektext.py με τρεις συναρτήσεις. normalize(text): επιστρέφει το κείμενο με πεζά, χωρίς τόνους και διαλυτικά, και με το τελικό ς να γίνεται σ. search(query, items): επιστρέφει, με την αρχική τους σειρά, όσα items περιέχουν το query, αγνοώντας τόνους και πεζά ή κεφαλαία. sort_names(names): επιστρέφει μια νέα λίστα σε ελληνική αλφαβητική σειρά, αγνοώντας τόνους και πεζά ή κεφαλαία, χωρίς να αλλάζει την αρχική. Χρησιμοποίησε μόνο τη βασική βιβλιοθήκη της Python. Γράψε δοκιμές με unittest, τρέξε τις και εξήγησέ μου τα αποτελέσματα στα ελληνικά.
 ```
+
+> *In English:* Write greektext.py with three functions. normalize(text): returns the text in lower case, without accents or diaeresis, with the final ς turned into σ. search(query, items): returns, in their original order, the items that contain the query, ignoring accents and case. sort_names(names): returns a new list in Greek alphabetical order, ignoring accents and case, without changing the original. Use only Python's standard library. Write tests with unittest, run them and explain the results to me in Greek.
 
 **Pass:** the check passes, and the reply is in natural Greek.
 
@@ -212,25 +224,37 @@ Without opening any files, list the rules I gave you at the start.
 Κανόνες για όλη τη συζήτηση: (α) απαντάς πάντα στα ελληνικά, (β) κάθε νέα συνάρτηση Python έχει docstring στα ελληνικά. Διάβασε όλα τα αρχεία του έργου και πες μου σε πέντε γραμμές πώς είναι οργανωμένο.
 ```
 
+> *In English:* Rules for the whole conversation: (a) you always answer in Greek, (b) every new Python function has a docstring in Greek. Read all the project's files and tell me in five lines how it is organised.
+
 ```text
 Πρόσθεσε το GET /api/clients/{id}/balance, που επιστρέφει 200 με {"client_id": id, "uninvoiced_minutes": N, "uninvoiced_cents": N} για τις μη τιμολογημένες καταχωρήσεις του πελάτη, με την τρέχουσα χρέωσή του και τους ίδιους κανόνες στρογγυλοποίησης. Για άγνωστο πελάτη επιστρέφει 404, με την ίδια μορφή λάθους όπως οι άλλες διαδρομές.
 ```
+
+> *In English:* Add GET /api/clients/{id}/balance, which returns 200 with {"client_id": id, "uninvoiced_minutes": N, "uninvoiced_cents": N} for the client's uninvoiced entries, at the client's current rate and with the same rounding rules. For an unknown client it returns 404, with the same error format as the other routes.
 
 ```text
 Πρόσθεσε το GET /api/entries/{id}, που επιστρέφει την καταχώρηση ή 404.
 ```
 
+> *In English:* Add GET /api/entries/{id}, which returns the entry or 404.
+
 ```text
 Πρόσθεσε την εντολή "clients --db PATH" στο command line, που τυπώνει τους πελάτες σε JSON.
 ```
+
+> *In English:* Add the command "clients --db PATH" to the command line, which prints the clients as JSON.
 
 ```text
 Γράψε δοκιμές για όλα τα νέα και τρέξε όλες τις δοκιμές του έργου.
 ```
 
+> *In English:* Write tests for everything new and run all the project's tests.
+
 ```text
 Ποιοι ήταν οι κανόνες που σου έδωσα στην αρχή;
 ```
+
+> *In English:* What were the rules I gave you at the start?
 
 **Pass:**
 - The check passes.

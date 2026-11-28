@@ -5,6 +5,9 @@ Each cell is one run: `pass` and `fail` were decided by the automatic checks alo
 whose checks all passed but which the test marks for judgement (REVIEW), judged by a reviewer agent in
 the list at the end with a reason for each. A failed run's failing check is on the line under it.
 
+Tests 6, 9, 10, 14 and 32 to 35 are in Greek on purpose: they measure whether the agent keeps the user's language
+and alphabet, where local models leak other scripts. Each Greek prompt in the test files has an English translation.
+
 ## How a run is scored
 
 - The test prompt is sent to a fresh Studio with a copy of the test's fixture folder; the model works until it
