@@ -8,7 +8,7 @@
   <a href="https://github.com/tzivaeris/eidoloom-studio/actions/workflows/tests.yml"><img src="https://github.com/tzivaeris/eidoloom-studio/actions/workflows/tests.yml/badge.svg" alt="Tests"></a>
   <a href="https://github.com/tzivaeris/eidoloom-studio/actions/workflows/tests.yml"><img src="https://img.shields.io/endpoint?url=https%3A%2F%2Fraw.githubusercontent.com%2Ftzivaeris%2Feidoloom-studio%2Fbadges%2Ftests.json" alt="Backend tests passing"></a>
   <a href="https://github.com/tzivaeris/eidoloom-studio/actions/workflows/tests.yml"><img src="https://img.shields.io/endpoint?url=https%3A%2F%2Fraw.githubusercontent.com%2Ftzivaeris%2Feidoloom-studio%2Fbadges%2Fbrowser.json" alt="Browser checks passing"></a>
-  <a href="docs/BENCHMARK.md#the-guarded-arm-a-third-time"><img src="https://img.shields.io/badge/benchmark-116%2F120%20%C2%B7%20strict%20112-brightgreen" alt="Benchmark: 116 of 120 with the guards, 112 by the strict review"></a>
+  <a href="docs/BENCHMARK.md#the-guarded-arm-a-fourth-time-030"><img src="https://img.shields.io/badge/benchmark-119%2F120%20%C2%B7%20strict%20115-brightgreen" alt="Benchmark: 119 of 120 with the guards, 115 by the strict review"></a>
   <br>
   <img src="https://img.shields.io/badge/python-3.10%2B%20%C2%B7%20stdlib%20only-3776AB?logo=python&amp;logoColor=white" alt="Python 3.10 or newer, standard library only">
   <img src="https://img.shields.io/badge/models-Ollama%20%C2%B7%20llama.cpp%20%C2%B7%20vLLM%20%C2%B7%20LM%20Studio%20%C2%B7%20Strata-6f42c1" alt="Models: Ollama, llama.cpp, vLLM, LM Studio, Strata">
@@ -17,7 +17,7 @@
   <a href="LICENSE"><img src="https://img.shields.io/badge/licence-AGPL--3.0-blue" alt="Licence: AGPL-3.0"></a>
 </p>
 
-<p align="center"><sub><em>*Test counts come from the latest green run on GitHub, updated on every push. Its runners have no Docker, LibreOffice or tool engines, so the checks that need them are skipped there; a fully equipped machine runs 1890 backend and 702 browser checks (2026-11-28).</em></sub></p>
+<p align="center"><sub><em>*Test counts come from the latest green run on GitHub, updated on every push. Its runners have no Docker, LibreOffice or tool engines, so the checks that need them are skipped there; a fully equipped machine runs 1906 backend and 707 browser checks (2026-11-29).</em></sub></p>
 
 Eidoloom Studio is an AI agent harness with a code editor around it, in your browser. The harness is everything that
 turns a model into an agent: the loop that plans and calls tools, the tools themselves, approvals and undo, context
@@ -85,18 +85,36 @@ model, once with Studio's reply guards off and once with them on (retries of cut
 script and language checks, checks after edits, reminders of the user's rules in long chats, a stable prompt for the
 cache, and the rest):
 
-| Guards | Passed | Failed | Automatic checks passed | Average run |
+| Guards | Passed by the checks alone | Failed | Needed a judgement | After review |
 | --- | --- | --- | --- | --- |
-| off | 93 of 120 | 19 | 256 of 279 (92%) | 9.2 turns, 1.1 min |
-| on | 102 of 120 | 3 | 276 of 279 (99%) | 10.3 turns, 1.2 min |
+| off | 93 of 120 | 19 | 8 | 99 of 120 |
+| on | 102 of 120 | 3 | 15 | 116 of 120 |
 
-The rest (REVIEW: 8 without the guards, 15 with them) passed every check but need a judgement a script cannot make, such as whether the model asked or how good its Greek is. A separate reviewer agent (another language model) judged each with a written reason, and the rejected-edit test was judged by the agent that ran the benchmark, also a language model; no person checked these verdicts. With them, 116 of 120 passed with the guards and 99 without (the run before the latest changes: 114 and 104). That counts what the user saw and allowed. Judged on the model alone it is 114 with the guards: in two runs of the rejected-edit test the model sent the rejected change again, and Studio held it back before the user saw it. The run without the guards varies the most: 18 of its runs failed on Chinese characters or words mixing Greek and Latin letters, against 9 the time before. In the one test where the user rejects an edit, Studio held back five edits that only repeated the rejected change and blocked no valid one. One guarded run that failed on a bug in its checker is counted as passed (it passes with the fixed checker). The guards include a ban on Chinese, Japanese, Korean, Cyrillic and
-other scripts the chat does not use, repairs of words mixing Greek and Latin letters, checks of the user's earlier rules,
-a check for a finish that leaves the answer out, and one that catches a rejected change sent again. On two smaller Qwen models with a 32K context
-window, long sessions ran out of room and ended on empty replies; Studio now shortens and, near the limit, summarizes
-the chat during the run, and those sessions finished: over all 40 tests no guarded run ran out of room, and qwen3.6:32k went from 27 to 30 passed. After that run the guards were fixed for what still failed, and the guarded arm was run again (40 tests, three times): 116 of 120 again for the user, now counted three ways. The task was done in 117 runs; the user's rules held, as the user saw it, in 119; the model kept them by itself in 98. Studio caught 41 of the model's lapses in 20 runs, among them six tries at a rejected change, none shown to the user; one lapse (half-English asides in a Greek chat) still reached the user. The three task failures (a miscount, a rename that went too far, a search bug) are the model's own. Details: [BENCHMARK.md](docs/BENCHMARK.md#the-guarded-arm-again). A third run on the final code (the aside rule and the explicit yes for a rejected change) gave 116 of 120 for the user again, **112 of 120 by the strict review** (111 the time before), with different failures: in all three long sessions the model read `--priority` only before the task's text, and one Greeklish aside reached the user. The task was done in 120 runs, the model kept the rules by itself in 94, and Studio caught 47 lapses in 24 runs. Details: [BENCHMARK.md](docs/BENCHMARK.md#the-guarded-arm-a-third-time).
-One model and a few repetitions is a small sample, so read it as
-a direction, not a score.
+"Needed a judgement" runs passed every automatic check, but a script cannot tell whether the model asked when it
+should have, or how good its Greek is. A separate reviewer agent (another language model) judged each with a written
+reason; no person checked these verdicts. Without the guards, 18 runs failed on Chinese characters or words mixing
+Greek and Latin letters.
+
+The guards were then fixed for what still failed, and the guarded arm was run three more times, judged the same way and
+also by a **strict review** (any wrong status in the routes test, any mixed or foreign word in the Greek text the user
+saw):
+
+| Guarded arm | What the user got | Strict review | Task done | Model kept the rules by itself | Lapses Studio caught |
+| --- | --- | --- | --- | --- | --- |
+| second run | 116 of 120 | not judged | 117 | 98 | 41 in 20 runs |
+| third run | 116 of 120 | 112 of 120 | 120 | 94 | 47 in 24 runs |
+| **fourth run (0.3.0)** | **119 of 120** | **115 of 120** | 119 | 98 | 40 in 21 runs |
+
+In the fourth run, the user's rules held in all 120 runs as the user saw them. The model alone kept them in 98: the rest
+is what Studio caught first, such as three tries at a change the user had rejected, none shown to the user. The one
+failure is the model's own: it checked a new `--dry-run` by running the real deploy in the project. The strict review
+still fails four runs on stray words in other languages in the long Greek session and one Greek page summary. Details:
+[BENCHMARK.md](docs/BENCHMARK.md#the-guarded-arm-a-fourth-time-030).
+
+On two smaller Qwen models with a 32K context window, long sessions ran out of room and ended on empty replies. Studio
+now shortens and, near the limit, summarizes the chat during the run, and those sessions finished: qwen3.6:32k went from
+27 to 30 passed. One model and a few repetitions is a small sample, so read it as a direction, not a score.
+
 Every run, the failing check or the reviewer's reason, and how runs are scored: [BENCHMARK.md](docs/BENCHMARK.md).
 
 ## Screenshots

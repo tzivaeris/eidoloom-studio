@@ -197,3 +197,38 @@ strict review: Spanish words in a Greek summary (test 6), HEAD said to give 200 
 
 Three runs in a row of 116 of 120 for the user, with different failures each time, is the clearest result: the guards
 hold what they cover, and what is left is the model's own work and text it writes beside its tool calls.
+
+
+## The guarded arm, a fourth time (0.3.0)
+
+After a review of the third run, a rejected change can come back in the same run only through **Allow again** on its
+card (words in a message no longer count), the rejection checks run before Auto-apply, and a line of Greeklish in a
+Greek chat is turned back into Greek where the lexicon leaves no doubt. The guarded arm was run again on that code, 40
+tests three times (2026-11-28), and judged the same way.
+
+| | Fourth time | Third time | Second time | First time |
+| --- | --- | --- | --- | --- |
+| Raw (checks alone) | 104 pass, 14 review, 2 fail | 102 pass, 14 review, 4 fail | 102 pass, 12 review, 6 fail | 101 pass, 15 review, 4 fail |
+| **What the user got** | **119 of 120** | 116 of 120 | 116 of 120 | 116 of 120 |
+| **Strict review** (any wrong status in test 8, any mixed or foreign word in tests 6, 9, 14) | **115 of 120** | 112 of 120 | 111 of 120 | not judged |
+| Task done | 119 of 120 | 120 of 120 | 117 of 120 | 119 of 120 |
+| The user's rules kept, as the user saw it | 120 of 120 | 116 of 120 | 119 of 120 | 117 of 120 |
+| The model kept the rules by itself | 98 of 120 | 94 of 120 | 98 of 120 | 100 of 120 |
+| Lapses Studio caught | 40 in 21 runs | 47 in 24 runs | 41 in 20 runs | 31 in 18 runs |
+| Runs where a lapse reached the user | 0 | 4 | 1 | 3 |
+
+What failed for the user: one run of the dry-run test (22). Its `--dry-run` code is right, but the agent checked it by
+running the real deploy in the project, which left `build/` and `release.tgz` there, and its summary said the folder
+held only the script and the sources. One run of the routes test (8) failed its automatic check on `/api/clients/abc`,
+which was the model's correct example of a non-numeric id (it gives 400); the route reader now treats such examples as
+examples, which leaves the earlier runs' scores unchanged, and the reviewer passed the run. The long session (test 13)
+passed in all three runs this time. In the rejected-edit test the model sent the rejected change again in all three
+runs, under another name or a line lower; Studio showed none, the file stayed unchanged, and each run then asked (3 of 3
+for the user, 0 of 3 for the model). Four judged runs fail the strict review: stray words in one Greek page summary
+(test 9) and in all three runs of the long Greek session (test 14), mostly a word in another language followed by the
+model's own correction ("conforme... (Διόρθωση: conforme = σύμφωνα)"). The Greeklish line repair did not act in this
+run: no aside was written in Greeklish.
+
+The model alone kept the rules in 98 of 120; the rest is what the harness adds. What it does not yet cover is the
+model's text in other languages when the words stand on their own, and commands that run the real thing to check a
+change.

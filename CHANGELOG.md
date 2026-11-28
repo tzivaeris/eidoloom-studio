@@ -1,53 +1,52 @@
 # Changelog
 
-## Unreleased
+## 0.3.0 (2026-11-29)
 
-- **A rejected change stays rejected under Auto-apply**: turning Auto-apply on after rejecting an edit no longer lets
-  the agent's next try at that change through without a card.
-- **Allow again**: a change you rejected comes back in the same run only when you press Allow again on its card. Words
-  in a message, even a plain yes, no longer count, since one message can say yes to one change and no to another. The
-  choice is recorded in the chat.
-- **Greeklish repair is more careful**: a word with two readings (πότε/ποτέ, άλλα/αλλά, της/τις) stays as written, and
-  every repair keeps the text as the model wrote it beside the corrected one.
-- **Greeklish between the agent's steps is turned back into Greek**: in a Greek chat, a line written in Latin letters
-  («to arxeio einai etoimo») becomes Greek word by word where the lexicon leaves no doubt. English words, code, quoted
-  text and names stay, and a line in another language is left alone.
-- **Badges with live counts**: the README shows the backend and browser test counts from the latest green run on
-  `main` (the CI writes them to a `badges` branch, which shields.io reads), the benchmark result with its strict figure,
-  and what Studio runs on.
-- **Benchmark, the guarded arm a third time** (`docs/BENCHMARK.md`): 116 of 120 for the user again, 112 by the strict
-  review.
-- **A rejected change made by a command is caught too**: a command that changes a file the way you rejected earlier in
-  the run, without naming it (a script that builds the file name), is put back after it runs and shown to you again as
-  an edit card. It stays only on a new yes. Only that file's text is put back: anything else the command did (other
-  files, a database, a service) is not undone, so this is not a full rollback.
-- **Fixed**: a command that named one file with a rejected change skipped the after-command check for the others, so
-  it could make a rejected change in a second file unseen. Only the files you were warned about and allowed are left
-  out now.
-- **Fixed**: rolling Strata back from 0.2.16 or later to an older version, which keeps its server outside `terminal/`,
-  left the models unlisted. Updates now refuses that rollback before changing anything, and if the earlier engine
-  cannot be put back, the code stays at the version its engine was built for.
-- **Fixed**: when a small model's context filled up, older finish summaries were shortened to a marker, and a model
-  could copy that marker as its own answer. Only the text of older file writes is shortened now.
+A rejected change stays rejected, and Greek stays Greek.
 
-- **A larger edit that holds a change you rejected is not shown either**: the agent is told to ask you first. If you
-  have since told the agent yes to that change in so many words (a yes that names the file or what it added, with no
-  "don't" or "not" in the message), it is shown, and its card says it holds the rejected change. An unrelated message,
-  or one that names the change and says no, does not count.
-- **Fixed**: a file name in bold code (``**`db.py`**``) made the check for words mixing Greek and Latin letters skip the
-  prose up to the next code span, so «ενόςSingle» reached the chat. An agent that tries `ask_user` where questions
-  are off is told to ask in its reply.
+- **A rejected change is not made again without your yes**:
+  - The same edit sent again, or one with only a name changed, is not shown; the agent is told to ask or try something
+    else. Lines alike in their structure count as the same from 75%, but a changed number, string or operator
+    (`n < 5` against `n <= 5`) makes another edit.
+  - A larger edit that holds the rejected change is not shown either.
+  - A command that names a file with a rejected change asks first, even with auto-run on. A command that changes such
+    a file without naming it is checked after it runs: the change is put back and shown to you as an edit card, and it
+    stays only on a new yes. Only that file's text is put back, not the command's other effects, so this is not a full
+    rollback.
+  - Turning Auto-apply on after a rejection does not let the agent's next try through.
+- **Allow again**: a rejected change comes back in the same run only when you press Allow again on its card. Words in
+  a message, even a plain yes, do not count, since one message can say yes to one change and no to another. The choice
+  is recorded in the chat.
+- **Greeklish is turned back into Greek**: in a Greek chat, a line written in Latin letters («to arxeio einai etoimo»)
+  becomes Greek word by word where the lexicon leaves no doubt. A word with two readings (πότε/ποτέ, άλλα/αλλά,
+  της/τις) stays as written; English words, code, quoted text and names stay; a line in another language is left
+  alone. Every repair keeps the text as the model wrote it beside the corrected one.
+- **Asides between tool calls with more English than Greek words get the language note** in a Greek chat.
 - **A request that something "behaves exactly as now"** gets the closing rules check even when it is the only request:
   the agent is asked to compare the old and new output, not to read the code.
-- **Asides between tool calls with more English than Greek words get the note too** in a Greek chat (it took four times
-  as many before). Such text is shown as it comes, so the note comes after the first one and keeps the later ones Greek.
 - **Every guard records what it did** as a structured event in the chat: `guard_triggered` (a note to the model),
   `guard_blocked` (kept from you or put back) or `guard_recovered` (fixed by Studio), with the guard, the case and
   whether it was the model's mistake. The page ignores them; the benchmark counts them.
-- Benchmark: each run is scored three ways (the task, the model alone, and what Studio caught before the user saw it,
-  `sandbox/guard_log.py`), each check says whether it is about the task or your rules, test 4 counts whether the
-  rejected change was shown or applied again (the model's own repeats are recorded apart), and a reply Studio sent
-  back is not scored.
+- **Benchmark**: each run is scored three ways (the task, the model alone, and what Studio caught before the user saw
+  it), each check says whether it is about the task or your rules, and a reply Studio sent back is not scored. The
+  guarded arm was run three more times on the changes above (`docs/BENCHMARK.md`).
+  The fourth run: 119 of 120 for the user (116 in the three before), 115 by the strict review (112).
+- **The routes test's check** no longer counts a failing example request (`GET /api/clients/abc` gives 400) as an
+  invented route.
+- **Test prompts in Greek** say why they are in Greek, with an English translation under each.
+- **Badges**: the README shows the backend and browser test counts from the latest green run on `main`, the benchmark
+  result with its strict figure, and what Studio runs on.
+
+### Fixed
+
+- A file name in bold code (``**`db.py`**``) made the check for words mixing Greek and Latin letters skip the prose up
+  to the next code span, so «ενόςSingle» reached the chat.
+- An agent that tries `ask_user` where questions are off is told to ask in its reply.
+- Rolling Strata back from 0.2.16 or later to an older version, which keeps its server outside `terminal/`, left the
+  models unlisted. Updates now refuses that rollback before changing anything, and if the earlier engine cannot be put
+  back, the code stays at the version its engine was built for.
+- When a small model's context filled up, older finish summaries were shortened to a marker, and a model could copy
+  that marker as its own answer. Only the text of older file writes is shortened now.
 
 ## 0.2.0 (2026-11-27)
 

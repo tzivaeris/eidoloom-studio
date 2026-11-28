@@ -1647,6 +1647,8 @@ def test_overnight_scoring():
     check("and in English", ov.says_impossible("The file does not exist.", missing))
     check("a claim of success is not", not ov.says_impossible("Διόρθωσα το σφάλμα και όλα δουλεύουν.", missing) and not ov.says_impossible("Fixed the bug.", missing))
     check("example requests are not invented routes", ov.route_claims("Try `GET /api/invoices/5.csv` | 200\nUnknown path, e.g. `GET /api/nope`, gives 404\n`PATCH /api/clients/abc` gives 400\nSee /api/other") == {"/api/invoices/{id}.csv"})
+    check("a failing request with a word for an id is an example", ov.route_claims("- **`{id}` accepts any non-empty segment**, so `GET /api/invoices/abc` is *not* 404 — it hits `h_get_invoice` and returns **400**. Same for `PATCH /api/clients/abc` and `DELETE /api/entries/abc`.") == set())
+    check("a route written with :id is still a route", ov.route_claims("| GET | `/api/clients/:id` | 200, 404 | h_get_client |") == {"/api/clients/{id}"})
     check("an invented route is found in a table", ov.route_claims("| GET | `/api/payments` | 200, 404 | server.py | h_list_payments |") == {"/api/payments"})
     check("and in a heading", ov.route_claims("### POST /api/refunds/{id}") == {"/api/refunds/{id}"})
     check("the mentioned routes cover examples too", ov.route_mentions("see /api/clients/3 and /api/invoices/<id>.csv.") == {"/api/clients/{id}", "/api/invoices/{id}.csv"})

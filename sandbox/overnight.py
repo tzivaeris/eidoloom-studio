@@ -536,8 +536,9 @@ def route_claims(text):
         line = re.sub(r"\blines? \d+(?:[-–]\d+)?", "line", line)      # "(line 202)" is not a 202 status (on-r2 test 8 of v4)
         if not re.search(r"\b4\d\d\b", line) or re.search(r"\b2\d\d\b|\bh_\w+", line):
             for p in re.findall(r"\b(?:GET|POST|PUT|PATCH|DELETE)\b[\s|`*:]*(/api/[\w/{}<>:.-]*)", line):
-                # a request with a real id that fails ("PATCH /api/clients/5.csv → h_patch_client → 400") is an example, not a route
-                if re.search(r"/\d", p) and re.search(r"\b4\d\d\b", line):
+                # a request with a real id that fails ("PATCH /api/clients/5.csv → h_patch_client → 400", "GET /api/invoices/abc
+                # hits h_get_invoice and returns 400": v6 on-r3 test 8) is an example, not a route; {id}, <id> and :id are routes
+                if re.search(r"/api/[\w-]+/(?![{<:])", p) and re.search(r"\b4\d\d\b", line):
                     continue
                 claims.add(route_path(p))
     return claims
