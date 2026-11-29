@@ -6901,6 +6901,11 @@ def test_repeat_and_stray(c, projects, gw_port):
                 "διαδρομή και τα docstrings, τον subparser και τα endpoints με returncode μηδέν, και "
                 "δίνει «lampi» για το «λάμπει» στο παράδειγμα.\n   - Η λίστα κρατά τους κανόνες της.\nadd, list, ohne, remove"),
                 sm.drop_stray_latin(greek_chat, plain))
+            sm.ENGLISH_DICT["words"] |= {"tout", "index", "class"}
+            check("«-es» counts as an English ending only after s, x, z, ch, sh or o («toutes» is not «tout» + «es»)",
+                  [w for _, w in sm.stray_latin(greek_chat, "Ο συγγραφέας εκτελεί toutes τις μεταβολές σειριακά και τα indexes και classes "
+                                                            "μένουν όπως ήταν στη βάση.")] == ["toutes"])
+            sm.ENGLISH_DICT["words"] -= {"tout", "index", "class"}
             status = sm.drop_stray_latin(greek_chat, "Το status του διακομιστή είναι καλό και sta αρχεία της εφαρμογής δεν άλλαξε τίποτα από χθες το βράδυ.")
             check("a word inside another is not cut («sta» in «status»)", status.startswith("Το status του") and " sta " not in status, status)
             inside = ("Ο server ξεκινά σε ελεύθερη θύρα με προσωρινή βάση και σταματά after each test class, "
