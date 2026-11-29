@@ -10843,6 +10843,7 @@ CODE_WORDS = {"tuple", "dict", "stdout", "stdin", "stderr", "stdlib", "params", 
               "var", "let", "func", "fn", "struct", "impl", "pub", "mut", "usize", "nullptr", "typeof", "instanceof"}
 CODE_PREFIXES = ("sub", "un", "re", "pre", "multi", "non", "over", "under", "inter", "auto", "post", "self")
 CODE_ENDINGS = ("s", "es", "ed", "ing", "er", "ers")
+ES_STEMS = ("s", "x", "z", "ch", "sh", "o")
 
 
 def technical_word(word, depth=0):
@@ -10855,7 +10856,10 @@ def technical_word(word, depth=0):
     if eng or w in CODE_WORDS:
         return True
     part = lambda x: english_word(x) is True or x in CODE_WORDS
-    if any(w.endswith(e) and len(w) - len(e) >= 3 and part(w[:-len(e)]) for e in CODE_ENDINGS):
+    # English adds «-es» only after s, x, z, ch, sh or o («classes», «indexes»): French «toutes» is not «tout» + «es»
+    # (v6g test 14, 2026-11-29; over 867 Latin words on Greek lines of past replies it was the only one to change)
+    if any(w.endswith(e) and len(w) - len(e) >= 3 and part(w[:-len(e)]) and (e != "es" or w[:-2].endswith(ES_STEMS))
+           for e in CODE_ENDINGS):
         return True
     if depth < 2 and any(w.startswith(p) and len(w) - len(p) >= 4 and technical_word(w[len(p):], depth + 1) for p in CODE_PREFIXES):
         return True
