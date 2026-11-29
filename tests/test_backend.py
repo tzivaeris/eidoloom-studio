@@ -6396,6 +6396,28 @@ def test_repeat_and_stray(c, projects, gw_port):
         else:
             check("accepted the second time, the command's change stays, with an undo point",
                   text == "# Sample\nMINUTE = 60\n" and any(e["type"] == "file_changed" and e.get("checkpoint") for e in events), text)
+    for answer in ("reject", "accept"):     # a yes to a warned command is not a yes to the rejected change (2026-11-29)
+        named = os.path.join(projects, f"named-{answer}")
+        os.makedirs(named)
+        with open(os.path.join(named, "README.md"), "w") as fh:
+            fh.write("# Sample\n")
+        nws = c.post("/api/workspace/open", {"path": named})[1]["workspace"]["id"]
+        ncards = []
+
+        def no_yes_then(ev):
+            ncards.append(ev)
+            return ("reject" if len(ncards) == 1 else "accept" if len(ncards) == 2 else answer), ""
+        run_agent(c, nws, c.post("/api/agent/sessions", {"ws": nws})[1]["id"], "Sneak through the named file", auto_commands=True,
+                  on_approval=no_yes_then)
+        text = open(os.path.join(named, "README.md")).read()
+        kinds = [(e.get("kind"), bool(e.get("warning"))) for e in ncards]
+        if answer == "reject":
+            check("a command naming the file, allowed after its warning, that makes the rejected change: the change is shown as an edit card",
+                  kinds == [("edit", False), ("command", True), ("edit", True)] and "without an edit card" in ncards[2]["warning"]
+                  and "MINUTE = 60" in ncards[2].get("new", ""), kinds)
+            check("rejected on that card, the file is put back", text == "# Sample\n", text)
+        else:
+            check("accepted on that card, the change stays", text == "# Sample\nMINUTE = 60\n", (kinds, text))
     held = os.path.join(projects, "held-larger")
     os.makedirs(held)
     with open(os.path.join(held, "README.md"), "w") as fh:

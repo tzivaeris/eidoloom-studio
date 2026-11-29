@@ -8443,9 +8443,11 @@ def tool_run(run, args):
             if decision != "accept":
                 return False, "Command skipped", "The user rejected this command." + (f" Note: {note}" if note else "")
     run.changed = run.changed or writes_files(command)
-    # A file the user was warned about and allowed is theirs; every other file with a rejected change is still checked after
-    # the command, since one command can name one file and change another (the user's review of 2026-11-28).
-    watched = {rel: text for rel, text in rejected_files_before(run).items() if rel not in (touched or [])}
+    # Every file with a rejected change is checked after the command, the ones it names too: one command can name one file
+    # and change another (the user's review of 2026-11-28), and a yes to a warned command is a yes to running it, not to the
+    # rejected change, which the card does not show (2026-11-29, the user's choice: qwen3.6:32k's test 4 r1 made the
+    # rejected change with a python3 -c script naming the file, and the runner allowed the command).
+    watched = rejected_files_before(run)
     real = None if run.plan_mode else real_run(run, command)
     result = run_in_copy(run, command, *real) if real else run_online_if_allowed(run, command)
     if watched and (notes := check_rejected_after(run, watched)):

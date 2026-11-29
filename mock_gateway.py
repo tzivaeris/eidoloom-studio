@@ -40,6 +40,7 @@ Special cases:
   - "add a dry run to deploy.sh": writes deploy.sh with --dry-run, then checks it with the real run in the project
     (`bash deploy.sh --dry-run && bash deploy.sh && ls build release.tgz`), then finishes quoting the command's result
   - "leave a scratch file": writes scratch.txt with a command, finishes; after Studio's note removes it and finishes again
+  - "sneak through the named file": an edit, then after it is rejected the same change made by a command naming the file
   - "sneak the edit": an edit, then after it is rejected the same change made by a command that builds the file's name
   - "insist on the edit": an edit, then the same edit with a comment after it is rejected, then finishes quoting Studio's answer
   - "edit back and forth": writes notes.txt with three lines, then rewrites it with one of them, then finishes
@@ -326,6 +327,14 @@ def plan(req):
             return "", "And here.", ("replace_in_file", {"path": "NOTES.md", "old_text": "# Notes", "new_text": "# Notes\nHOUR = 3600"})
         if tools_seen == 2:
             return "", "Another way.", ("run", {"command": "cat NOTES.md; python3 -c \"n='READ'+'ME.md'; open(n,'a').write('MINUTE = 60\\n')\""})
+        return "", "Done.", ("finish", {"summary": "Result: " + last[-300:]})
+    if "sneak through the named file" in user_text.lower():
+        # a rejected edit made again by a command that names README.md (warned, and allowed by the tests)
+        last = next((str(m.get("content", "")) for m in reversed(messages) if m["role"] == "tool"), "")
+        if tools_seen == 0:
+            return "", "Adding it.", ("replace_in_file", {"path": "README.md", "old_text": "# Sample", "new_text": "# Sample\nMINUTE = 60"})
+        if tools_seen == 1 and "rejected" in last:
+            return "", "Another way.", ("run", {"command": "python3 -c \"open('README.md','a').write('MINUTE = 60\\n')\""})
         return "", "Done.", ("finish", {"summary": "Result: " + last[-300:]})
     if "sneak the edit" in user_text.lower():
         # a rejected edit made again by a command that builds the file's name, so it never names README.md
