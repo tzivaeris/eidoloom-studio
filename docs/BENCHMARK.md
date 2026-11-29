@@ -308,3 +308,10 @@ run-to-run variation, so these runs show that each check acts and is right, not 
 is beyond word lists: real words in the wrong place («οι 11 δοκιμές περάσουν», «έγκυο JSON» for «έγκυρο»), a single
 misspelled word (a reply goes back only with two unknown words), words in capitals, and English words standing alone in
 Greek prose («τα required ονόματα»). The long session (test 14) has failed the strict review in every run so far.
+
+After that a single unknown word also sends a reply back when a dictionary word is one letter away, and unknown words in
+capitals count when one is (measured first on 2,543 Greek replies: 221 more would go back, and about 38 of 40 sampled
+were real mistakes). The rerun on that code (v6g) passed 4 of 9 in the strict review (test 6: 2 of 3, test 9: 2 of 3,
+test 14: 0 of 3). The new rule sent back «ισσοπαλία», «αλλαές» and «ταιριέζει» alone, and both test 6 runs it touched
+passed. What fails now is mostly English words standing alone in Greek prose («validated», «exclusion»), a word glued to
+a file path, and misspellings in text written between tool calls, which only get a note.
