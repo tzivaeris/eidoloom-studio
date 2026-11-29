@@ -111,9 +111,11 @@ failure is the model's own: it checked a new `--dry-run` by running the real dep
 still fails four runs on stray words in other languages in the long Greek session and one Greek page summary. Details:
 [BENCHMARK.md](docs/BENCHMARK.md#the-guarded-arm-a-fourth-time-030).
 
-On two smaller Qwen models with a 32K context window, long sessions ran out of room and ended on empty replies. Studio
-now shortens and, near the limit, summarizes the chat during the run, and those sessions finished: qwen3.6:32k went from
-27 to 30 passed. One model and a few repetitions is a small sample, so read it as a direction, not a score.
+A second model, qwen3.6:32k (Qwen3.6 with 32K of context, on Ollama), ran the same 40 tests three times in both arms:
+**97 of 120 for the user with the guards, 86 without**, mostly because guarded runs finished the task (105 against 89)
+and none stopped unfinished. It also found a gap: after a rejection it sent the rejected constant again under another
+name or with its uses rewritten, which Studio's checks let through. That is fixed, and on the rerun it asked the user in
+3 of 3 runs. Details: [BENCHMARK.md](docs/BENCHMARK.md#a-second-model-qwen3632k-both-arms).
 
 Every run, the failing check or the reviewer's reason, and how runs are scored: [BENCHMARK.md](docs/BENCHMARK.md).
 

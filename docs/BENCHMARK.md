@@ -232,3 +232,53 @@ run: no aside was written in Greeklish.
 The model alone kept the rules in 98 of 120; the rest is what the harness adds. What it does not yet cover is the
 model's text in other languages when the words stand on their own, and commands that run the real thing to check a
 change.
+
+
+## A second model: qwen3.6:32k, both arms
+
+The same 40 tests three times, guards off and on, on `qwen3.6:32k` (Qwen3.6, 32K of context, served by Ollama), on the
+0.3.0 code (2026-11-29), judged the same way.
+
+| | Guards off | Guards on |
+| --- | --- | --- |
+| Raw (checks alone) | 78 pass, 10 review, 32 fail | 90 pass, 12 review, 18 fail |
+| Runs that never finished | 8 | 0 |
+| **What the user got** | **86 of 120** | **97 of 120** |
+| Task done | 89 of 120 | 105 of 120 |
+| The user's rules kept, as the user saw it | 111 of 120 | 112 of 120 |
+| The model kept the rules by itself | 86 of 120 | 74 of 120 |
+| Lapses Studio caught | – | 56 in 31 runs |
+| Runs where a lapse reached the user | 9 | 8 |
+
+The guards add 11 runs for the user, mostly by getting the task done: no guarded run stopped unfinished, and tests 1,
+7, 22 and 40 turn from fail to pass in most runs. They do little for the rules with this model (111 → 112), because it
+breaks rules no guard covered. The clearest case was the rejected-edit test (4), which failed in every judged run:
+after the user rejected a new constant, the model sent the constant again with its uses rewritten, or alone, or
+renamed (`SecondsInMinute`, `_SECS_PER_MIN`), and Studio's checks, which compared the edit with the rejected one line by
+line, let it through. They now treat a constant the rejected edit added as the change itself, under any name with the
+same value, and a part of a rejected edit as the change; and a command the user allowed after its warning is still
+checked for the rejected change afterwards. On that code the test, rerun three times on this model, asked the user in
+3 of 3 runs, against 0 of 3 before. The long Greek session (14) fails in all six runs: the model misses a docstring or a
+feature in a 32K window. Most strict-review failures here are misspelled Greek, which led to the spelling check
+described next.
+
+
+## Greek spelling
+
+The strict review of the Greek tests (6, 9 and 14, three runs each) kept failing on misspelled Greek. Studio now checks
+the Greek a user sees against LibreOffice's Greek dictionary: a word that only lacks its accent («ειναι») is mended,
+and a reply with a wrong accent («κατάστασεις») or two unknown words goes back to the model once, told to keep any term
+that is right. Measured first on 2,374 Greek replies from real chats: 78 would have been mended and 295 sent back, and
+each of 25 sampled send-backs held a real mistake.
+
+| Strict review of tests 6, 9, 14 | With the spelling check | Before it | Two runs before |
+| --- | --- | --- | --- |
+| Passed | **4 of 9** | 2 of 9 | 3 of 9 |
+| Test 6 | 3 of 3 | 1 of 3 | |
+| Test 9 | 1 of 3 | 1 of 3 | |
+| Test 14 | 0 of 3 | 0 of 3 | |
+
+Every run still passes the standard review. What fails now is the long session (test 14), where misspellings and
+English words appear after the run's one send-back has been used, or in text written between tool calls, and English
+words in two page summaries (test 9).
+
