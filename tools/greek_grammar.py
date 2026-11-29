@@ -74,6 +74,10 @@ class Lexicon:
         w = word.lower()
         if w not in self.cache:
             rows = set(self.db.execute("SELECT pos, lemma, g, n, c, p, t FROM forms WHERE form = ?", (w,)).fetchall()) if self.ready() else set()
+            if any(r[0] == "noun" and r[2] == "n" for r in rows) and indeclinable(w):
+                rows |= {("noun", w, "n", "", "", "", "")}      # «τα τεστ», «των μενού»: one form for every number and case
+            if w.endswith(("ση", "ξη", "ψη")) and any(r[0] == "noun" for r in rows) and not any(r[2] == "f" for r in rows if r[0] == "noun"):
+                rows |= {("noun", w, "f", "sg", c, "", "") for c in ("nom", "acc", "voc")}   # «αποχώρηση» came as neuter
             if len(self.cache) > 20000:
                 self.cache.clear()
             self.cache[w] = rows
@@ -85,6 +89,20 @@ class Lexicon:
 
 
 LEX = Lexicon()
+INDECLINABLE = {"ευρώ", "μενού", "καφέ", "ρεπό", "ταμπλό", "πορτμπαγκάζ", "ντεκόρ", "κασκόλ", "ρεκόρ", "σκορ"}
+
+
+def drops_final_n(word):
+    """Whether «τον», «την» are written without their ν before this word: not before a vowel, κ, π, τ, ξ, ψ or the
+    pairs γκ, μπ, ντ, τσ, τζ (the spelling rule of the final ν)."""
+    p = plain(word)
+    return bool(p) and p[0] not in "αεηιουωκπτξψ" and p[:2] not in ("γκ", "μπ", "ντ", "τσ", "τζ")
+
+
+def indeclinable(word):
+    """A loan that never changes: Greek words end in a vowel, ς or ν, so a neuter noun ending in another consonant is a
+    loan («τεστ», «σετ», «κλικ»), and a few vowel-ending loans are listed. Wiktionary often gives them one case only."""
+    return word in INDECLINABLE or word[-1:].isalpha() and plain(word[-1]) not in "αεηιουωσν"
 
 
 def nominal(readings):
@@ -141,13 +159,15 @@ def finding(kind, severity, start, end, word, message, suggestions=()):
             "suggestions": [s for s in suggestions if s]}
 
 
-def phrase_after(toks, i):
+def phrase_after(toks, i, text=None):
     """The words after a determiner at i that belong to its phrase: adjectives, numerals and the noun, at most 4, ending
-    at the noun. Returns (indexes, readings of each)."""
+    at the noun or at punctuation («την πρώτη, άρα»). Returns (indexes, readings of each)."""
     idx, reads = [], []
     for j in range(i + 1, min(len(toks), i + 5)):
         w = toks[j][0].lower()
         if w in ARTICLES or w in INDEFINITE:
+            break
+        if text is not None and text[toks[j - 1][2]:toks[j][1]].strip():
             break
         r = LEX.look(w)
         k = kinds_of(r)
@@ -170,6 +190,8 @@ def check_phrases(toks, text, out):
             continue
         if text[e:toks[i + 1][1]].strip():
             continue                       # punctuation between them
+        if w == "το" and drops_final_n(toks[i + 1][0]):
+            table = table | {("m", "sg", "acc")}      # «το φάκελο», «το χρήστη»: τον loses its ν before these letters
         nxt = LEX.look(toks[i + 1][0])
         if w in ARTICLES and (not nxt or "verb" in kinds_of(nxt)):
             continue                       # a weak pronoun before its verb («τον είδα», «της έδωσε»)
@@ -178,12 +200,12 @@ def check_phrases(toks, text, out):
         maybe_mine = False
         if w in ("του", "της", "των", "τους"):
             prev = LEX.look(toks[i - 1][0]) if i else set()
-            maybe_mine = not any(f[2] == c for f in nominal(nxt) for c in {x[2] for x in table}) or bool(kinds_of(prev) & {"noun", "adj", "name", "det"})
-        idx, reads = phrase_after(toks, i)
+            maybe_mine = not any(f[2] == c for f in nominal(nxt) for c in {x[2] for x in table}) or bool(kinds_of(prev) & {"noun", "adj", "name", "det", "pron"})
+        idx, reads = phrase_after(toks, i, text)
         if not idx:
             continue
         have, ok = set(table), True
-        for j, r in zip(idx, reads):
+        for n_, (j, r) in enumerate(zip(idx, reads)):
             forms = nominal(r)
             if not forms:
                 ok = False
@@ -191,6 +213,11 @@ def check_phrases(toks, text, out):
             both = meet(have, forms)
             if not both and maybe_mine:
                 ok = False
+                break
+            # After a word that can end the phrase, a genitive that does not fit starts the next one: «η λογική
+            # εντολής», «το σωστό αναγνωριστικό τιμολογίου», «τα λεπτά όλων».
+            if not both and n_ and any(f[2] == "gen" for f in forms) and not any(f[2] == "gen" for f in have):
+                idx, reads = idx[:n_], reads[:n_]
                 break
             if not both:
                 kind = "agreement"

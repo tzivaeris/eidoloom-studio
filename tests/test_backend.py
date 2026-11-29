@@ -4440,6 +4440,15 @@ def test_greek_grammar(c, st_port, tmp):
     flagged = [(r[2], gg.check(r[2])) for r in sents if r[0] == "ok" and gg.check(r[2])]
     check("it catches every grammar mistake in the test set", len(caught) == len(grammar), [r[2] for r in grammar if r[2] not in caught])
     check("and flags none of the correct sentences", not flagged, flagged[:3])
+    agree = lambda t: [f["word"] for f in gg.check(t) if f["kind"] == "agreement"]
+    check("grammar: «το» stands for «τον» before letters that drop the final ν, not before κ, π, τ or a vowel",
+          agree("Είδαμε το φάρο χθες.") == [] and agree("Είδαμε το καιρό χθες.") == ["το καιρό"], (agree("Είδαμε το φάρο χθες."), agree("Είδαμε το καιρό χθες.")))
+    check("grammar: a neuter loan ending in a consonant is indeclinable («τα τεστ»), Greek words are not",
+          gg.indeclinable("τεστ") and gg.indeclinable("σετ") and gg.indeclinable("ευρώ") and not gg.indeclinable("βιβλίο") and not gg.indeclinable("φως"))
+    check("grammar: a phrase ends at punctuation («την καλή, παιδί»)", agree("Είδα την καλή, παιδί μου.") == [], agree("Είδα την καλή, παιδί μου."))
+    check("grammar: a genitive that does not fit starts the next phrase («το καθαρό θάλασσας»), a wrong noun is still found",
+          agree("Είδα το καθαρό θάλασσας.") == [] and agree("Είδα το καθαρό θάλασσα.") == ["το καθαρό θάλασσα"],
+          (agree("Είδα το καθαρό θάλασσας."), agree("Είδα το καθαρό θάλασσα.")))
     def first(text):
         f = gg.check(text)
         return f[0] if f else {}
@@ -6380,6 +6389,51 @@ def test_repeat_and_stray(c, projects, gw_port):
         sm.APP.cfg["spell_check"] = True
         sm.GREEK_SPELLING = os.path.join(projects, "no-spelling.sqlite")
         check("spelling: without the dictionary nothing changes", sm.misspelled(srun, text) == ({}, [], []) and sm.mend_spelling(srun, text) == text)
+        # Grammar (2026-11-29): the strict rules on replies, a second send-back for spelling and grammar alone, and notes
+        # after text with tool calls.
+        import greek_lexicon, greek_grammar as gg
+        mini_lex = os.path.join(projects, "mini-lexicon.sqlite")
+        greek_lexicon.build(os.path.join(ROOT, "tests", "greek", "mini-kaikki.jsonl"), mini_lex)
+        saved_lex, gg.LEX = gg.LEX, gg.Lexicon(mini_lex)
+        sm.APP.cfg["grammar_check"] = True
+        sm.GREEK_SPELLING = spell_db            # the check above turned the dictionary off
+        try:
+            gtext = ("Ο φάρος είναι ψηλός και το παιδί βλέπει μια βιβλίο δίπλα στο παράθυρο, ενώ η θάλασσα είναι ήρεμη. "
+                     "Αύριο θα πήγα στο λιμάνι. Η εντολή `η κανόνας` μένει, και το Ηλέκτρα επίσης, η 2η φάρου.")
+            found = sm.grammar_found(srun, gtext)
+            check("grammar: an article that does not fit its noun and «θα» with a simple past are found, with a fix",
+                  found == [("μια βιβλίο", "ένα … βιβλίο"), ("θα πήγα", "θα πάω")], found)
+            check("grammar: code, a name after the article and a word glued to a number are left alone", len(found) == 2)
+            reason = sm.grammar_reason(srun, gtext)
+            check("grammar: it sends a reply back naming the words and the fix", "«μια βιβλίο» («ένα … βιβλίο»?)" in reason and "agree" in reason, reason)
+            check("grammar: the first send-back carries it beside the script reasons", "«μια βιβλίο»" in sm.script_reasons(srun, gtext))
+            sm.APP.cfg["grammar_check"] = False
+            check("grammar: off with grammar_check", sm.grammar_reason(srun, gtext) == "")
+            sm.APP.cfg["grammar_check"] = True
+            wrun = types.SimpleNamespace(session=srun.session, emit=srun.emit, script_noted=True, words_noted=False, words_pass=False,
+                                         script_asides=0, words_asides=0)
+            why = sm.script_problem(wrun, gtext + " " + text)
+            note = sm.script_note(wrun, "reply", why)
+            check("after the script send-back, misspellings and wrong agreement send the reply back once more, with their own note",
+                  why and "«κατάστασεις»" in why and "«μια βιβλίο»" in why and note.startswith("Studio note: your last reply still has Greek words that look wrong")
+                  and "changing nothing else" in note, note)
+            check("and only once", sm.script_problem(wrun, gtext + " " + text) == "" and not wrun.words_pass)
+            erun = types.SimpleNamespace(session={"messages": [{"role": "user", "content": "Write me a small program for the lighthouse, please."}]},
+                                         emit=srun.emit, script_noted=True, words_noted=False, words_pass=False)
+            check("the second send-back is for Greek chats only", sm.script_problem(erun, gtext) == "")
+            arun = types.SimpleNamespace(session=srun.session, emit=srun.emit, script_noted=False, words_noted=False, words_pass=False,
+                                         script_asides=0, words_asides=0)
+            asides = [sm.script_aside(arun, gtext) for _ in range(3)]
+            check("text with tool calls that has such words gets a note to take care from then on, at most twice a run",
+                  asides[0].startswith("Studio note: the message you wrote with those tool calls had Greek words that look wrong")
+                  and "«μια βιβλίο»" in asides[0] and asides[1] and asides[2] == "" and arun.script_asides == 0, asides)
+            fixed_note = sm.script_aside(types.SimpleNamespace(**{**vars(arun), "words_asides": 0}),
+                                         gtext.replace("μια βιβλίο", "ένα βιβλίο").replace("θα πήγα", "θα πάω"))
+            check("text with tool calls whose grammar is right gets no grammar note", "Greek grammar" not in fixed_note, fixed_note)
+            gg.LEX = gg.Lexicon(os.path.join(projects, "no-lexicon.sqlite"))
+            check("grammar: without the lexicon nothing is found", sm.grammar_found(srun, gtext) == [])
+        finally:
+            gg.LEX = saved_lex
     finally:
         sm.GREEK_SPELLING, sm.APP, sm.glossary_read = saved_spelling, saved_app, saved_glossary
     folder = os.path.join(projects, "insist")

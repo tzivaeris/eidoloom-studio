@@ -95,7 +95,7 @@ DEFAULT_CONFIG = {
     "plan_tool": True,
     "live_view": True,
     "script_check": True,
-    "spell_check": True,          # Greek spelling (misspelled, mend_spelling), with script_check
+    "spell_check": True, "grammar_check": True,          # Greek spelling (misspelled, mend_spelling) and grammar (grammar_found), with script_check
     "script_ban": True,           # Strata models: tokens of Chinese, Japanese, Korean and Cyrillic text banned by logit_bias (script_ban_bias)
     "strata_vocab": "",           # the Strata tokenizer's vocab.json; empty: found from the gateway's or the checkout's profiles
     "edit_checks": True,
@@ -6792,6 +6792,9 @@ class Run:
         self.plan = None                      # step names from the plan tool
         self.frozen_prompt = None             # the system prompt of this run's requests, fixed once it is built
         self.script_noted = False             # asked once to rewrite a reply that mixed Greek with other scripts
+        self.words_noted = False              # asked once more, for misspellings and wrong agreement alone
+        self.words_pass = False               # the send-back being made is that second one
+        self.words_asides = 0                 # notes after text with tool calls that had such words
         self.script_asides = 0                # notes after text that came with tool calls and mixed scripts
         self.plan_noted = False               # told the model once that its progress total disagrees with the plan
         self.vision = False                   # the model can see pictures, so pictures from tools are passed on
@@ -11012,13 +11015,47 @@ def asked_language(messages, goal=None):
 
 def script_problem(run, text):
     """Why a final reply or summary should be written again, once per run: Greek mixed with other scripts (in any chat),
-    or a reply mostly in Greek when the user writes English and did not ask for Greek."""
-    if not APP.cfg["script_check"] or run.script_noted:
+    or a reply mostly in Greek when the user writes English and did not ask for Greek. After that one send-back, a Greek
+    reply still holding misspellings or wrong agreement goes back once more for those alone (`words_problem`), since a
+    rewrite for the script often brings new ones (test 14 of v6d, 2026-11-29)."""
+    if not APP.cfg["script_check"]:
         return ""
+    if run.script_noted:
+        return words_problem(run, text)
     why = script_reasons(run, text)
     if why:
         run.script_noted = True
     return why
+
+
+WORDS_NOTE = ("Studio note: your last {what} still has Greek words that look wrong ({why}). Send it again with those "
+              "corrected, changing nothing else. Keep code, commands and file names as they are.")
+
+
+def words_reasons(run, text):
+    """Spelling and grammar reasons for a Greek text, joined, or ""."""
+    return "; ".join(r for r in (spelling_reason(run, text), grammar_reason(run, text)) if r)
+
+
+def words_problem(run, text):
+    """The second send-back, for spelling and grammar alone, once per run and only in a Greek chat."""
+    if run.words_noted:
+        return ""
+    language = asked_language(run.session["messages"], (run.session.get("goal") or {}).get("text")) or user_language(run.session["messages"])
+    if language != "Greek":
+        return ""
+    why = words_reasons(run, text)
+    if why:
+        run.words_noted = run.words_pass = True
+    return why
+
+
+def script_note(run, what, why):
+    """The note that sends a reply or summary back: the script note, or the words note on the second pass."""
+    if run.words_pass:
+        run.words_pass = False
+        return WORDS_NOTE.format(what=what, why=why)
+    return SCRIPT_NOTE.format(what=what, why=why)
 
 
 MAX_SCRIPT_ASIDES = 3
@@ -11026,16 +11063,30 @@ SCRIPT_ASIDE = ("Studio note: the message you wrote with those tool calls mixed 
                 "from now on write Greek only in the Greek alphabet, with no Chinese or other characters and no Latin letters inside Greek words.")
 
 
+MAX_WORDS_ASIDES = 2
+WORDS_ASIDE = ("Studio note: the message you wrote with those tool calls had Greek words that look wrong ({why}). Do not "
+               "send it again; take the same care with spelling and agreement in what you write next.")
+
+
 def script_aside(run, text):
     """A note for text that came with tool calls («ορθογραφίας需要», «αόριστος形态», «εφeureka» between calls): the calls run,
-    and the note follows their results so the model writes clean Greek from then on, at most MAX_SCRIPT_ASIDES a run."""
+    and the note follows their results so the model writes clean Greek from then on, at most MAX_SCRIPT_ASIDES a run.
+    Text with no script problem but misspellings or wrong agreement gets WORDS_ASIDE, at most MAX_WORDS_ASIDES a run
+    (2026-11-29: test 14's asides reached the user with «περιγραφα» and «αιίτημα», which no check read)."""
     if not APP.cfg["script_check"] or run.script_asides >= MAX_SCRIPT_ASIDES or not (text or "").strip():
         return ""
     why = script_reasons(run, text, aside=True)
+    if why:
+        run.script_asides += 1
+        return SCRIPT_ASIDE.format(why=why)
+    if run.words_asides >= MAX_WORDS_ASIDES:
+        return ""
+    language = asked_language(run.session["messages"], (run.session.get("goal") or {}).get("text")) or user_language(run.session["messages"])
+    why = words_reasons(run, text) if language == "Greek" else ""
     if not why:
         return ""
-    run.script_asides += 1
-    return SCRIPT_ASIDE.format(why=why)
+    run.words_asides += 1
+    return WORDS_ASIDE.format(why=why)
 
 
 # Words of other Latin-script languages inside Greek text (2026-11-26, the benchmark's review of test 6: «οι οποίες **Semua**
@@ -11362,6 +11413,56 @@ def spelling_reason(run, text):
             "a term) exactly as it is")
 
 
+# Grammar (2026-11-29, the user's request after v6d's strict review): the rules of tools/greek_grammar.py that stayed right
+# on 2,433 Greek replies of real chats, an article or ένας/μία/έναν that does not fit its phrase («μια παράδειγμα», «τα
+# επιχειρησιακά κανόνες», «της σημερινής ημέρα») with a fix to offer, and «θα» with a simple past («θα έλαβα»). Subject and
+# verb, adjectives after «είναι» and «?» are left to the Check Greek tool: on replies they were mostly wrong (impersonal
+# «πρέπει», adverbs such as «ζωντανά»). Code, paths and quotes become a break, so a phrase never runs across them.
+GRAMMAR_KINDS = ("agreement", "tense")
+
+
+def grammar_found(run, text):
+    """[(words, fix)] for the grammar rules above in a Greek text's prose, or [] without the lexicon."""
+    if not isinstance(text, str) or len(GREEK_RE.findall(text)) < 40:
+        return []
+    try:
+        grammar = tools_import("greek_grammar")
+        if not grammar.LEX.ready():
+            return []
+    except Exception:
+        return []
+    prose = QUOTED_PROSE_RE.sub(" | ", NOT_PROSE_RE.sub(" | ", CODE_SPAN_RE.sub(" | ", text)))
+    prose = re.sub(r"\d+[^\W_]*", " | ", prose)       # «η 29η Φεβρουαρίου»: «η» glued to a number is not an article
+    out = []
+    for f in grammar.check(prose):
+        if f["kind"] not in GRAMMAR_KINDS or not f["suggestions"] or "|" in f["word"]:
+            continue
+        words = " ".join(f["word"].split())
+        if f["kind"] == "agreement":
+            if not re.search(r"does not agree with (the article|ένας/μία/ένα)", f["message"]):
+                continue
+            first, *rest = words.split()
+            if any(w[:1].isupper() for w in rest) and not first[:1].isupper():
+                continue                # a name after the article («το Αθηνά» for the word Αθηνά)
+            if grammar.plain(f["suggestions"][0].split(" … ")[0]) == grammar.plain(first):
+                continue                # the noun fits the article, so the adjective is one the lexicon lacks («η ακέραια»)
+        if words not in (w for w, _ in out):
+            out.append((words, f["suggestions"][0]))
+    return out
+
+
+def grammar_reason(run, text):
+    """The send-back reason for grammar, or ""."""
+    if not APP.cfg.get("grammar_check", True):
+        return ""
+    found = grammar_found(run, text)
+    if not found:
+        return ""
+    listed = ", ".join(f"«{w}» («{fix}»?)" for w, fix in found[:6])
+    return (f"Greek grammar that looks wrong ({listed}): make the article and the words of each phrase agree in gender, "
+            "number and case, and keep any that is right exactly as it is")
+
+
 def mend_spelling(run, text):
     """The text with words that only lack their accent mended («ειναι» → «είναι»), outside code spans."""
     if not (APP.cfg.get("script_check") and APP.cfg.get("spell_check", True)) or not isinstance(text, str) or spelling_db() is None:
@@ -11453,9 +11554,8 @@ def script_reasons(run, text, aside=False):
     inside = english_inside(run, text) if language == "Greek" else []
     if len(inside) >= 2:
         reasons.append(f"English words inside Greek sentences ({', '.join(dict.fromkeys(inside[:5]))})")
-    spelling = spelling_reason(run, text) if language == "Greek" and not aside else ""
-    if spelling:
-        reasons.append(spelling)
+    if language == "Greek" and not aside:
+        reasons += [r for r in (spelling_reason(run, text), grammar_reason(run, text)) if r]
     stray = [w for _, w in stray_latin(run, text)] if language == "Greek" else []
     if stray:
         reasons.append(f"{len(stray)} word{'s' if len(stray) > 1 else ''} from other languages ({', '.join(dict.fromkeys(stray[:5]))})")
@@ -11878,10 +11978,10 @@ def agent_loop(run):
                 guard_event(run, "recovered", "script_check", "mixed_words_repaired", where="reply")
             why = script_problem(run, result["content"])
             if why:
-                guard_event(run, "triggered", "script_check", "scripts", where="reply", why=why[:200])
+                guard_event(run, "triggered", "script_check", "words" if run.words_pass else "scripts", where="reply", why=why[:200])
                 run.emit("status", text="The reply mixed scripts or languages. Asking the model to write it again…")
                 run.emit("sent_back", why=why.split(". Write it in")[0][:300])       # the page marks the reply, so it does not look accepted
-                history.append({"role": "user", "content": SCRIPT_NOTE.format(what="reply", why=why)})
+                history.append({"role": "user", "content": script_note(run, "reply", why)})
                 save_session(run.session)
                 continue
             if run.inbox or run.notes:    # the user wrote (or allowed a rejected change) while this answer was coming
@@ -11995,9 +12095,9 @@ def agent_loop(run):
         if finished:
             why = script_problem(run, summary)
             if why:
-                guard_event(run, "triggered", "script_check", "scripts", where="finish summary", why=why[:200])
+                guard_event(run, "triggered", "script_check", "words" if run.words_pass else "scripts", where="finish summary", why=why[:200])
                 run.emit("status", text="The summary mixed scripts or languages. Asking the model to write it again…")
-                history.append({"role": "user", "content": SCRIPT_NOTE.format(what="finish summary", why=why) + " Call finish again with the rewritten summary."})
+                history.append({"role": "user", "content": script_note(run, "finish summary", why) + " Call finish again with the rewritten summary."})
                 finished = False
             elif leaves_out_answer(run, summary):
                 run.answer_noted = True
