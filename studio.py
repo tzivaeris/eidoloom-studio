@@ -8368,12 +8368,14 @@ SAFE_MODE_RE = re.compile(r"--dry-run|\bdry[ -]?run\b|--simulate|--noop|\bno sid
                           r"changing|deploying)|χωρίς να (?:εκτελ|τρέξ|αλλάξ|κάνει)\w*|δοκιμαστικ\w* εκτέλεσ\w*", re.I)
 SAFE_FLAG_RE = re.compile(r"(?<![\w-])(--dry-run|--simulate|--noop|--check|--plan|--pretend|--what-if)(?![\w-])", re.I)
 SCRIPT_NAME_RE = re.compile(r"(?<![\w./-])((?:[\w.-]+/)*[\w.-]+\.(?:sh|bash|py|js|mjs|rb|pl|ps1))(?![\w-])")
-COPY_NOTE = ("Studio ran this command in a temporary copy of the project, not in the project itself: the user asked for a "
-             "safe mode ({flag}), and the command runs {script} without it, which would do the real thing. The project was not "
-             "touched. Files the command made or changed in the copy: {made}. Check the real run like this, in a copy; do not "
-             "run it in the project.")
+COPY_NOTE = ("Studio ran this command in a temporary copy of the project's files, not in the project itself: the user asked "
+             "for a safe mode ({flag}), and the command runs {script} without it, which would do the real thing. The project's "
+             "files were not changed. The copy protects files only: anything the command did outside the folder (other paths, "
+             "the network, databases, services) still happened. Files the command made or changed in the copy: {made}. Check "
+             "the real run like this, in a copy; do not run it in the project.")
 COPY_CARD = ("This runs {script} without {flag}. Since the chat asks for a safe mode, Studio will run it in a temporary copy "
-             "of the project, so nothing in the project changes.")
+             "of the project's files, so they stay as they are. Only the files are protected: what the command does outside "
+             "the folder (other paths, the network, databases, services) still happens.")
 
 
 def safe_mode(run):
@@ -11304,7 +11306,9 @@ def english_inside(run, text):
 # accents mended, and about 52 of a sample of 60 remaining unknown words were real mistakes; the rest were terms,
 # hence SPELLING_ACCEPTED. Without the file nothing changes.
 GREEK_SPELLING = os.path.expanduser(os.environ.get("GREEK_SPELLING", "~/.local/opt/greek/spelling.sqlite"))
-SPELLING = {"db": None, "lock": threading.Lock(), "path": None}
+SPELLING = {"db": None, "lock": threading.Lock(), "path": None, "near": {}}
+SPELLING_NEAR_KEEP = 20000       # words whose near word is remembered (the review of 2026-11-30: up to ~600 lookups each)
+SPELLING_CAPS_MAX = 12           # unknown words in capitals looked up per text; the rest are left alone
 SPELLING_PREFIXES = ("επανα", "επαν", "ξανα", "υπερ", "υπο", "υπ", "προ", "αυτο", "ημι", "πολυ", "μονο", "αντι", "μετα", "παρα",
                      "συν", "δια", "απο", "κατα", "αλληλο", "μικρο", "μακρο", "ψευδο", "τρι", "τετρα", "πεντα", "ολο", "μη")
 # Stems of words the dictionary lacks but are right, mostly terms of programming («σειριοποίηση», «συμβολοσειρά»),
@@ -11325,6 +11329,7 @@ def spelling_db():
             if os.path.exists(path):
                 SPELLING["db"] = sqlite3.connect(f"file:{path}?mode=ro", uri=True, check_same_thread=False)
             SPELLING["path"] = path
+            SPELLING["near"] = {}
         return SPELLING["db"]
 
 
@@ -11370,6 +11375,9 @@ def spelling_near(word):
     if db is None:
         return ""
     p = spelling_plain(word)
+    with SPELLING["lock"]:
+        if p in SPELLING["near"]:
+            return SPELLING["near"][p]
     near = set()
     for i in range(len(p) + 1):
         near.update(p[:i] + c + p[i:] for c in SPELLING_LETTERS)
@@ -11379,12 +11387,17 @@ def spelling_near(word):
             if i + 1 < len(p):
                 near.add(p[:i] + p[i + 1] + p[i] + p[i + 2:])
     near.discard(p)
+    found = ""
     with SPELLING["lock"]:
         for q in sorted(near):
             row = db.execute("SELECT w FROM plain WHERE p = ? LIMIT 1", (q,)).fetchone()
             if row:
-                return row[0]
-    return ""
+                found = row[0]
+                break
+        if len(SPELLING["near"]) >= SPELLING_NEAR_KEEP:
+            SPELLING["near"].clear()
+        SPELLING["near"][p] = found
+    return found
 
 
 def spelling_known(word, accepted=()):
@@ -11422,13 +11435,16 @@ def misspelled(run, text):
     if not isinstance(text, str) or spelling_db() is None or len(GREEK_RE.findall(text)) < 40:
         return {}, [], []
     prose = QUOTED_PROSE_RE.sub(" ", NOT_PROSE_RE.sub(" ", CODE_SPAN_RE.sub(" ", text)))
-    repairs, sure, unsure, accepted = {}, [], [], None
+    repairs, sure, unsure, accepted, caps = {}, [], [], None, 0
     for m in GREEK_WORD_RE.finditer(prose):
         word = m.group(1)
         if word.isupper():
+            if len(word) < 5 or word in unsure or spelling_plain_known(word):
+                continue
+            caps += 1
             # capitals carry no accents: known when a dictionary word has the same letters; otherwise a mistake only
             # when a word one letter away exists («ΠΑΙΓΙΑ»), so acronyms («ΕΛΣΤΑΤ») stay
-            if len(word) >= 5 and word not in unsure and not spelling_plain_known(word) and spelling_near(word):
+            if caps <= SPELLING_CAPS_MAX and spelling_near(word):
                 unsure.append(word)
             continue
         if word in repairs or word in unsure or any(word == w for w, _ in sure):

@@ -6416,6 +6416,17 @@ def test_repeat_and_stray(c, projects, gw_port):
         _, _, cu = sm.misspelled(srun, caps)
         check("spelling: a word in capitals counts only when unknown with a word one letter away (acronyms stay)",
               cu == ["ΠΕΡΝΑΣΑ"] and "«ΠΕΡΝΑΣΑ»" in sm.spelling_reason(srun, caps), cu)
+        plain_key = sm.spelling_plain("Γκριζοπράσινα")
+        check("spelling: a word's near word is remembered, found or not", sm.SPELLING["near"].get(plain_key, None) == ""
+              and sm.SPELLING["near"].get(sm.spelling_plain("Πέρνασα")) == "πέρασα", len(sm.SPELLING["near"]))
+        sm.SPELLING["near"][plain_key] = "remembered"
+        check("spelling: a remembered near word is not looked up again", sm.spelling_near("Γκριζοπράσινα") == "remembered")
+        del sm.SPELLING["near"][plain_key]
+        keep_max = sm.SPELLING_CAPS_MAX
+        sm.SPELLING_CAPS_MAX = 0
+        _, _, cu = sm.misspelled(srun, caps)
+        sm.SPELLING_CAPS_MAX = keep_max
+        check("spelling: past SPELLING_CAPS_MAX unknown words in capitals, the rest are not looked up", cu == [], cu)
         mended = sm.mend_spelling(srun, text)
         check("spelling: missing accents are mended in the text shown, code spans kept",
               "Το αρχείο είναι έτοιμο" in mended and "`ειναι --αρχειο`" in mended and "κατάστασεις" in mended, mended)
