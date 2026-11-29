@@ -282,3 +282,29 @@ Every run still passes the standard review. What fails now is the long session (
 English words appear after the run's one send-back has been used, or in text written between tool calls, and English
 words in two page summaries (test 9).
 
+
+
+## Greek grammar, and the message beside finish
+
+Two more checks followed. Grammar: an article or «ένας/μία/ένα» that does not fit its phrase («τις επιχειρηματικούς
+κανόνες»), and «θα» with a simple past; over 2,433 Greek replies from real chats it flagged 83 findings in 73 replies,
+nearly all real. After the run's one send-back for script problems, a reply with misspellings or wrong agreement now
+goes back once more for those alone. The first rerun on that code (v6e) showed two new problems: the message the model
+writes beside its `finish` call was checked only as text between tool calls, so it was never sent back although the
+user reads it as the answer, and after several send-backs the model wrote its corrections into the text
+(«συμπίληση (διορθωμένο: μεταγλώττιση)»). Since then that message is checked and sent back with the summary, every
+send-back asks for a plain rewrite, and such marks are replaced by the word they correct to (v6f).
+
+| Strict review of tests 6, 9, 14 | v6f: message beside finish checked | v6e: grammar, second send-back | v6d: spelling |
+| --- | --- | --- | --- |
+| Passed | **3 of 9** | 2 of 9 | 4 of 9 |
+| Test 6 | 1 of 3 | 1 of 3 | 3 of 3 |
+| Test 9 | 2 of 3 | 1 of 3 | 1 of 3 |
+| Test 14 | 0 of 3 | 0 of 3 | 0 of 3 |
+
+Every run passed its automatic checks. Both fixes worked in v6f: the message beside `finish` was sent back once and
+that run passed, and no run wrote a correction mark. The scores move between 2 and 4 of 9, which is within the model's
+run-to-run variation, so these runs show that each check acts and is right, not that the total went up. What fails now
+is beyond word lists: real words in the wrong place («οι 11 δοκιμές περάσουν», «έγκυο JSON» for «έγκυρο»), a single
+misspelled word (a reply goes back only with two unknown words), words in capitals, and English words standing alone in
+Greek prose («τα required ονόματα»). The long session (test 14) has failed the strict review in every run so far.
