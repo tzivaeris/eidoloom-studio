@@ -13,7 +13,7 @@ This page is the one place for Eidoloom Studio's test counts. Other pages link h
 
 ## Counts
 
-On a fully equipped machine (Ubuntu 24.04 with Docker, LibreOffice and bubblewrap, ffmpeg with rubberband, Blender,
+On a fully equipped machine (Ubuntu 24.04 with an English word list, Docker, LibreOffice and bubblewrap, ffmpeg with rubberband, Blender,
 Xvfb, Node with Playwright, and the computer helper built), on 2026-11-29:
 
 | Suite | Passed | Failed | Skipped |
@@ -34,6 +34,7 @@ A part that needs something the machine lacks is **skipped, never counted as a p
 | `view_page` phone and form steps (backend) | Node and Playwright (`tests/browser`: `npm install`) |
 | A program on an invisible screen (backend; only its error message is checked) | Xvfb |
 | `.blend` export (backend) | Blender |
+| A foreign word in a finish summary (backend) | an English word list (`wamerican`, `/usr/share/dict/words`) |
 
 ffmpeg is required: without it the sound and video checks fail rather than skip.
 

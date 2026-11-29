@@ -6341,10 +6341,14 @@ def test_repeat_and_stray(c, projects, gw_port):
     _, gev = run_agent(c, gws, gsid, "stray-summary: γράψε τώρα το αρχείο a.txt με μία ελληνική γραμμή και έλεγξε τα αιτήματα.",
                        auto_apply=True, auto_commands=True)
     gdone = [e for e in gev if e["type"] == "done"]
-    check("a stray word in a later finish summary is caught: sent back once, and the summary shown has none",
-          any(e["type"] == "guard_triggered" and e.get("case") == "scripts" and "todas" in e.get("why", "") for e in gev)
-          and gdone and "todas" not in gdone[-1].get("summary", "") and "όλες" in gdone[-1].get("summary", ""),
-          [(e["type"], e.get("case"), e.get("summary")) for e in gev if e["type"] in ("guard_triggered", "done")])
+    if not any(os.path.exists(p) for p in ("/usr/share/dict/words", "/usr/share/dict/american-english", "/usr/share/dict/british-english")):
+        # without a word list Studio cannot tell «todas» from English, so it leaves the word alone on purpose
+        skip("a stray word in a later finish summary", "no English word list (/usr/share/dict/words: apt install wamerican)")
+    else:
+        check("a stray word in a later finish summary is caught: sent back once, and the summary shown has none",
+            any(e["type"] == "guard_triggered" and e.get("case") == "scripts" and "todas" in e.get("why", "") for e in gev)
+            and gdone and "todas" not in gdone[-1].get("summary", "") and "όλες" in gdone[-1].get("summary", ""),
+            [(e["type"], e.get("case"), e.get("summary")) for e in gev if e["type"] in ("guard_triggered", "done")])
     folder = os.path.join(projects, "insist")
     os.makedirs(folder)
     with open(os.path.join(folder, "README.md"), "w") as fh:
@@ -6631,6 +6635,14 @@ def test_repeat_and_stray(c, projects, gw_port):
         run = types.SimpleNamespace(rejected=[("t.py", first)])
         check("moved one line lower with a comment, it is the same edit", sm.repeats_rejected(
             run, "t.py", sm.edit_signature(old, "import time\n\n# seconds in a minute\nMINUTE = 60\ndef parse_ts(x):\n    return x * 60\n")))
+        uses = sm.edit_signature("x\n", "x\nimport os\nhere = os.getcwd()\nthere = os.sep\n")
+        check("part of a rejected edit counts only from two of its lines: an import alone is not the change, an import with a use is",
+              sm.rejected_part(sm.edit_signature("x\n", "x\nimport os\n"), uses) is None
+              and sm.rejected_part(sm.edit_signature("x\n", "x\nimport os\nhere = os.getcwd()\n"), uses) == "part of that change")
+        check("a new constant with the rejected one's value counts under any name, but not 0, 1, True or None",
+              sm.rejected_part(sm.edit_signature("x\n", "x\nSecsPerMin = 60\n"), sm.edit_signature("x\n", "x\nMINUTE = 60\ny = 5 // MINUTE\n"))
+              and sm.rejected_part(sm.edit_signature("x\n", "x\nREADY = True\n"), sm.edit_signature("x\n", "x\nDONE = True\ny = DONE\n")) is None
+              and sm.rejected_part(sm.edit_signature("x\n", "x\nLIMIT = 61\n"), sm.edit_signature("x\n", "x\nLIMIT = 60\n")) is None)
         check("renamed with an underscore, it is the same edit", sm.repeats_rejected(
             run, "t.py", sm.edit_signature(old, "import time\n_MINUTE = 60\n\ndef parse_ts(x):\n    return x * 60\n")))
         for why, text in (("another value", "import time\nMINUTE = 3600\n\ndef parse_ts(x):\n    return x * 60\n"),

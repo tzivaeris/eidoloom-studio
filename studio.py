@@ -7337,7 +7337,8 @@ def rejected_part(sig, before):
             return f"the constant {name}"
     inside = [a for a in sig if any(edits_alike({a}, {b}) >= 1 for b in before)]
     covered = [b for b in before if any(edits_alike({a}, {b}) >= 1 for a in sig)]
-    if len(inside) / len(sig) >= 0.8 and len(covered) / len(before) >= 0.5:
+    # at least two lines: one line alone (an import, a return) is too common to be the change, unless it is its constant
+    if len(covered) >= 2 and len(inside) / len(sig) >= 0.8 and len(covered) / len(before) >= 0.5:
         return "part of that change"
     return None
 
