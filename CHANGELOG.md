@@ -8,8 +8,8 @@
   Reject, turn Auto-apply on, press Allow again: the agent's next try is a card, and a no keeps the file as it was.
 - **A check runs in a copy of your folder's files**: when you ask for a safe mode of a script (`--dry-run`, "without
   running anything"), a command that runs that script without the flag runs in a temporary copy of your folder, and the
-  agent is told so, with what the command made there. Only files are protected: what the command does outside the folder
-  (other paths, the network, databases, services) still happens; the Sandbox with its internet off is what keeps a command
+  agent is told so, with what the command made there. Only files reached by relative paths are protected: what the command does by the folder's full
+  path or outside the folder (other paths, the network, databases, services) still happens; the Sandbox with its internet off is what keeps a command
   away from those. Before a run ends, files its commands left in your folder that no
   edit made (`build/`, an archive, a scratch file) are named to the agent once, to remove or explain.
 - **An audit log**: `data/audit/<year-month>.jsonl`, only ever added to: every card and its answer, Allow again, file

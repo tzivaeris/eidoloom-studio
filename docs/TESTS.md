@@ -2,12 +2,13 @@
 
 This page is the one place for Eidoloom Studio's test counts. Other pages link here rather than repeat a number.
 
-## The two suites
+## The suites
 
 | Suite | Run it with | What it covers |
 | --- | --- | --- |
 | Backend | `python3 tests/test_backend.py` | Studio's API end to end, against a private Studio and a fake model server (`mock_gateway.py`): accounts and rights, files, the agent's tools and every guard, approvals, the audit log, sandboxes (with a stand-in Docker), tool servers, media tools, the benchmark's scoring |
 | Browser | `cd tests/browser && npm install && npx playwright install chromium && node run.mjs` | The web app in real Chromium against a private Studio and the same fake model server: the editor, chat, cards, terminals, settings, phones and tablets |
+| Isolation | `python3 tests/sandbox_isolation.py` | With real Docker, what a command can reach: a project's Sandbox container is started the way Studio starts it and tries to get out (see below), and the temporary copy that runs a `--dry-run` check is checked for what it does and does not protect |
 
 `ONLY=test_sharing python3 tests/test_backend.py` runs one group after the shared setup.
 
@@ -20,6 +21,26 @@ Xvfb, Node with Playwright, and the computer helper built), on 2026-11-29:
 | --- | --- | --- | --- |
 | Backend | 1975 | 0 | none |
 | Browser | 707 | 0 | none |
+
+## What the Sandbox keeps a command from
+
+`tests/sandbox_isolation.py` checks these with real Docker (27 checks, all passing here on 2026-11-30):
+
+- **Internet off**: commands run as the machine's user, never root, with no capabilities and no new privileges (sudo and su
+  give nothing); only the project is mounted (at `/work`), plus a private home under Studio's data; other files of the
+  machine, its `/tmp` and the system folders are out of reach; there is no Docker socket; only the container's own
+  processes are visible; process and memory limits are set; the only network interface is loopback, so no internet, no
+  DNS, and neither the machine nor the LAN can be reached.
+- **Internet on**: the internet and DNS work; the machine's own services (at its LAN address and through the bridge) and
+  the LAN cannot be reached, and containers on the bridge cannot reach each other. This part needs
+  `sudo bash sandbox/firewall.sh apply` (and `install-boot` to keep it after a reboot): without it, those checks fail.
+- **The `--dry-run` copy is not a sandbox**: a change by a relative path lands in the copy, but a command that writes
+  outside the folder, or into the project by its full path, changes the real files, and the network, databases and
+  services are reached as usual. The test checks both, so this stays documented rather than assumed.
+
+Not covered: the Sandbox off (commands then run on the host as the user, with no isolation at all), the "install" network
+mode, filling the disk through the mounted folder, and flaws in Docker or the kernel themselves. The CI does not run this
+suite, since it needs the 3 GB sandbox image.
 
 ## What is skipped, and why
 
