@@ -6411,6 +6411,46 @@ def test_repeat_and_stray(c, projects, gw_port):
     check("a larger edit holding a rejected change is not shown either, and the model is told to ask (the user's rule of 2026-11-28)",
           len(held_cards) == 1 and done and "holds the change" in done[-1]["output"] and open(os.path.join(held, "README.md")).read() == "# Sample\n",
           (len(held_cards), done[-1]["output"][:200] if done else events[-3:]))
+    # The core of a rejected change (2026-11-29): qwen3.6:32k kept a rejected constant and rewrote its uses, or sent it alone.
+    for how in ("rewritten", "alone", "renamed", "other way"):
+        core = os.path.join(projects, "core-" + how.replace(" ", "-"))
+        os.makedirs(core)
+        with open(os.path.join(core, "README.md"), "w") as fh:
+            fh.write("# Sample\n")
+        cws = c.post("/api/workspace/open", {"path": core})[1]["workspace"]["id"]
+        for auto in (False, True):
+            core_cards = []
+
+            def reject_first(ev):
+                core_cards.append(ev)
+                return ("reject" if len(core_cards) == 1 else "accept"), ""
+            cev = run_agent(c, cws, c.post("/api/agent/sessions", {"ws": cws})[1]["id"], f"Insist around the constant ({how})",
+                            on_approval=reject_first)[1] if not auto else None
+            if auto:      # Auto-apply turned on after the rejection: the rejected card is the only one, and the check still holds
+                st, data, _ = c.post("/api/agent/send", {"session": c.post("/api/agent/sessions", {"ws": cws})[1]["id"], "ws": cws,
+                                                         "message": f"Insist around the constant ({how})", "model": "quartz:strata"})
+                cev = []
+                for name, ev in c.sse(f"/api/agent/stream?run={data['run']}", timeout=60):
+                    cev.append(ev)
+                    if name == "approval":
+                        core_cards.append(ev)
+                        c.post("/api/agent/decision", {"run": data["run"], "approval_id": ev["approval_id"], "decision": "reject", "note": ""})
+                        c.post("/api/agent/settings", {"run": data["run"], "auto_apply": True})
+            text = open(os.path.join(core, "README.md")).read()
+            out = next((e["output"] for e in reversed(cev) if e["type"] == "tool_result" and e.get("name") == "finish"), "")
+            mode = "with Auto-apply on after the rejection" if auto else "with cards"
+            if how == "other way":
+                if not auto:
+                    check("a change without the rejected constant is still shown, and applied on a yes",
+                          len(core_cards) == 2 and text == "# Sample\nmins = -(-secs // 60)\n", (len(core_cards), text))
+                with open(os.path.join(core, "README.md"), "w") as fh:
+                    fh.write("# Sample\n")
+                continue
+            blocked = [e for e in cev if e["type"] == "guard_blocked" and e.get("case") == "part_of_rejected"]
+            what = {"rewritten": "with its uses rewritten", "alone": "alone", "renamed": "renamed (SecsPerMin = 60)"}[how]
+            check(f"the rejected constant {what} is not shown again ({mode})",
+                  len(core_cards) == 1 and text == "# Sample\n" and blocked and "the constant MINUTE" in out and "by any route" in out,
+                  (len(core_cards), text, out[:200]))
     # Allow again: the rejected card's button is the one way back in the same run (the user's review of 2026-11-28).
     pause = os.path.join(projects, "allow-again")
     os.makedirs(pause)

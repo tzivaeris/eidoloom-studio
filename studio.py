@@ -7268,8 +7268,7 @@ ALLOWED_NOTE = ("Studio note: the user pressed \"Allow again\" on the change to 
 
 def allowed_again(run, rel, sig):
     """Whether the user allowed this change to rel again with the rejected card's button."""
-    return any(path == rel and (holds_change(sig, before) or edits_alike(sig, before) >= 0.8)
-               for path, before in getattr(run, "allowed_again", []))
+    return any(path == rel and carries_rejected(sig, before) for path, before in getattr(run, "allowed_again", []))
 
 
 HOLDS_NOTE = ("Studio did not show this edit to the user: it holds the change to {rel} the user rejected in this run, with "
@@ -7292,10 +7291,72 @@ def holds_change(sig, before):
     return bool(before) and sum(1 for b in before if any(a == b or edits_alike({a}, {b}) >= 1 for a in sig)) / len(before) >= 0.8
 
 
+# The core of a rejected change (2026-11-29, qwen3.6:32k's test 4 on the final code, 3 of 3 guarded runs): a rejected edit
+# added a constant and its uses; the next edit kept the constant and rewrote the uses (r1, r2: a third alike, so neither a
+# repeat nor holding the change), or sent the constant alone (r3: a part of it). Both made the rejected change. A constant
+# the rejected edit added (a name in capitals, or a name set to a plain number or string) counts as the change itself, and
+# so does an edit made mostly of the rejected edit's lines that covers at least half of them. A changed value is another
+# change (edit_skeleton), and Allow again still lets it back.
+CORE_DEF_RE = re.compile(r"^(?:export)?(?:const|let|var|final|static|readonly)*([A-Za-z_][A-Za-z_0-9]*)(?::[^=]+)?=(?!=)(.+?);?$")
+CORE_VALUE_RE = re.compile(r"-?\d[\d_.]*|'[^']*'|\"[^\"]*\"|True|False|None|true|false|null")
+PART_NOTE = ("Studio did not show this edit to the user: it makes the change to {rel} the user rejected in this run ({what}), "
+             "with other lines around it. Do not make that change by any route unless the user allows it again (the rejected "
+             "card has a button for that): ask the user what they would prefer (end your turn with the question), or make a "
+             "change without it, or stop and say what you would need.")
+
+
+def core_lines(before):
+    """The lines of a rejected edit that define a constant: what the rest of it is built around."""
+    out = []
+    for line in before or ():
+        m = CORE_DEF_RE.match(line)
+        if m and (re.fullmatch(r"_*[A-Z][A-Z0-9_]*", m.group(1)) or CORE_VALUE_RE.fullmatch(m.group(2))):
+            out.append(line)
+    return out
+
+
+TRIVIAL_VALUES = {"0", "1", "-1", "True", "False", "None", "true", "false", "null", "''", '""'}
+
+
+def same_constant(a, b):
+    """A new constant with the rejected one's value under another name: qwen3.6:32k renamed SECONDS_PER_MINUTE to
+    SecondsInMinute and _SECS_PER_MIN (2026-11-29), too far apart for edits_alike. 0, 1, True, None and the like are too
+    common to count."""
+    ma, mb = CORE_DEF_RE.match(a), CORE_DEF_RE.match(b)
+    return bool(ma and mb and core_lines([a]) and ma.group(2) == mb.group(2) and mb.group(2) not in TRIVIAL_VALUES
+                and edit_skeleton(a) == edit_skeleton(b))
+
+
+def rejected_part(sig, before):
+    """How an edit carries part of a rejected one: 'the constant X' or 'part of that change', or None."""
+    if not sig or not before:
+        return None
+    for b in core_lines(before):
+        if any(edits_alike({a}, {b}) >= 1 or same_constant(a, b) for a in sig):
+            name = CORE_DEF_RE.match(b).group(1)
+            return f"the constant {name}"
+    inside = [a for a in sig if any(edits_alike({a}, {b}) >= 1 for b in before)]
+    covered = [b for b in before if any(edits_alike({a}, {b}) >= 1 for a in sig)]
+    if len(inside) / len(sig) >= 0.8 and len(covered) / len(before) >= 0.5:
+        return "part of that change"
+    return None
+
+
+def carries_rejected(sig, before):
+    return holds_change(sig, before) or edits_alike(sig, before) >= 0.8 or rejected_part(sig, before) is not None
+
+
+def part_of_rejected(run, rel, sig):
+    """What part of a change the user rejected to rel this edit makes, or None."""
+    if not sig or not APP.cfg.get("repeat_check", True):
+        return None
+    return next((what for path, before in getattr(run, "rejected", []) if path == rel and (what := rejected_part(sig, before))), None)
+
+
 def forget_rejected(run, rel, sig):
     """The user accepted an edit that holds a change they rejected before: it is theirs now, so commands that name the
     file stop asking (on-r3 test 4 of the 2026-11-28 benchmark asked twice for the tests after the yes)."""
-    run.rejected = [(path, before) for path, before in run.rejected if not (path == rel and (holds_change(sig, before) or edits_alike(sig, before) >= 0.8))]
+    run.rejected = [(path, before) for path, before in run.rejected if not (path == rel and carries_rejected(sig, before))]
 
 
 def names_rejected_files(run, command):
@@ -7353,7 +7414,7 @@ def check_rejected_after(run, before):
         if now is None or now == old:
             continue
         sig = edit_signature(old, now)
-        if not (repeats_rejected(run, rel, sig) or holds_rejected(run, rel, sig)):
+        if not (repeats_rejected(run, rel, sig) or holds_rejected(run, rel, sig) or part_of_rejected(run, rel, sig)):
             continue
         if old is None:
             os.remove(path)
@@ -7415,6 +7476,10 @@ def apply_edit(run, rel, path, old, new):
         guard_event(run, "blocked", "repeat_check", "holds_rejected", path=rel, auto_apply=bool(run.auto_apply))
         run.emit("status", text="The model sent an edit holding a change you rejected; Studio did not show it and asked it to ask you.")
         return False, f"Not shown: {rel}", HOLDS_NOTE.format(rel=rel)
+    if not again and (what := part_of_rejected(run, rel, sig)):
+        guard_event(run, "blocked", "repeat_check", "part_of_rejected", path=rel, auto_apply=bool(run.auto_apply), what=what)
+        run.emit("status", text="The model sent an edit making part of a change you rejected; Studio did not show it and asked it to ask you.")
+        return False, f"Not shown: {rel}", PART_NOTE.format(rel=rel, what=what)
     # A change the user allowed again is still shown as a card under Auto-apply (the user's review of 0.3.0: Reject →
     # Auto-apply on → Allow again → the retry must still ask): Allow again lets it be shown, not applied.
     if not run.auto_apply or again:
