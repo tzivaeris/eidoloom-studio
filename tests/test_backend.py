@@ -6359,6 +6359,33 @@ def test_repeat_and_stray(c, projects, gw_port):
             any(e["type"] == "guard_triggered" and e.get("case") == "scripts" and "todas" in e.get("why", "") for e in gev)
             and gdone and "todas" not in gdone[-1].get("summary", "") and "όλες" in gdone[-1].get("summary", ""),
             [(e["type"], e.get("case"), e.get("summary")) for e in gev if e["type"] in ("guard_triggered", "done")])
+    # A message written beside finish is the answer the user reads, so it is checked with the summary and sent back with
+    # it (v6e: «Φόρμα αίτηματος», «σύγκριση ως μεσηνέας» sat there and were never sent back).
+    fdir = os.path.join(projects, "finish-message")
+    os.makedirs(fdir)
+    fws = c.post("/api/workspace/open", {"path": fdir})[1]["workspace"]["id"]
+    fsid = c.post("/api/agent/sessions", {"ws": fws})[1]["id"]
+    _, fev = run_agent(c, fws, fsid, "finish-message: έλεγξε τα αρχεία του έργου και πες μου τι βρήκες, παρακαλώ πολύ.",
+                       auto_apply=True, auto_commands=True)
+    sent = [e for e in fev if e["type"] == "sent_back"]
+    fdone = [e for e in fev if e["type"] == "done"]
+    check("a message written beside finish with English inside Greek sentences is sent back with the summary, and the page folds it",
+          sent and "every" in sent[0].get("why", "") and fdone and fdone[-1].get("reason") == "finished",
+          [(e["type"], e.get("why") or e.get("reason")) for e in fev if e["type"] in ("sent_back", "done", "guard_triggered")])
+    sys.path.insert(0, os.path.join(ROOT, "sandbox"))
+    import review_sheet
+    shown = review_sheet.shown_texts(fev)
+    check("what the user saw is the rewrite, not the folded message", not any("every" in t for t in shown)
+          and any("κάθε αρχείο του έργου" in t for t in shown), shown)
+    check("the send-back asks for a plain rewrite, without correction marks", any(
+        e["type"] == "guard_triggered" and e.get("where") == "message and finish summary" for e in fev))
+    marks = sm.drop_marks(None, "1. **Για η διαδρομή GET /api/x** (διορθωμένο: «Για τη διαδρομή») — έτοιμη· η συμπίληση "
+                                "(διορθωμένο: μεταγλώττιση) πέρασε, η συνάρτηση που added (διορθωμένο: που πρόσθεσα) και η "
+                                "δυναμολόγηση — διορθωμένο: δρομολόγηση — δουλεύουν· νέο undercommand (διορθωμένο: νέα undercommand → νέα υποεντολή).")
+    check("corrections written into the text are replaced by what they correct to",
+          marks == "1. **Για τη διαδρομή GET /api/x** — έτοιμη· η μεταγλώττιση πέρασε, η συνάρτηση που πρόσθεσα και η "
+                   "δρομολόγηση δουλεύουν· νέα υποεντολή.", marks)
+    check("text without such marks is left as it is", sm.drop_marks(None, "Η διόρθωση έγινε: το τεστ περνά.") == "Η διόρθωση έγινε: το τεστ περνά.")
     # Greek spelling (2026-11-29): a small dictionary built like the real one (tools/greek_spelling.py from hunspell-el).
     sys.path.insert(0, os.path.join(ROOT, "tools"))
     import greek_spelling

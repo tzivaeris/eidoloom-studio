@@ -10698,8 +10698,11 @@ GARBLED_CALL_RE = re.compile(r'<tool_call>\s*(?:<function=|\{\s*"name")')
 LOOP_NOTES = ("You repeated", "Studio note:")
 RETRY_NOTE = "Studio note: your last reply was cut off or held an incomplete tool call, so nothing ran. Send it again in full. If a file is too long for one reply, write it in smaller parts."
 MAX_CUT_OFF_RETRIES = 2
+REWRITE_PLAINLY = (" Rewrite it plainly, as if for the first time: do not mark or mention what you corrected (no «διορθωμένο:» "
+                   "or «διόρθωση:»).")
 SCRIPT_NOTE = ("Studio note: your last {what} mixed scripts or languages ({why}). Send it again, with Greek written "
-               "only in the Greek alphabet: no Greek words in Latin letters (Greeklish), no Chinese or other characters. Keep code, commands and file names as they are.")
+               "only in the Greek alphabet: no Greek words in Latin letters (Greeklish), no Chinese or other characters. Keep code, commands and file names as they are."
+               + REWRITE_PLAINLY)
 # Paths and file names stop at a backtick: «**`db.py`**» once matched as the file name «**`db.py», which made the closing
 # backtick an opening one, so the prose up to the next code span was taken for code and «ενόςSingle» passed (test 14, v3).
 NOT_PROSE_RE = re.compile(r"```.*?```|`[^`\n]*`|https?://[^\s`]+|[^\s`]*[/\\][^\s`]*|[^\s`]+\.[A-Za-z0-9]{1,5}\b|\b[A-Za-z_]+\([^)]*\)", re.S)
@@ -11029,7 +11032,7 @@ def script_problem(run, text):
 
 
 WORDS_NOTE = ("Studio note: your last {what} still has Greek words that look wrong ({why}). Send it again with those "
-              "corrected, changing nothing else. Keep code, commands and file names as they are.")
+              "corrected, changing nothing else. Keep code, commands and file names as they are." + REWRITE_PLAINLY)
 
 
 def words_reasons(run, text):
@@ -11696,8 +11699,69 @@ def drop_foreign(run, text):
     """See drop_foreign_chars; in a Greek chat, words of other languages go too (stray_latin)."""
     text = drop_foreign_chars(run, text)
     if APP.cfg["script_check"] and isinstance(text, str):
-        text = mend_spelling(run, drop_mixed(drop_stray_latin(run, greek_again(run, drop_slips(run, text)))))
+        text = mend_spelling(run, drop_mixed(drop_stray_latin(run, greek_again(run, drop_slips(run, drop_marks(run, text))))))
     return text
+
+
+# Corrections written into the text (2026-11-29, v6e test 14 r2): after several send-backs Keystone stopped rewriting
+# and annotated instead: «Για η διαδρομή … (διορθωμένο: «Για τη διαδρομή»)», «συμπίληση (διορθωμένο: μεταγλώττιση)»,
+# «δυναμολόγηση — διορθωμένο: δρομολόγηση —». Each mark is replaced by its correction: one word replaces the word before
+# the mark; several replace the nearest earlier span that starts with the correction's first word and ends with its
+# last; otherwise the mark alone goes. The notes now ask for a plain rewrite, so this is the fallback.
+MARK_WORDS = r"(?:διορθωμένο|διορθωμένη|διορθωμένα|διόρθωση|διορθώνω|corrected|correction)"
+CORRECTION_MARK_RE = re.compile(r"[ \t]*(?:[*_]?\(\s*" + MARK_WORDS + r"\s*:\s*«?([^()«»\n]{1,80}?)»?\s*\)[*_]?"
+                                r"|[—–]\s*" + MARK_WORDS + r"\s*:\s*«?([^—–«»\n]{1,80}?)»?\s*[—–])", re.I)
+
+
+def drop_marks(run, text):
+    """The text with each correction mark replaced by what it corrects to, outside code spans."""
+    if not isinstance(text, str) or not CORRECTION_MARK_RE.search(text):
+        return text
+
+    def mend(part):
+        while True:
+            m = CORRECTION_MARK_RE.search(part)
+            if not m:
+                return part
+            right = " ".join((m.group(1) or m.group(2) or "").split()).strip(" .,;·")
+            left = right.split("→")[0].strip(" .,;·") if "→" in right else ""
+            right = right.split("→")[-1].strip(" .,;·")       # «(διορθωμένο: νέα undercommand → νέα υποεντολή)»
+            before, after = part[:m.start()], part[m.end():]
+            words = right.split()
+            arrow = re.search(r"((?:[^\s]+\s+){0,%d})%s(?![\w])\s*$" % (max(len(left.split()) - 1, 0), re.escape(left.split()[-1])),
+                              before) if left else None
+            if arrow:           # the words before the mark, as many as the left side has, ending at its last word
+                before = before[:arrow.start()] + right + before[arrow.end():].rstrip()
+            elif len(words) == 1:
+                w = re.search(r"([^\W\d_][\w'’-]*)([^\w]*)$", before)
+                if w and w.group(1) != words[0]:
+                    before = before[:w.start(1)] + words[0] + w.group(2)
+            elif words:
+                window = before[-300:]
+                start = None
+                for s in re.finditer(r"(?<![\w])" + re.escape(words[0]) + r"(?![\w])", window):
+                    start = s
+                if start is not None:
+                    end = re.search(r"(?<![\w])" + re.escape(words[-1]) + r"(?![\w])", window[start.start():])
+                    # without the last word («που added (διορθωμένο: που πρόσθεσα)») the span runs up to the mark
+                    span = window[start.start():start.start() + end.end()] if end else window[start.start():].rstrip()
+                    if span and len(span.split()) <= len(words) + (2 if end else 1):
+                        cut = len(before) - len(window) + start.start()
+                        before = before[:cut] + right + before[cut + len(span):]
+            if after[:1].isalnum() and before[-1:].isalnum():
+                after = " " + after
+            part = before + after
+
+    out, at = [], 0
+    for m in CODE_SPAN_RE.finditer(text):
+        out.append(mend(text[at:m.start()]))
+        out.append(m.group(0))
+        at = m.end()
+    out.append(mend(text[at:]))
+    clean = "".join(out)
+    if clean != text:
+        guard_event(run, "recovered", "script_check", "correction_marks", lapse=True)
+    return clean
 
 
 def greek_again(run, text):
@@ -12027,8 +12091,12 @@ def agent_loop(run):
             save_session(run.session)
             return "answered", None
         clean = repair_mixed(result["content"])
-        aside = script_aside(run, clean)
+        # Text written beside a finish call is read as the answer, so it is checked with the summary and sent back with
+        # it, not only given a note (v6e, 2026-11-29: «Φόρμα αίτηματος», «στα δεξία», «σύγκριση ως μεσηνέας» sat there).
+        with_finish = any(tc["function"]["name"] == "finish" for tc in calls)
+        aside = "" if with_finish else script_aside(run, clean)
         clean = drop_foreign(run, clean)
+        said = clean.strip() if with_finish else ""
         if aside:
             guard_event(run, "triggered", "script_check", "scripts_aside")
         if clean != result["content"]:      # the calls run anyway; the chat shows the words without the stray characters
@@ -12063,7 +12131,7 @@ def agent_loop(run):
                 last_call = key
                 if name == "finish":
                     raw = out
-                    out = mend_spelling(run, repair_mixed(out))
+                    out = mend_spelling(run, repair_mixed(drop_marks(run, out)))
                     if run.script_noted:       # its one send-back is used: the stray characters still leave the summary
                         out = drop_foreign(run, out)
                     if out != raw:      # the summary as the model wrote it stays in the tool call's arguments and here
@@ -12093,11 +12161,17 @@ def agent_loop(run):
             save_session(run.session)
             return "stuck", None
         if finished:
-            why = script_problem(run, summary)
+            why = script_problem(run, f"{said}\n\n{summary}" if said else summary)
             if why:
-                guard_event(run, "triggered", "script_check", "words" if run.words_pass else "scripts", where="finish summary", why=why[:200])
+                guard_event(run, "triggered", "script_check", "words" if run.words_pass else "scripts",
+                            where="message and finish summary" if said else "finish summary", why=why[:200])
                 run.emit("status", text="The summary mixed scripts or languages. Asking the model to write it again…")
-                history.append({"role": "user", "content": script_note(run, "finish summary", why) + " Call finish again with the rewritten summary."})
+                if said:        # the page folds the message, so the rewrite is what the user reads
+                    run.emit("sent_back", why=why.split(". Write it in")[0][:300])
+                    history.append({"role": "user", "content": script_note(run, "message and finish summary", why)
+                                    + " Call finish again with the rewritten summary, and write the message beside it again or leave it out."})
+                else:
+                    history.append({"role": "user", "content": script_note(run, "finish summary", why) + " Call finish again with the rewritten summary."})
                 finished = False
             elif leaves_out_answer(run, summary):
                 run.answer_noted = True

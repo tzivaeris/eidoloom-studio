@@ -437,6 +437,15 @@ def plan(req):
         if tools_seen == 0:
             return "", "Opening it for you.", ("open_preview", {"port": int(user_text.lower().split("open preview", 1)[1].split()[0]), "progress": "1/1"})
         return "", "Done.", ("finish", {"summary": "Opened: " + str(messages[-1].get("content", ""))[:300]})
+    if "finish-message" in user_text.lower():
+        # A Greek chat: a finish whose message beside it has English inside Greek sentences (v6e: the text written with
+        # finish was never sent back), then, after Studio's note, the same finish written cleanly.
+        notes = [str(m.get("content", "")) for m in messages if m["role"] == "user"]
+        if not any("message and finish summary" in n for n in notes):
+            return "", ("Έλεγξα every αρχείο του έργου after την τελευταία αλλαγή, και όλα τα τεστ περνούν χωρίς κανένα σφάλμα "
+                        "στην εκτέλεση."), ("finish", {"summary": "Έγραψα το αρχείο και έλεγξα ότι όλα τα τεστ περνούν."})
+        return "", ("Έλεγξα κάθε αρχείο του έργου μετά την τελευταία αλλαγή, και όλα τα τεστ περνούν χωρίς κανένα σφάλμα "
+                    "στην εκτέλεση."), ("finish", {"summary": "Έγραψα το αρχείο και έλεγξα ότι όλα τα τεστ περνούν."})
     if "stray-summary" in user_text.lower():
         # A Greek chat: an edit, a clean finish, then after Studio's rules check a finish with «todas» (v6b test 14 r1)
         notes = [str(m.get("content", "")) for m in messages if m["role"] == "user"]

@@ -39,6 +39,8 @@ def shown_texts(events):
         elif t == "text_fixed":
             cur = str(e.get("text", ""))
         elif t == "sent_back":
+            if cur is None and texts:
+                texts.pop()         # a message written beside finish, folded by the page with the summary sent back
             cur = None
         elif t in ("tool_call", "user", "done"):
             if cur:
