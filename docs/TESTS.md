@@ -18,7 +18,7 @@ Xvfb, Node with Playwright, and the computer helper built), on 2026-11-29:
 
 | Suite | Passed | Failed | Skipped |
 | --- | --- | --- | --- |
-| Backend | 1934 | 0 | none |
+| Backend | 1955 | 0 | none |
 | Browser | 707 | 0 | none |
 
 ## What is skipped, and why
