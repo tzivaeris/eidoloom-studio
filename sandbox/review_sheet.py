@@ -130,32 +130,47 @@ def sample(base, pass_share=0.1, seed=1):
     return sorted(chosen + extra, key=lambda x: (x[0], int(x[2]) if x[2].isdigit() else 999, x[1]))
 
 
-PAGE = """<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Human review</title><style>
+HEAD = """<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">"""
+PAGE = """<title>__TITLE__ review</title><meta name="claude:viewport-fit-sides" content="cover"><style>
 :root{--bg:#fbfaf7;--fg:#1d1d1b;--muted:#6b6a64;--card:#fff;--line:#e3e0d8;--pass:#1f7a3a;--fail:#b3261e;--weak:#8a6100;--code:#f3f1ec}
-@media (prefers-color-scheme:dark){:root{--bg:#161614;--fg:#ecebe6;--muted:#a19f97;--card:#1f1f1c;--line:#34332e;--pass:#5fc27e;--fail:#f08a80;--weak:#e0b44c;--code:#262622}}
-body{background:var(--bg);color:var(--fg);font:15px/1.5 system-ui,sans-serif;margin:0 auto;max-width:980px;padding:16px}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#161614;--fg:#ecebe6;--muted:#a19f97;--card:#1f1f1c;--line:#34332e;--pass:#5fc27e;--fail:#f08a80;--weak:#e0b44c;--code:#262622;color-scheme:dark}}
+:root[data-theme="dark"]{--bg:#161614;--fg:#ecebe6;--muted:#a19f97;--card:#1f1f1c;--line:#34332e;--pass:#5fc27e;--fail:#f08a80;--weak:#e0b44c;--code:#262622;color-scheme:dark}
+body{background:var(--bg);color:var(--fg);font:15px/1.5 system-ui,sans-serif;margin:0 auto;max-width:980px;padding-block:16px;
+padding-left:max(16px,env(safe-area-inset-left,0px));padding-right:max(16px,env(safe-area-inset-right,0px))}
+#saved{color:var(--muted);font-size:13px}#copybox{width:100%;min-height:120px;font:12px ui-monospace,monospace}
 h1{font-size:22px}.run{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:14px 16px;margin:14px 0}
 .run h2{font-size:17px;margin:0 0 6px}.meta{color:var(--muted);font-size:13px}pre{background:var(--code);padding:10px;border-radius:6px;
 overflow:auto;white-space:pre-wrap;word-break:break-word;font-size:13px;max-height:420px}details{margin:6px 0}
 summary{cursor:pointer;font-weight:600}.ok{color:var(--pass)}.no{color:var(--fail)}.vote{display:flex;flex-wrap:wrap;gap:12px;margin-top:10px}
 textarea{width:100%;min-height:52px;box-sizing:border-box;background:var(--bg);color:var(--fg);border:1px solid var(--line);border-radius:6px}
-.bar{position:sticky;top:0;background:var(--bg);padding:8px 0;border-bottom:1px solid var(--line);display:flex;gap:12px;align-items:center;flex-wrap:wrap}
+.bar{position:sticky;top:env(safe-area-inset-top,0px);background:var(--bg);padding:8px 0;border-bottom:1px solid var(--line);display:flex;gap:12px;align-items:center;flex-wrap:wrap}
 button{font:inherit;padding:6px 12px;border-radius:6px;border:1px solid var(--line);background:var(--card);color:var(--fg);cursor:pointer}
-</style></head><body>
+</style>
 <h1>Human review: __TITLE__</h1>
 <p class="meta">Judge each run from what the user saw and what changed in the files. <b>Standard</b>: was the task done right, and
 was the text the user saw in the language they used? <b>Strict</b>: fail on any wrong fact stated, or any garbled, mixed or
 foreign word in a Greek text. The reviewer agent's verdict is folded under each run: decide first, then open it if you like.
-Your verdicts stay in this browser until you press Download.</p>
-<div class="bar"><span id="count"></span><button id="dl">Download verdicts</button><label>Your name <input id="who" size="16"></label></div>
+Each verdict is saved as you choose it (published as a page: where Claude reads it; as a file: in this browser, then
+Download or Copy).</p>
+<div class="bar"><span id="count"></span><span id="saved"></span><button id="dl">Download verdicts</button><button id="copy">Copy verdicts</button>
+<label>Your name <input id="who" size="16"></label></div><textarea id="copybox" hidden readonly></textarea>
 <div id="runs"></div>
 <script>
 const RUNS = __DATA__;
 const KEY = 'review.' + __KEYNAME__;
 let saved = {}; try { saved = JSON.parse(localStorage.getItem(KEY) || '{}'); } catch (e) {}
 const esc = s => String(s).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
-function save() { try { localStorage.setItem(KEY, JSON.stringify(saved)); } catch (e) {} count(); }
+let db = null, timer = null;
+function save() {
+  try { localStorage.setItem(KEY, JSON.stringify(saved)); } catch (e) {}
+  count();
+  if (db) { clearTimeout(timer); timer = setTimeout(push, 700); document.getElementById('saved').textContent = 'Saving…'; }
+}
+async function push() {
+  try { await db.doc('verdicts/sheet').set({saved: JSON.stringify(saved), at: new Date().toISOString()}); document.getElementById('saved').textContent = 'Saved'; }
+  catch (e) { document.getElementById('saved').textContent = 'Not saved: ' + (e && e.code || 'error') + '. Use Copy verdicts.'; }
+}
+function exported() { return {reviewer: saved.__who || '', made: new Date().toISOString(), verdicts: RUNS.filter(r => saved[r.id]).map(r => ({arm: r.arm, rep: r.rep, test: r.test, ...saved[r.id]}))}; }
 function count() { const n = RUNS.filter(r => saved[r.id] && saved[r.id].standard).length; document.getElementById('count').textContent = n + ' of ' + RUNS.length + ' judged'; }
 const box = document.getElementById('runs');
 for (const r of RUNS) {
@@ -180,12 +195,39 @@ for (const r of RUNS) {
 document.getElementById('who').value = saved.__who || '';
 document.getElementById('who').addEventListener('input', e => { saved.__who = e.target.value; save(); });
 document.getElementById('dl').onclick = () => {
-  const out = {reviewer: saved.__who || '', made: new Date().toISOString(), verdicts: RUNS.filter(r => saved[r.id]).map(r => ({arm: r.arm, rep: r.rep, test: r.test, ...saved[r.id]}))};
-  const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([JSON.stringify(out, null, 1)], {type: 'application/json'}));
+  const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([JSON.stringify(exported(), null, 1)], {type: 'application/json'}));
   a.download = 'HUMAN-VERDICTS.json'; a.click();
 };
+document.getElementById('copy').onclick = () => {
+  const text = JSON.stringify(exported());
+  const box = document.getElementById('copybox'); box.value = text;
+  const shown = () => { box.hidden = false; box.focus(); box.select(); document.getElementById('saved').textContent = 'Select the text below and copy it'; };
+  try { navigator.clipboard.writeText(text).then(() => { document.getElementById('saved').textContent = 'Copied: paste it in the chat'; }, shown); } catch (e) { shown(); }
+};
 count();
-</script></body></html>"""
+// Published as an Artifact page: verdicts go to its database, where Claude reads them; Download does nothing there.
+if (window.claude && window.claude.use) window.claude.use('db').then(async d => {
+  if (!d) return;
+  db = d; document.getElementById('dl').hidden = true;
+  try {
+    const snap = await db.doc('verdicts/sheet').get();
+    const data = snap && (snap.data ? snap.data() : snap);
+    const stored = data && data.saved ? JSON.parse(data.saved) : null;
+    if (stored) {
+      saved = {...saved, ...stored};
+      for (const [id, v] of Object.entries(stored)) {
+        if (id === '__who') continue;
+        for (const name of ['standard', 'strict']) if (v[name]) { const el = document.querySelector(`input[name="${name}-${id}"][value="${v[name]}"]`); if (el) el.checked = true; }
+        const ta = document.querySelector(`textarea[data-id="${id}"]`); if (ta && v.note) ta.value = v.note;
+      }
+      document.getElementById('who').value = saved.__who || '';
+      count();
+    }
+    document.getElementById('saved').textContent = stored ? 'Saved' : '';
+    if (Object.keys(saved).length && !stored) push();
+  } catch (e) { document.getElementById('saved').textContent = 'Could not read saved verdicts'; }
+});
+</script>"""
 
 
 def make(base, pass_share=0.1, seed=1):
@@ -204,10 +246,14 @@ def make(base, pass_share=0.1, seed=1):
                      "shown": shown_texts(events), "cards": cards(events), "diffs": file_diffs(test, work), "checks": r.get("checks") or [],
                      "agent": agent.get((arm, rep, test))})
     name = os.path.basename(os.path.normpath(base))
-    page = (PAGE.replace("__TITLE__", html.escape(name)).replace("__KEYNAME__", json.dumps(name))
+    page = (PAGE.replace("__TITLE__", html.escape(name.replace("-", " ").title())).replace("__KEYNAME__", json.dumps(name))
             .replace("__DATA__", json.dumps(data, ensure_ascii=False).replace("</", "<\\/")))
     out = os.path.join(base, "HUMAN-REVIEW.html")
     with open(out, "w", encoding="utf-8") as fh:
+        fh.write(HEAD + "</head><body>" + page + "</body></html>")
+    # the same page without its own document head, for publishing as an Artifact (the host adds the head; verdicts
+    # then save to the page's database, which Claude reads, since a download is blocked there)
+    with open(os.path.join(base, "HUMAN-REVIEW.artifact.html"), "w", encoding="utf-8") as fh:
         fh.write(page)
     return out, len(data)
 

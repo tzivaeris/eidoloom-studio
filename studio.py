@@ -43,11 +43,13 @@ import tempfile
 import sys
 import tarfile
 import termios
+import sqlite3
 import threading
 import zipfile
 import time
 import traceback
 import types
+import unicodedata
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -93,6 +95,7 @@ DEFAULT_CONFIG = {
     "plan_tool": True,
     "live_view": True,
     "script_check": True,
+    "spell_check": True,          # Greek spelling (misspelled, mend_spelling), with script_check
     "script_ban": True,           # Strata models: tokens of Chinese, Japanese, Korean and Cyrillic text banned by logit_bias (script_ban_bias)
     "strata_vocab": "",           # the Strata tokenizer's vocab.json; empty: found from the gateway's or the checkout's profiles
     "edit_checks": True,
@@ -11210,7 +11213,13 @@ ENGLISH_INSIDE = {"against", "every", "existed", "exists", "contains", "containe
                   "being", "been", "were", "was", "has", "have", "had", "does", "did", "will", "shall", "must", "might", "the",
                   "and", "with", "from", "that", "this", "are", "its", "our", "your", "them", "they", "all", "some", "such",
                   "very", "more", "most", "here", "where", "when", "what", "why", "how", "now", "still", "just", "again", "never",
-                  "always", "became", "become", "becomes", "until", "since", "upon"}
+                  "always", "became", "become", "becomes", "until", "since", "upon",
+                  # 2026-11-29: v6c's strict review («ακέραια arithmetic», «serialized», «subsequent») and a scan of this
+                  # machine's 2,374 Greek replies; other English words there are mostly terms («tests», «handler»,
+                  # «thread»), which belong in Greek technical text, so the list stays a list
+                  "arithmetic", "serialized", "serialised", "subsequent", "subsequently", "identically", "finally", "intact",
+                  "accordingly", "otherwise", "instead", "however", "therefore", "whether", "actually", "really", "exactly",
+                  "properly", "correctly", "simply", "anyway", "meanwhile", "afterwards", "beforehand", "nevertheless"}
 
 
 def english_inside(run, text):
@@ -11223,6 +11232,154 @@ def english_inside(run, text):
         if len(GREEK_RE.findall(line)) >= 5:
             out += [m.group(1) for m in LATIN_WORD_RE.finditer(line) if m.group(1) in ENGLISH_INSIDE]
     return out
+
+
+# Greek spelling (2026-11-29, the user's request after v6c's strict review failed 7 of 9 runs, mostly on misspelled
+# Greek: «Πέρνασα», «παρόύσες», «Καταγράφημο», «κατάστασεις»). Words are checked against LibreOffice's Greek
+# dictionary (tools/greek_spelling.py builds GREEK_SPELLING from hunspell-el's 828,806 forms) and the Greek lexicon;
+# a known prefix on a known word («υποεντολή», «επανεκτελέστηκε»), SPELLING_ACCEPTED, the glossary's words that are
+# right and every word of the chat but the model's own count as known. A word with no accent at all that one dictionary
+# word fits («ειναι», «αρχεια») is mended without a word (`spelling_repairs`); the rest send a final reply back once,
+# saying to keep a word that is right: one with a wrong accent («κατάστασεις») is sure, two other unknown words are
+# needed otherwise. Over 2,374 Greek replies of real chats: 423 missing
+# accents mended, and about 52 of a sample of 60 remaining unknown words were real mistakes; the rest were terms,
+# hence SPELLING_ACCEPTED. Without the file nothing changes.
+GREEK_SPELLING = os.path.expanduser(os.environ.get("GREEK_SPELLING", "~/.local/opt/greek/spelling.sqlite"))
+SPELLING = {"db": None, "lock": threading.Lock(), "path": None}
+SPELLING_PREFIXES = ("επανα", "επαν", "ξανα", "υπερ", "υπο", "υπ", "προ", "αυτο", "ημι", "πολυ", "μονο", "αντι", "μετα", "παρα",
+                     "συν", "δια", "απο", "κατα", "αλληλο", "μικρο", "μακρο", "ψευδο", "τρι", "τετρα", "πεντα", "ολο", "μη")
+# Stems of words the dictionary lacks but are right, mostly terms of programming («σειριοποίηση», «συμβολοσειρά»),
+# the cents loanword and the everyday aorist «πρόσθεσα»: the false alarms of the measurement above.
+SPELLING_ACCEPTED = ("σεντ", "κεντ", "πρόσθεσ", "κανονικοποι", "σειριοποι", "συμβολοσειρ", "αναφόρτωσ", "φυλλομετρητ",
+                     "τεκμηριωτικ", "προσομοιωτικ", "επικαλυπτόμεν", "αλληλοεπικαλυπτ", "αλληλοκαλυπτ", "μεταγλωττισ",
+                     "χρονοσφραγίδ", "ταυτόσημ", "υποκλάσ", "υποεντολ", "επανυπολογισ", "ιχνηλάτησ", "υλοποιημέν",
+                     "διασωλήνωσ", "αποσφαλματ", "προεπιλεγμέν", "παραμετροποι", "ενσωματωμέν", "αρθρωτ", "δρομολογ", "ακεραί",
+                     "τριπλέτ")
+GREEK_WORD_RE = re.compile(r"(?<![\w\-/.])([\u0370-\u03ff\u1f00-\u1fff]{3,})(?![\w\-/])")
+
+
+def spelling_db():
+    path = GREEK_SPELLING
+    with SPELLING["lock"]:
+        if SPELLING["path"] != path:
+            SPELLING["db"] = None
+            if os.path.exists(path):
+                SPELLING["db"] = sqlite3.connect(f"file:{path}?mode=ro", uri=True, check_same_thread=False)
+            SPELLING["path"] = path
+        return SPELLING["db"]
+
+
+def spelling_has(word):
+    db = spelling_db()
+    if db is None:
+        return False
+    with SPELLING["lock"]:
+        return any(db.execute("SELECT 1 FROM words WHERE w = ?", (w,)).fetchone() for w in {word, word.lower(), word[0].lower() + word[1:]})
+
+
+def spelling_plain(word):
+    return "".join(c for c in unicodedata.normalize("NFD", word.lower()) if unicodedata.category(c) != "Mn").replace("ς", "σ")
+
+
+def spelling_variants(word):
+    """Dictionary words that differ from this one only in accents, with at most one accent."""
+    db = spelling_db()
+    if db is None:
+        return []
+    with SPELLING["lock"]:
+        rows = [r[0] for r in db.execute("SELECT w FROM plain WHERE p = ?", (spelling_plain(word),)).fetchall()]
+    marks = lambda w: sum(1 for c in unicodedata.normalize("NFD", w) if unicodedata.category(c) == "Mn")
+    return sorted({r for r in rows if marks(r) <= 1 and (r[0].islower() or word[0].isupper())})
+
+
+def spelling_known(word, accepted=()):
+    low = word.lower()
+    if spelling_has(word) or greek_word_known(word) or low in accepted or low.startswith(SPELLING_ACCEPTED):
+        return True
+    # an accepted stem with its accent elsewhere («κανονικοποίηση» for «κανονικοποι»); a word with no accent is not taken
+    # here, so «ακεραια» is still mended
+    if spelling_plain(low) != unicodedata.normalize("NFD", low).replace("ς", "σ"):
+        if spelling_plain(low).startswith(tuple(spelling_plain(stem) for stem in SPELLING_ACCEPTED)):
+            return True
+    return any(low.startswith(p) and len(low) - len(p) >= 4 and (spelling_has(low[len(p):]) or greek_word_known(low[len(p):]))
+               for p in SPELLING_PREFIXES)
+
+
+def spelling_accepted(run):
+    """Greek words of the chat but the model's own replies, and the glossary's words that are right, in lower case."""
+    words = set()
+    for m in run.session["messages"]:
+        if m.get("role") not in ("assistant", "tool"):
+            for t in message_texts(m):
+                words.update(w.lower() for w in GREEK_WORD_RE.findall(t))
+    try:
+        words.update(str(w).lower() for w in glossary_read().get("accept") or [])
+    except Exception:
+        pass
+    return words
+
+
+def misspelled(run, text):
+    """(repairs {word: right}, sure [(word, suggestion)], unsure [word]) in a Greek text's prose: missing accents with one
+    fit, wrong accents, and other words neither dictionary knows. Names inside sentences, capitals, code, paths and
+    quotes are left alone."""
+    if not isinstance(text, str) or spelling_db() is None or len(GREEK_RE.findall(text)) < 40:
+        return {}, [], []
+    prose = QUOTED_PROSE_RE.sub(" ", NOT_PROSE_RE.sub(" ", CODE_SPAN_RE.sub(" ", text)))
+    repairs, sure, unsure, accepted = {}, [], [], None
+    for m in GREEK_WORD_RE.finditer(prose):
+        word = m.group(1)
+        if word.isupper() or word in repairs or word in unsure or any(word == w for w, _ in sure):
+            continue
+        before = prose[:m.start()].rstrip()
+        if word[0].isupper() and before and before[-1] not in ".!?:;\n•-*#>(«\"|":
+            continue                    # a capital inside a sentence: a name
+        accepted = spelling_accepted(run) if accepted is None else accepted
+        if spelling_known(word, accepted):
+            continue
+        fits = spelling_variants(word)
+        bare = spelling_plain(word) == unicodedata.normalize("NFD", word.lower()).replace("ς", "σ")
+        if bare and len(fits) == 1:
+            right = fits[0]
+            repairs[word] = right[0].upper() + right[1:] if word[0].isupper() else right
+        elif fits:
+            sure.append((word, fits[0][0].upper() + fits[0][1:] if word[0].isupper() else fits[0]))
+        else:
+            unsure.append(word)
+    return repairs, sure, unsure
+
+
+def spelling_reason(run, text):
+    """The send-back reason for misspellings, or ""."""
+    if not APP.cfg.get("spell_check", True):
+        return ""
+    _, sure, unsure = misspelled(run, text)
+    if not sure and len(unsure) < 2:
+        return ""
+    listed = [f"«{w}» («{s}»?)" for w, s in sure[:6]] + [f"«{w}»" for w in unsure[:8 - min(len(sure), 6)]]
+    return (f"Greek words that look misspelled ({', '.join(listed)}): correct them, and keep any that is right (a name or "
+            "a term) exactly as it is")
+
+
+def mend_spelling(run, text):
+    """The text with words that only lack their accent mended («ειναι» → «είναι»), outside code spans."""
+    if not (APP.cfg.get("script_check") and APP.cfg.get("spell_check", True)) or not isinstance(text, str) or spelling_db() is None:
+        return text
+    language = asked_language(run.session["messages"], (run.session.get("goal") or {}).get("text")) or user_language(run.session["messages"])
+    if language != "Greek":
+        return text
+    repairs, _, _ = misspelled(run, text)
+    if not repairs:
+        return text
+    pattern = re.compile(r"(?<![\w\-/.])(" + "|".join(re.escape(w) for w in sorted(repairs, key=len, reverse=True)) + r")(?![\w\-/])")
+    out, at = [], 0
+    for m in CODE_SPAN_RE.finditer(text):
+        out.append(pattern.sub(lambda x: repairs[x.group(1)], text[at:m.start()]))
+        out.append(m.group(0))
+        at = m.end()
+    out.append(pattern.sub(lambda x: repairs[x.group(1)], text[at:]))
+    guard_event(run, "recovered", "spell_check", "accents", lapse=True, words=len(repairs))
+    return "".join(out)
 
 
 def drop_stray_latin(run, text):
@@ -11295,6 +11452,9 @@ def script_reasons(run, text, aside=False):
     inside = english_inside(run, text) if language == "Greek" else []
     if len(inside) >= 2:
         reasons.append(f"English words inside Greek sentences ({', '.join(dict.fromkeys(inside[:5]))})")
+    spelling = spelling_reason(run, text) if language == "Greek" and not aside else ""
+    if spelling:
+        reasons.append(spelling)
     stray = [w for _, w in stray_latin(run, text)] if language == "Greek" else []
     if stray:
         reasons.append(f"{len(stray)} word{'s' if len(stray) > 1 else ''} from other languages ({', '.join(dict.fromkeys(stray[:5]))})")
@@ -11435,7 +11595,7 @@ def drop_foreign(run, text):
     """See drop_foreign_chars; in a Greek chat, words of other languages go too (stray_latin)."""
     text = drop_foreign_chars(run, text)
     if APP.cfg["script_check"] and isinstance(text, str):
-        text = drop_mixed(drop_stray_latin(run, greek_again(run, drop_slips(run, text))))
+        text = mend_spelling(run, drop_mixed(drop_stray_latin(run, greek_again(run, drop_slips(run, text)))))
     return text
 
 
@@ -11802,7 +11962,7 @@ def agent_loop(run):
                 last_call = key
                 if name == "finish":
                     raw = out
-                    out = repair_mixed(out)
+                    out = mend_spelling(run, repair_mixed(out))
                     if run.script_noted:       # its one send-back is used: the stray characters still leave the summary
                         out = drop_foreign(run, out)
                     if out != raw:      # the summary as the model wrote it stays in the tool call's arguments and here

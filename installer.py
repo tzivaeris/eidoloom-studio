@@ -16,6 +16,7 @@ checked against Hugging Face's sha256, and run as systemd user services given th
 import glob
 import json
 import os
+import sys
 import platform
 import re
 import secrets
@@ -169,8 +170,11 @@ APT_FOR = {"docker": ["docker.io"], "node": ["nodejs", "npm"], "npx": ["nodejs",
            "ffmpeg": ["ffmpeg"], "ffprobe": ["ffmpeg"], "Xvfb": ["xvfb"], "curl": ["curl"], "pdftotext": ["poppler-utils"],
            "soffice": ["libreoffice-core", "libreoffice-writer", "libreoffice-calc", "libreoffice-impress"],
            "venv": ["python3-venv", "python3-pip"], "xz": ["xz-utils"], "fonts": ["fonts-dejavu-core"], "cc": ["build-essential"],
+           "hunspell-el": ["hunspell-el"],
            "blender-libs": ["libxi6", "libxkbcommon0", "libsm6", "libgl1", "libegl1", "libxrender1", "libxxf86vm1", "libxfixes3"]}
 OPTIONAL_SUDO = {"apparmor"}   # Chromium runs without its own sandbox when this is missing
+GREEK_DIC = "/usr/share/hunspell/el_GR.dic"
+GREEK_SPELLING = os.path.expanduser("~/.local/opt/greek/spelling.sqlite")     # studio.py reads the same (GREEK_SPELLING)
 PLAYWRIGHT = "1.65.1"           # tests/browser/package.json pins the same
 
 
@@ -266,6 +270,10 @@ def catalog(root, data_dir):
                       "approval": "with_commands", "users": True, "timeout_s": 900, "description": "Edits sound files with ffmpeg."}]},
         {"id": "documents", "group": "tools", "name": "Office documents and PDFs", "what": "Reading .doc, .xls, .ppt, .rtf (LibreOffice) and PDF (pdftotext) files; .docx and .xlsx need nothing.",
          "needs": ["soffice", "pdftotext"], "download": 0, "disk": 0},
+        {"id": "greek-spelling", "group": "tools", "name": "Greek spelling",
+         "what": "LibreOffice's Greek dictionary (hunspell-el), turned into the list Studio checks Greek replies against: "
+                 "missing accents are mended and misspelled words sent back to the model once.",
+         "needs": ["hunspell-el"], "download": 3, "disk": 100},
         {"id": "blender", "group": "tools", "name": "Blender (3D)", "what": "Blender with MCP for Blender: the agent builds 3D scenes; Studio starts Blender on an invisible screen.",
          "needs": ["venv", "Xvfb", "xz", "blender-libs"], "download": 450, "disk": 1600,
          "servers": [{"name": "blender", "command": os.path.join(OPT, "mcp-for-blender", "bin", "mcp-for-blender"), "args": [],
@@ -527,6 +535,8 @@ class Installer:
             return m["venv_ok"], APT_FOR["venv"]
         if need == "rubberband":
             return m["rubberband"], ["ffmpeg"]
+        if need == "hunspell-el":
+            return os.path.exists(GREEK_DIC), APT_FOR["hunspell-el"]
         if need == "fonts":
             return any(os.path.exists(f) for f in DEJAVU), APT_FOR["fonts"]
         if need == "xz":
@@ -597,6 +607,8 @@ class Installer:
             if not glob.glob(os.path.join(HOME, ".config", "blender", "*", "scripts", "addons", "blender_mcp.py")):
                 return False, "its add-on is not in Blender"
         if iid == "documents" and not (shutil.which("soffice") and shutil.which("pdftotext")):
+            return False, ""
+        if iid == "greek-spelling" and not os.path.exists(GREEK_SPELLING):
             return False, ""
         if item.get("local"):
             models = self.local_models(item)
@@ -873,6 +885,12 @@ class Installer:
         return ("ready" if not added else "ready, tool server " + ", ".join(added) + " added")
 
     # ------------------------------------------------------------------ recipes
+    def install_greek_spelling(self, item):
+        self.log(f"   building {GREEK_SPELLING} from {GREEK_DIC}")
+        sys.path.insert(0, os.path.join(self.root, "tools"))
+        import greek_spelling
+        self.log(f"   {greek_spelling.build(GREEK_DIC, GREEK_SPELLING)} words")
+
     def install_polystrata(self, item):
         return self.install_local(item)
 

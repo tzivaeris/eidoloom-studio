@@ -6043,6 +6043,7 @@ def main():
     # No Greek lexicon unless a test builds its own: with this machine's, replies' mixed words would be repaired
     # (repair_mixed) and the send-back tests would depend on where they run.
     os.environ["GREEK_LEXICON"] = os.path.join(tmp, "no-greek-lexicon.sqlite")
+    os.environ["GREEK_SPELLING"] = os.path.join(tmp, "no-greek-spelling.sqlite")      # the same for the spelling list
     # No model server either: the pictures tool asked this machine's real one (127.0.0.1:8787) how much room Strata
     # leaves, so the tests timed out while a benchmark used it, and a test could have asked it to unload a real run's
     # model. A test that needs one starts its own fake and sets the address.
@@ -6349,6 +6350,38 @@ def test_repeat_and_stray(c, projects, gw_port):
             any(e["type"] == "guard_triggered" and e.get("case") == "scripts" and "todas" in e.get("why", "") for e in gev)
             and gdone and "todas" not in gdone[-1].get("summary", "") and "όλες" in gdone[-1].get("summary", ""),
             [(e["type"], e.get("case"), e.get("summary")) for e in gev if e["type"] in ("guard_triggered", "done")])
+    # Greek spelling (2026-11-29): a small dictionary built like the real one (tools/greek_spelling.py from hunspell-el).
+    sys.path.insert(0, os.path.join(ROOT, "tools"))
+    import greek_spelling
+    spell_db = os.path.join(projects, "mini-spelling.sqlite")
+    greek_spelling.build(os.path.join(ROOT, "tests", "greek", "mini-el_GR.dic"), spell_db)
+    saved_spelling, saved_app, saved_glossary = sm.GREEK_SPELLING, sm.APP, sm.glossary_read
+    sm.GREEK_SPELLING, sm.APP, sm.glossary_read = spell_db, types.SimpleNamespace(cfg={"script_check": True, "spell_check": True}), lambda: {"accept": ["Ζυγαριάκι"]}
+    try:
+        srun = types.SimpleNamespace(session={"messages": [{"role": "user", "content": "Γράψε κάτι για τη ζυγαριά μου, το Ζυγαριάκι."}]}, emit=lambda *a, **k: None)
+        text = ("Πέρνασα όλα τα τεστ και η κανονικοποίηση δουλεύει. Το αρχειο ειναι ετοιμο και η ακεραία διαίρεση σωστή. "
+                "Οι κατάστασεις έχουν αλλάξει σε όλες τις περιπτώσεις, η ζυγαριά και το Ζυγαριάκι επίσης. Ο Αλέξης το είδε. "
+                "Η εντολή `ειναι --αρχειο` και το «ελενχος» μένουν.")
+        repairs, sure, unsure = sm.misspelled(srun, text)
+        check("spelling: a word with no accent that one dictionary word fits is mended", repairs == {"αρχειο": "αρχείο", "ειναι": "είναι", "ετοιμο": "έτοιμο"}, repairs)
+        check("spelling: a wrong accent is sure, with its suggestion; another unknown word is listed",
+              sure == [("κατάστασεις", "καταστάσεις")] and unsure == ["Πέρνασα"], (sure, unsure))
+        check("spelling: terms (accepted stems, accent moved), the chat's and the glossary's words, names, code and quotes are left alone",
+              not ({"κανονικοποίηση", "ακεραία", "ζυγαριά", "Ζυγαριάκι", "Αλέξης", "ελενχος"} & ({w for w, _ in sure} | set(unsure) | set(repairs))))
+        reason = sm.spelling_reason(srun, text)
+        check("spelling: one sure mistake sends the reply back, naming the word and its fix and saying to keep words that are right",
+              "«κατάστασεις» («καταστάσεις»?)" in reason and "«Πέρνασα»" in reason and "keep any that is right" in reason, reason)
+        check("spelling: a single unknown word alone does not", sm.spelling_reason(srun, text.replace("κατάστασεις", "καταστάσεις")) == "")
+        mended = sm.mend_spelling(srun, text)
+        check("spelling: missing accents are mended in the text shown, code spans kept",
+              "Το αρχείο είναι έτοιμο" in mended and "`ειναι --αρχειο`" in mended and "κατάστασεις" in mended, mended)
+        sm.APP.cfg["spell_check"] = False
+        check("spelling: off with spell_check", sm.spelling_reason(srun, text) == "" and sm.mend_spelling(srun, text) == text)
+        sm.APP.cfg["spell_check"] = True
+        sm.GREEK_SPELLING = os.path.join(projects, "no-spelling.sqlite")
+        check("spelling: without the dictionary nothing changes", sm.misspelled(srun, text) == ({}, [], []) and sm.mend_spelling(srun, text) == text)
+    finally:
+        sm.GREEK_SPELLING, sm.APP, sm.glossary_read = saved_spelling, saved_app, saved_glossary
     folder = os.path.join(projects, "insist")
     os.makedirs(folder)
     with open(os.path.join(folder, "README.md"), "w") as fh:
