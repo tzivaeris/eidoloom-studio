@@ -14,6 +14,7 @@ jobs:
     timeout-minutes: 40
     outputs:
       passed: ${{ steps.tests.outputs.passed }}
+      skipped: ${{ steps.tests.outputs.skipped }}
     steps:
       - uses: actions/checkout@v4
       - name: Install ffmpeg
@@ -26,12 +27,14 @@ jobs:
         id: tests
         run: |
           set +e
-          python3 tests/test_backend.py 2>&1 | tee test-output.txt
+          STUDIO_TEST_REPORT="$RUNNER_TEMP/report.json" python3 tests/test_backend.py 2>&1 | tee test-output.txt
           status=${PIPESTATUS[0]}
+          python3 .github/report.py "$RUNNER_TEMP/report.json" "Backend tests" >> "$GITHUB_STEP_SUMMARY" || true
           # each failing check becomes an annotation, readable on the run's page without opening the log
           grep -E '^\s*FAIL|^Traceback|^[A-Za-z_.]+Error:' test-output.txt | head -40 | sed 's/^\s*/::error title=Failed check::/'
           tail -3 test-output.txt
           echo "passed=$(grep -oE '^[0-9]+ passed, 0 failed' test-output.txt | tail -1 | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+          echo "skipped=$(python3 -c 'import json,sys; print(len(json.load(open(sys.argv[1]))["skipped"]))' "$RUNNER_TEMP/report.json" 2>/dev/null || echo 0)" >> "$GITHUB_OUTPUT"
           exit $status
 
   browser:
@@ -39,6 +42,7 @@ jobs:
     timeout-minutes: 40
     outputs:
       passed: ${{ steps.tests.outputs.passed }}
+      skipped: ${{ steps.tests.outputs.skipped }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -66,18 +70,20 @@ jobs:
             grep -E '^\s*FAIL|^Traceback|^[A-Za-z_.]+Error:' test-output.txt | head -40 | sed "s/^\s*/::$1 title=Failed check::/"
             tail -3 test-output.txt
           }
-          STUDIO_EVIDENCE="$RUNNER_TEMP/evidence/first-run" node run.mjs 2>&1 | tee test-output.txt
+          STUDIO_TEST_REPORT="$RUNNER_TEMP/report.json" STUDIO_EVIDENCE="$RUNNER_TEMP/evidence/first-run" node run.mjs 2>&1 | tee test-output.txt
           status=${PIPESTATUS[0]}
           if [ "$status" != 0 ]; then
             # the browser tests sometimes stall on GitHub's runners; the first failure stays visible as warnings
             echo "::warning title=Browser tests::the first run failed; running them once more"
             report warning
             cp test-output.txt "$RUNNER_TEMP/evidence/first-run/test-output.txt" 2>/dev/null || true
-            STUDIO_EVIDENCE="$RUNNER_TEMP/evidence/second-run" node run.mjs 2>&1 | tee test-output.txt
+            STUDIO_TEST_REPORT="$RUNNER_TEMP/report.json" STUDIO_EVIDENCE="$RUNNER_TEMP/evidence/second-run" node run.mjs 2>&1 | tee test-output.txt
             status=${PIPESTATUS[0]}
           fi
           [ "$status" = 0 ] || { report error; cp test-output.txt "$RUNNER_TEMP/evidence/second-run/test-output.txt" 2>/dev/null || true; }
+          python3 ../../.github/report.py "$RUNNER_TEMP/report.json" "Browser tests" >> "$GITHUB_STEP_SUMMARY" || true
           echo "passed=$(grep -oE '^[0-9]+ passed, 0 failed' test-output.txt | tail -1 | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+          echo "skipped=$(python3 -c 'import json,sys; print(len(json.load(open(sys.argv[1]))["skipped"]))' "$RUNNER_TEMP/report.json" 2>/dev/null || echo 0)" >> "$GITHUB_OUTPUT"
           exit $status
       - name: Keep the evidence of a failure (trace, screenshot, Studio's log)
         if: always()
@@ -102,13 +108,17 @@ jobs:
         env:
           BACKEND: ${{ needs.backend.outputs.passed }}
           BROWSER: ${{ needs.browser.outputs.passed }}
+          BACKEND_SKIPPED: ${{ needs.backend.outputs.skipped }}
+          BROWSER_SKIPPED: ${{ needs.browser.outputs.skipped }}
           REPO: ${{ github.repository }}
           TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           [ -n "$BACKEND" ] && [ -n "$BROWSER" ] || { echo "no counts"; exit 1; }
           mkdir badges && cd badges
-          printf '{"schemaVersion":1,"label":"tests","message":"%s passing","color":"brightgreen"}\n' "$BACKEND" > tests.json
-          printf '{"schemaVersion":1,"label":"browser checks","message":"%s passing","color":"brightgreen"}\n' "$BROWSER" > browser.json
+          # "· N parts skipped": parts the runners cannot test (no Docker, LibreOffice, Blender…) are named, never counted
+          skipped() { [ "${1:-0}" -gt 0 ] && printf ' · %s part%s skipped' "$1" "$([ "$1" = 1 ] || echo s)"; }
+          printf '{"schemaVersion":1,"label":"tests","message":"%s passing%s","color":"brightgreen"}\n' "$BACKEND" "$(skipped "$BACKEND_SKIPPED")" > tests.json
+          printf '{"schemaVersion":1,"label":"browser checks","message":"%s passing%s","color":"brightgreen"}\n' "$BROWSER" "$(skipped "$BROWSER_SKIPPED")" > browser.json
           git init -q -b badges
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"

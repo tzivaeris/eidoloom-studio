@@ -103,6 +103,9 @@ DEFAULT_CONFIG = {
     "announce_check": True,       # a run that worked, then stops on "I'll do X next" with no tool call, is sent back once
     "answer_check": True,         # a run that changed nothing and ends on a one-line finish, with no answer written, is sent back once
     "rule_checks": True,
+    "audit_log": True,            # data/audit/<year-month>.jsonl: approvals, edits, commands, guards, sharing, rights and sign-ins, append only
+    "isolate_checks": True,       # in a chat asking for a safe mode (--dry-run), a command running the script without it runs in a copy of the project
+    "leftover_check": True,       # before a run ends, files its commands left in the project that no edit made are named to the model once
     "repeat_check": True,         # an edit that repeats one the user rejected in this run is not shown again; the model is told to ask or change course          # docstrings the user asked for are checked after Python edits; a run that changed files checks the user's earlier requests once before it ends
     "ask_tool": True,             # ask_user: the agent asks the user questions with choices, answered on a card
     "document_tool": True,        # write_document: the agent makes Word (.docx) and Excel (.xlsx) files
@@ -2266,10 +2269,13 @@ def auth_login(req):
     user = APP.auth.verify(username, password) if isinstance(password, str) else None
     if not user:
         APP.auth.record_failure(ip)
+        audit("auth.login_failed", user=username[:64], ip=ip)
         raise ApiError(401, "wrong username or password")
     if user.get("disabled"):
+        audit("auth.login_refused", user=username, ip=ip, why="disabled")
         raise ApiError(403, "this account is disabled, ask an admin")
     start_session(req, username, req.field("remember") is True)
+    audit("auth.login", user=username, ip=ip)
     return {"ok": True}
 
 
@@ -2418,6 +2424,8 @@ def admin_user_update(req):
     if username == req.current_user["username"] and disabled is True:
         raise ApiError(409, "you cannot disable your own account")
     user = APP.auth.update_user(username, role, disabled, pc_folders, card)
+    audit("admin.user_update", user=req.current_user["username"], target=username, role=role, disabled=disabled,
+          pc_folders=pc_folders, card=card)
     if pc_folders is False:
         for hid in [h["id"] for h in HELPERS.all() if h["owner"] == username]:
             HELPERS.remove(hid)
@@ -2435,12 +2443,35 @@ def admin_reset_link(req):
     return {"token": APP.auth.issue_token("reset", RESET_TTL, username=username, by=req.current_user["username"]), "expires_in": RESET_TTL}
 
 
+@route("GET", "/api/admin/audit", admin=True)
+def admin_audit(req):
+    """The audit log's newest lines, newest last: ?month=YYYY-MM (default this month), &kind= a prefix, &limit= (500)."""
+    month = req.arg("month") or time.strftime("%Y-%m")
+    if not re.fullmatch(r"\d{4}-\d{2}", month):
+        raise ApiError(400, "month is YYYY-MM")
+    kind, limit = req.arg("kind") or "", req.arg("limit") or "500"
+    limit = max(1, min(5000, int(limit))) if limit.isdigit() else 500
+    path = os.path.join(APP.data_dir, "audit", month + ".jsonl")
+    lines = []
+    if os.path.exists(path):
+        with open(path, encoding="utf-8") as fh:
+            for raw in fh:
+                try:
+                    line = json.loads(raw)
+                except ValueError:
+                    continue
+                if str(line.get("kind", "")).startswith(kind):
+                    lines.append(line)
+    return {"month": month, "events": lines[-limit:], "total": len(lines)}
+
+
 @route("POST", "/api/admin/users/delete", admin=True)
 def admin_user_delete(req):
     username = req.field("username")
     if username == req.current_user["username"]:
         raise ApiError(409, "you cannot delete your own account")
     APP.auth.delete_user(username)
+    audit("admin.user_delete", user=req.current_user["username"], target=username)
     stop_user_work(username)
     if isinstance(username, str) and os.path.exists(prefs_path(username)):
         os.remove(prefs_path(username))
@@ -5383,6 +5414,55 @@ def folder_rights(ws, user):
     return {r: bool(member and member.get(r)) for r in SHARE_RIGHTS}
 
 
+# The audit log (the user's review of 0.3.0: keep complete, structured audit events). One JSON object per line in
+# data/audit/<year-month>.jsonl, appended and never rewritten: who did what, where and when, for approvals and their
+# answers, Allow again, file changes, commands and their results, guard actions, sharing, rights and sign-ins. Texts
+# are not copied in: an edit is its path, counts and the new text's SHA-256; a command is its text, cut at 2000.
+AUDIT_LOCK = threading.Lock()
+AUDIT_RUN_TYPES = {"approval", "approval_resolved", "rejection_allowed", "file_changed", "guard_triggered", "guard_blocked",
+                   "guard_recovered", "done"}
+AUDIT_KEEP = ("approval_id", "kind", "action", "path", "command", "warning", "must_ask", "plan", "decision", "parts", "checkpoint",
+              "guard", "case", "lapse", "paths", "files", "script", "flag", "reason", "turns", "auto_apply", "where")
+
+
+def audit(kind, **fields):
+    """Appends one event to the audit log; never fails the request that caused it."""
+    if APP is None or not APP.cfg.get("audit_log", True):
+        return
+    line = {"at": round(time.time(), 3), "kind": kind, **{k: v for k, v in fields.items() if v is not None}}
+    try:
+        folder = os.path.join(APP.data_dir, "audit")
+        os.makedirs(folder, exist_ok=True)
+        text = json.dumps(line, ensure_ascii=False, default=str)
+        with AUDIT_LOCK, open(os.path.join(folder, time.strftime("%Y-%m") + ".jsonl"), "a", encoding="utf-8") as fh:
+            fh.write(text + "\n")
+    except OSError as exc:
+        print(f"audit log: {exc}", file=sys.stderr)
+
+
+def audit_run_event(run, ev):
+    """The audit line of a run's event, when it is one the log keeps."""
+    kind = ev["type"]
+    if kind not in AUDIT_RUN_TYPES and not (kind in ("tool_call", "tool_result") and ev.get("name") == "run"):
+        return
+    fields = {k: ev[k] for k in AUDIT_KEEP if k in ev}
+    if "kind" in fields:                  # the card's kind (edit, command…); the line's own kind is "run.approval"
+        fields["card"] = fields.pop("kind")
+    if kind == "tool_call":
+        fields["command"] = str((ev.get("args") or {}).get("command", ""))[:2000]
+    elif kind == "tool_result":
+        fields.update(ok=ev.get("ok"), summary=str(ev.get("summary", ""))[:200])
+    if kind in ("approval", "file_changed") and isinstance(ev.get("change"), dict):
+        fields.update(added=ev["change"].get("added"), removed=ev["change"].get("removed"))
+    if kind == "approval" and isinstance(ev.get("new"), str):
+        fields["new_sha256"] = hashlib.sha256(ev["new"].encode("utf-8")).hexdigest()
+    if isinstance(fields.get("command"), str):
+        fields["command"] = fields["command"][:2000]
+    if isinstance(fields.get("warning"), str):
+        fields["warning"] = fields["warning"][:300]
+    audit("run." + kind, user=run.owner, ws=(run.ws or {}).get("id"), session=(run.session or {}).get("id"), run=run.id, **fields)
+
+
 def share_need(method, path):
     """The right a request needs in a shared folder, or None. Reading never needs one; anything else that changes the
     folder needs files, apart from these."""
@@ -5406,6 +5486,7 @@ def share_need(method, path):
 def check_right(ws, user, need):
     rights = folder_rights(ws, user)
     if not rights.get(need):
+        audit("share.refused", user=user.get("username"), ws=ws.get("id"), need=need)
         owner = ws.get("owner") or ws.get("manager") or "its owner"
         raise ApiError(403, f"{owner} has not let you {SHARE_WORDS[need]} in this folder")
     if need in ("agent", "terminal") and user["role"] != "admin" and not ws.get("helper") and not sandboxed(ws):
@@ -5457,6 +5538,8 @@ def share_set(req):
         old = members.get(name) or {"added": time.time(), "by": req.current_user["username"]}
         members[name] = {**old, **{r: bool(rights.get(r, old.get(r, False))) for r in SHARE_RIGHTS}}
         write_json_atomic(APP.workspaces_path, APP.workspaces)
+        audit("share.set", user=req.current_user["username"], ws=ws["id"], target=name,
+              rights={r: members[name][r] for r in SHARE_RIGHTS})
     for who in folder_people(record):
         sync_publish(who, req.sync_origin() if who == req.current_user["username"] else "", "workspace", ws=ws["id"])
     return share_public(record, req.current_user)
@@ -5477,6 +5560,7 @@ def share_remove(req):
         if not record["members"]:
             record.pop("members")
         write_json_atomic(APP.workspaces_path, APP.workspaces)
+        audit("share.remove", user=req.current_user["username"], ws=ws["id"], target=name)
     with APP.lock:                     # their terminals in it close
         gone = [tid for tid, t in APP.terminals.items() if getattr(t, "ws_id", None) == ws["id"] and getattr(t, "owner", None) == name]
         closing = [APP.terminals.pop(tid) for tid in gone]
@@ -6717,6 +6801,8 @@ class Run:
         self.longest_text = 0                 # the longest reply text this run, to tell whether an answer was written
         self.answer_noted = False             # sent back once a finish that left the answer out
         self.rules_noted = False              # asked once to check its changes against the user's earlier requests
+        self.leftover_noted = False           # told once about files its commands left in the project
+        self.files_before = None              # the folder before the run, for leftovers (leftover_snapshot)
         self.rejected = []                    # (path, the edit's added lines) of edits the user rejected in this run
         self.rejected_cards = {}              # approval id of each rejected edit card: (path, the edit's added lines)
         self.allowed_again = []               # (path, added lines) the user allowed again with the card's button
@@ -6777,6 +6863,7 @@ class Run:
             self._persist(ev)
             self.events.append(ev)
             self.cond.notify_all()
+        audit_run_event(self, ev)
 
     def close(self, reason, summary=None):
         """Emit `done`. The session is saved and the workspace freed before the event becomes visible."""
@@ -6807,6 +6894,7 @@ class Run:
             self.events.append(ev)
             self.finished = True
             self.cond.notify_all()
+        audit_run_event(self, ev)
         schedule_cleanup()
         APP.room.activity(self.owner)
         APP.room.changed()
@@ -6816,20 +6904,25 @@ class Run:
     def ask(self, **fields):
         """Emit an approval request and block until it is decided (or the run is stopped)."""
         aid = secrets.token_hex(4)
+        # must_ask: a card the auto modes do not answer (a change the user rejected or allowed again, a command naming a
+        # file with a rejected change). Before the user's review of 0.3.0 Auto-apply and auto-run accepted these at once.
+        must = fields.pop("must_ask", False) is True
+        if must:
+            fields["must_ask"] = True
         ap = {"event": threading.Event(), "decision": None, "note": "", "kind": fields.get("kind"), "questions": fields.get("questions"),
-              "plan": fields.get("plan") is True}
+              "plan": fields.get("plan") is True, "must": must}
         with self.cond:
             self.approvals[aid] = ap
         self.last_approval_id = aid
         self.emit("approval", approval_id=aid, **fields)
         if self.stop:
             self.decide(aid, "reject", "The run was stopped.")
-        elif self.unattended and not (self.auto_allows(ap["kind"]) and not ap["plan"]):
+        elif self.unattended and not (self.auto_allows(ap["kind"]) and not ap["plan"] and not must):
             # A scheduled run: nobody is at the screen, so whatever needs a yes is not done, and the result says so.
             self.refused.append(describe_ask(fields))
             self.decide(aid, "reject", "Nobody was at the screen to approve this, so it was not done. Carry on without it, "
                                        "and say in your final answer what you could not do.")
-        elif self.auto_allows(ap["kind"]) and not ap["plan"]:      # a toggle was switched on after the tool checked it
+        elif self.auto_allows(ap["kind"]) and not ap["plan"] and not must:      # a toggle was switched on after the tool checked it
             self.decide(aid, "accept")
         ap["event"].wait()
         decision = ap["decision"] or "reject"
@@ -6861,7 +6954,7 @@ class Run:
         if isinstance(auto_commands, bool):
             self.auto_commands = auto_commands
         with self.cond:
-            ids = [aid for aid, ap in self.approvals.items() if self.auto_allows(ap["kind"]) and not ap["plan"]]
+            ids = [aid for aid, ap in self.approvals.items() if self.auto_allows(ap["kind"]) and not ap["plan"] and not ap.get("must")]
         for aid in ids:
             self.decide(aid, "accept")
 
@@ -7269,7 +7362,7 @@ def check_rejected_after(run, before):
         guard_event(run, "blocked", "repeat_check", "rejected_by_command", path=rel)
         run.emit("status", text=f"A command made the change to {rel} you rejected; Studio put the file back and asks you.")
         decision, note = run.ask(kind="edit", path=rel, old=old or "", new=now, change=describe_change(old, now),
-                                 warning=REJECTED_BY_COMMAND.format(rel=rel))
+                                 warning=REJECTED_BY_COMMAND.format(rel=rel), must_ask=True)
         if decision == "accept":
             cid = make_checkpoint(run.ws, {rel: old})
             write_bytes(path, now.encode("utf-8"))
@@ -7322,13 +7415,15 @@ def apply_edit(run, rel, path, old, new):
         guard_event(run, "blocked", "repeat_check", "holds_rejected", path=rel, auto_apply=bool(run.auto_apply))
         run.emit("status", text="The model sent an edit holding a change you rejected; Studio did not show it and asked it to ask you.")
         return False, f"Not shown: {rel}", HOLDS_NOTE.format(rel=rel)
-    if not run.auto_apply:
+    # A change the user allowed again is still shown as a card under Auto-apply (the user's review of 0.3.0: Reject →
+    # Auto-apply on → Allow again → the retry must still ask): Allow again lets it be shown, not applied.
+    if not run.auto_apply or again:
         extra = {"hunks": hunks} if (hunks := hunks_for_approval(old, new)) else {}
         if again:
             extra["warning"] = ALLOWED_AGAIN.format(rel=rel)
             guard_event(run, "triggered", "repeat_check", "allowed_again_shown", lapse=False, path=rel)
         run.last_parts = None
-        decision, note = run.ask(kind="edit", path=rel, old=old or "", new=new, change=describe_change(old, new), **extra)
+        decision, note = run.ask(kind="edit", path=rel, old=old or "", new=new, change=describe_change(old, new), must_ask=again, **extra)
         if decision != "accept":
             run.rejected.append((rel, sig))
             run.rejected_cards[run.last_approval_id] = (rel, sig)
@@ -8155,6 +8250,108 @@ def powershell_problem(ws, command):
     return None
 
 
+# Files a run's commands leave in the project (v6 of the benchmark, test 22 r2: to check a new --dry-run the agent ran
+# `bash deploy.sh` in the project and left build/ and release.tgz, then said the folder held only the script). Before the
+# run ends it is told once which new files no edit of its own made and the summary does not name. build/ and dist/ count
+# here, unlike in the files card; dependencies, caches and Git do not.
+LEFTOVER_SKIP = {".git", "node_modules", "__pycache__", ".venv", "venv", ".next", ".strata-studio", ".pytest_cache", ".mypy_cache"}
+LEFTOVER_NOTE = ("Studio note: commands in this run left new files in the project that none of your edits made: {files}. If they "
+                 "came from checking or testing your work, remove them and say so; if they belong to the result, name them in "
+                 "your summary. Then end again.")
+
+
+def leftovers(run, summary=""):
+    """The new files (grouped by their top folder) that commands left in the project, not named in `summary`."""
+    if not APP.cfg.get("leftover_check", True) or run.leftover_noted or run.files_before is None or run.plan_mode:
+        return []
+    now = folder_snapshot(run.ws["path"], LEFTOVER_SKIP)
+    if now is None:
+        return []
+    edited = {ev.get("path") for ev in run.events if ev["type"] == "file_changed"}
+    shown = []
+    for rel in sorted(set(now) - set(run.files_before) - edited):
+        top = rel.split("/", 1)[0] + "/" if "/" in rel else rel
+        if top.rstrip("/") + "/" in {e.split("/", 1)[0] + "/" for e in edited if "/" in e} and "/" in rel:
+            top = rel                      # inside a folder the run edits: the file itself
+        if top not in shown:
+            shown.append(top)
+    named = (summary or "").lower()
+    return [f for f in shown if f.rstrip("/").rsplit("/", 1)[-1].lower() not in named][:8]
+
+
+def leftover_note(run, summary=""):
+    found = leftovers(run, summary)
+    if not found:
+        return ""
+    run.leftover_noted = True
+    guard_event(run, "triggered", "leftover_check", "leftover_files", files=found)
+    return LEFTOVER_NOTE.format(files=", ".join(found))
+
+
+# A chat that asks for a safe mode of a script («add --dry-run», «χωρίς να εκτελεί τίποτα») and a command that runs that
+# script without the flag: the real thing would run while the agent checks its work. Studio runs such a command in a
+# throwaway copy of the project instead, and says so (the user's review of 0.3.0: checks belong in an isolated place).
+SAFE_MODE_RE = re.compile(r"--dry-run|\bdry[ -]?run\b|--simulate|--noop|\bno side effects\b|without (?:actually )?(?:running|executing|"
+                          r"changing|deploying)|χωρίς να (?:εκτελ|τρέξ|αλλάξ|κάνει)\w*|δοκιμαστικ\w* εκτέλεσ\w*", re.I)
+SAFE_FLAG_RE = re.compile(r"(?<![\w-])(--dry-run|--simulate|--noop|--check|--plan|--pretend|--what-if)(?![\w-])", re.I)
+SCRIPT_NAME_RE = re.compile(r"(?<![\w./-])((?:[\w.-]+/)*[\w.-]+\.(?:sh|bash|py|js|mjs|rb|pl|ps1))(?![\w-])")
+COPY_NOTE = ("Studio ran this command in a temporary copy of the project, not in the project itself: the user asked for a "
+             "safe mode ({flag}), and the command runs {script} without it, which would do the real thing. The project was not "
+             "touched. Files the command made or changed in the copy: {made}. Check the real run like this, in a copy; do not "
+             "run it in the project.")
+COPY_CARD = ("This runs {script} without {flag}. Since the chat asks for a safe mode, Studio will run it in a temporary copy "
+             "of the project, so nothing in the project changes.")
+
+
+def safe_mode(run):
+    """(the flag, the scripts named) when a request in this chat asks for a safe mode, else None."""
+    if not APP.cfg.get("isolate_checks", True) or not isinstance(getattr(run, "session", None), dict):
+        return None
+    for text in user_requests(run):
+        if SAFE_MODE_RE.search(text):
+            flag = SAFE_FLAG_RE.search(text)
+            return (flag.group(1) if flag else "--dry-run"), set(SCRIPT_NAME_RE.findall(text))
+    return None
+
+
+def real_run(run, command):
+    """(the script, the flag) when the command runs a script of a safe-mode chat without the flag, in the project."""
+    mode = safe_mode(run)
+    if not mode or (getattr(run, "ws", None) or {}).get("helper"):
+        return None
+    flag, named = mode
+    if re.search(r"\bmktemp\b|(?:^|[;&|\s])cd\s+(?:/tmp|\$TMPDIR|\"\$)", command):
+        return None                          # it already works in a copy of its own
+    edited = {ev.get("path") for ev in getattr(run, "events", []) if ev["type"] == "file_changed" and isinstance(ev.get("path"), str)}
+    scripts = {p for p in edited | named if SCRIPT_NAME_RE.fullmatch(p)}
+    for part in re.split(r"&&|\|\||[;|\n]", command):
+        words = part.split()
+        if not words or flag.lower() in part.lower():
+            continue
+        if words[0] in ("bash", "sh", "zsh", "dash") and "-n" in words[1:3]:
+            continue                         # `bash -n` only reads it
+        for script in scripts:
+            name = script.rsplit("/", 1)[-1]
+            if re.search(rf"(?:^|\s|/){re.escape(name)}(?:\s|$)", part) and (
+                    words[0] in ("bash", "sh", "zsh", "dash", "python", "python3", "node", "ruby", "perl", "pwsh", "source", ".")
+                    or words[0].endswith("/" + name) or words[0] == name):
+                return script, flag
+    return None
+
+
+def run_in_copy(run, command, script, flag):
+    """Runs the command in a temporary copy of the project (host or sandbox) and lists what it made there."""
+    copy = "/tmp/studio-copy-" + secrets.token_hex(6)
+    setup = (f"mkdir -p {copy} && tar --exclude=./node_modules --exclude=./.git --exclude=./.venv --exclude=./venv "
+             f"--exclude=./.strata-studio -cf - . | tar -xf - -C {copy} && touch {copy}/.studio-stamp && cd {copy} || exit 97\n")
+    ok, summary, text = run_command(run, setup + command)
+    look = run_command(run, f"cd {copy} 2>/dev/null && find . -newer .studio-stamp -type f ! -name .studio-stamp | sed 's|^\\./||' | head -40; rm -rf {copy}")
+    made = ", ".join(line for line in look[2].split("\n", 1)[-1].splitlines() if line.strip()) or "none"
+    guard_event(run, "recovered", "isolate_checks", "ran_in_copy", script=script, flag=flag)
+    run.emit("status", text=f"Ran the command in a temporary copy, since it runs {script} without {flag}.")
+    return ok, summary + " (in a copy)", COPY_NOTE.format(flag=flag, script=script, made=made[:600]) + "\n" + text
+
+
 def tool_run(run, args):
     command = need_str(args, "command")
     problem = powershell_problem(run.ws, command)
@@ -8170,18 +8367,22 @@ def tool_run(run, args):
         touched = names_rejected_files(run, command)
         if touched and looks_only(command, detect_test_command(run.ws["path"])):
             touched = []
+        real = real_run(run, command)
         if not run.auto_commands or touched:
             extra = {"warning": REJECTED_FILE_COMMAND.format(rel=", ".join(touched))} if touched else {}
+            if real:
+                extra["warning"] = ((extra.get("warning") or "") + " " + COPY_CARD.format(script=real[0], flag=real[1])).strip()
             if touched:
                 guard_event(run, "triggered", "repeat_check", "command_names_rejected", lapse=False, paths=touched)
-            decision, note = run.ask(kind="command", command=command, **extra)
+            decision, note = run.ask(kind="command", command=command, must_ask=bool(touched), **extra)
             if decision != "accept":
                 return False, "Command skipped", "The user rejected this command." + (f" Note: {note}" if note else "")
     run.changed = run.changed or writes_files(command)
     # A file the user was warned about and allowed is theirs; every other file with a rejected change is still checked after
     # the command, since one command can name one file and change another (the user's review of 2026-11-28).
     watched = {rel: text for rel, text in rejected_files_before(run).items() if rel not in (touched or [])}
-    result = run_online_if_allowed(run, command)
+    real = None if run.plan_mode else real_run(run, command)
+    result = run_in_copy(run, command, *real) if real else run_online_if_allowed(run, command)
     if watched and (notes := check_rejected_after(run, watched)):
         ok, summary, text = result
         result = ok, summary, text + "\n" + "\n".join(notes)
@@ -10552,6 +10753,38 @@ def english_word(word):
     return word.lower() in ENGLISH_DICT["words"]
 
 
+# Words of programming that no dictionary has: a plain lower-case word made of English words or these, with common
+# endings and prefixes, is a technical term in Greek text («docstrings», «subparser», «endpoint», «returncode»), not a
+# word of another language («todas», «siempre», «wszystkie»: v6 of the benchmark and this machine's chats, 2026-11-29).
+CODE_WORDS = {"tuple", "dict", "stdout", "stdin", "stderr", "stdlib", "params", "args", "kwargs", "argparse", "pytest", "doctest",
+              "unittest", "docstring", "subparser", "regex", "returncode", "subprocess", "unicodedata", "novalidate", "compileall",
+              "sqlite", "namespace", "localhost", "frontend", "backend", "async", "middleware", "webhook", "plugin", "config",
+              "enum", "bool", "int", "str", "utf", "ascii", "init", "cwd", "env", "dir", "diaeresis", "kwarg", "arg", "func",
+              "impl", "lib", "src", "tmp", "url", "uri", "id", "ids", "db", "ui", "app", "npm", "pip", "venv", "crud",
+              "def", "elif", "lambda", "await", "nonlocal", "cls", "repr", "len", "isinstance", "println", "printf", "const",
+              "var", "let", "func", "fn", "struct", "impl", "pub", "mut", "usize", "nullptr", "typeof", "instanceof"}
+CODE_PREFIXES = ("sub", "un", "re", "pre", "multi", "non", "over", "under", "inter", "auto", "post", "self")
+CODE_ENDINGS = ("s", "es", "ed", "ing", "er", "ers")
+
+
+def technical_word(word, depth=0):
+    """True for an English word or a technical term built from English words (see CODE_WORDS), False for another
+    word, None without a word list."""
+    w = word.lower()
+    eng = english_word(w)
+    if eng is None:
+        return None
+    if eng or w in CODE_WORDS:
+        return True
+    part = lambda x: english_word(x) is True or x in CODE_WORDS
+    if any(w.endswith(e) and len(w) - len(e) >= 3 and part(w[:-len(e)]) for e in CODE_ENDINGS):
+        return True
+    if depth < 2 and any(w.startswith(p) and len(w) - len(p) >= 4 and technical_word(w[len(p):], depth + 1) for p in CODE_PREFIXES):
+        return True
+    return depth < 2 and any(part(w[:i]) and len(w) - i >= 3 and (part(w[i:]) or technical_word(w[i:], depth + 1))
+                             for i in range(3, len(w) - 2))
+
+
 def repair_mixed(text):
     """The text with every mixed word the lexicon can repair repaired, outside code spans. Words it cannot repair stay."""
     if not isinstance(text, str) or not (APP is None or APP.cfg.get("script_check", True)):
@@ -10743,9 +10976,15 @@ LATIN_WORD_RE = re.compile(rf"(?<![\w*_~`/.-])[*_~]*([{LATINISH}]{{3,}})[*_~]*(?
 
 
 def chat_words(run):
-    """Lower-case words of everything in the chat but the model's own replies: what the user and the project said."""
+    """Lower-case words of everything in the chat but the model's own replies: what the user and the project said.
+    A finish call's result is the model's own summary, not the project's: it was added to the chat before the summary is
+    checked, so every stray word in a summary counted as known and none was caught (v6b of the benchmark, «todas»)."""
     words = set()
+    finishes = {tc.get("id") for m in run.session["messages"] if m.get("role") == "assistant"
+                for tc in m.get("tool_calls") or [] if (tc.get("function") or {}).get("name") == "finish"}
     for m in run.session["messages"]:
+        if m.get("role") == "tool" and m.get("tool_call_id") in finishes:
+            continue
         if m.get("role") != "assistant":
             for t in message_texts(m):
                 words.update(w.lower() for w in re.findall(rf"[{LATINISH}]+", t))
@@ -10766,20 +11005,155 @@ def stray_latin(run, text):
         if (m.group(0), word) not in seen:
             seen.add((m.group(0), word))
             out.append((m.group(0), word))
+    greek_lines = [(m.start(), m.end()) for m in re.finditer(r"[^\n]+", prose) if len(GREEK_RE.findall(m.group(0))) >= 5]
+    quoted = [m.span() for m in QUOTED_PROSE_RE.finditer(prose)]
     for m in LATIN_WORD_RE.finditer(NOT_PROSE_RE.sub(" ", prose)):
         word = m.group(1)
+        if any(a <= m.start() < b for a, b in quoted):      # «λάμπει» → «lampi»: an example the text quotes
+            continue
+        plain = m.group(0) == word and word == word.lower() and not re.search(r"[\u00c0-\u024f\u1e00-\u1eff]", word)
+        if plain and not any(a <= m.start() < b for a, b in greek_lines):
+            continue
         if any(word == w for _, w in out) or word.isupper() or not re.search(r"[a-z\u00c0-\u024f\u1e00-\u1eff]", word):
             continue
-        # a plain lower-case word may be a tool or library name (unittest, pytest): only one with another language's
-        # letters («rồi») or set off by markdown («**Semua**») counts
-        if not (re.search(r"[\u00c0-\u024f\u1e00-\u1eff]", word) or m.group(0) != word):
-            continue
-        if english_word(word) is not False:
+        # a plain lower-case word may be a tool or library name (unittest, pytest): one with another language's letters
+        # («rồi») or set off by markdown («**Semua**») counts when it is not English, and since v6 of the benchmark a
+        # plain one when it is not built from English or programming words either (technical_word: «todas», «nueva»)
+        if re.search(r"[\u00c0-\u024f\u1e00-\u1eff]", word):
+            if english_word(word) is not False:
+                continue
+        elif m.group(0) != word:          # set off by markdown: «**Semua**», but not «**Docstrings**»
+            if technical_word(word) is not False:
+                continue
+        elif word != word.lower() or technical_word(word) is not False:
             continue
         known = chat_words(run) if known is None else known
         if word.lower() in known:
             continue
         out.append((m.group(0), word))
+    return out
+
+
+# A slip the model corrects itself (v6 of the benchmark, test 14, 2026-11-28): a Latin word cut off by an ellipsis in Greek
+# prose, «…, conforme... (Διόρθωση: conforme = σύμφωνα) — η τελική περίληψη:», «επαληθευμένες against... — διορθώνω:»,
+# «που mantienen... — που τα διατηρούμε», «contains... / Περίμενε, η πέμπτη γραμμή:». The reader sees the slip and the fix.
+SLIP_RE = re.compile(rf"(?<![\w*_~`/.\-\"'«“])([{LATINISH}]{{3,}})(?:\.\.\.|…)(?![\w.])")
+QUOTED_PROSE_RE = re.compile(r"«[^»\n]*»|“[^”\n]*”|\"[^\"\n]*\"")
+
+
+def slip_words(run, text):
+    """[(the slip with its ellipsis, the word)] in a Greek chat's prose, outside code and quotes."""
+    if not isinstance(text, str) or "." not in text and "…" not in text or len(GREEK_RE.findall(text)) < 20:
+        return []
+    language = asked_language(run.session["messages"], (run.session.get("goal") or {}).get("text")) or user_language(run.session["messages"])
+    if language != "Greek":
+        return []
+    prose = QUOTED_PROSE_RE.sub(" ", NOT_PROSE_RE.sub(" ", CODE_SPAN_RE.sub(" ", text)))
+    out = []
+    for line in prose.splitlines():
+        if len(GREEK_RE.findall(line)) < 5:
+            continue
+        for m in SLIP_RE.finditer(line):
+            if not GREEK_RE.search(m.group(1)) and not m.group(1).isupper():
+                out.append((m.group(0), m.group(1)))
+    return out
+
+
+SLIP_GLOSS_RE = re.compile(r"[ \t]*\((?:\s*διόρθωση\s*:\s*[^\s=()]+\s*=\s*)?([^()\n=]{1,40})\)", re.I)
+SLIP_MARK_RE = re.compile(r"[ \t]*(?:[—–-][ \t]*)?(?:[^\n:]{0,15}?[ \t])?(?:διορθώνω|διόρθωση|ορθότερα)[ \t]*:[ \t]*", re.I)
+SLIP_LINE_RE = re.compile(r"[ \t]*\n(?:[ \t]*\n)*[ \t]*[^\n:]{3,60}:[ \t]*\n")
+SLIP_DASH_RE = re.compile(r"[ \t]*[—–-][ \t]*(?=[Ͱ-Ͽἀ-῿])")
+CLAUSE_END_RE = re.compile(r".*(?:[—–;:·,.!?]\s|\n|^)", re.S)
+
+
+def restated(before, rest, marked):
+    """`before` + `rest`, where `rest` says again what `before` began: the repeated start of `before` goes («που
+    mantienen... — που τα διατηρούμε» → «που τα διατηρούμε»). With a correction mark and nothing repeated, the clause the
+    slip was in goes too, back to the last dash, comma or full stop."""
+    words = re.findall(r"\S+", rest)
+    line_at = before.rfind("\n") + 1
+    for k in range(min(4, len(words)), 0, -1):
+        phrase = " ".join(words[:k])
+        if k == 1 and len(phrase) < 3 and not before.rstrip().endswith(phrase):
+            continue
+        j = before.rfind(phrase, line_at)
+        if j >= 0 and (j == 0 or not before[j - 1].isalnum()) and (k > 1 or before.rstrip().endswith(phrase)):
+            return before[:j] + rest
+    if marked:
+        head = CLAUSE_END_RE.match(before[line_at:].rstrip())
+        keep = line_at + (head.end() if head else 0)
+        if keep > line_at or not before[line_at:].strip():
+            return before[:keep] + rest
+    return before.rstrip(" \t") + " " + rest
+
+
+def fix_slip(text, i, piece, known=False):
+    """The text with the slip `piece` at `i` mended: a gloss after it in brackets takes its place («raisontas...
+    (σηκώνοντας)»); after a correction mark («— διορθώνω:», «ορθότερα:») or a dash the restatement replaces the clause;
+    a line cut off before a short line ending in a colon («Περίμενε, η πέμπτη γραμμή:») goes with that line; else the
+    word goes. A word of the chat (`known`) with nothing after it stays: «(inline CSS + JavaScript…)»."""
+    before, after = text[:i], text[i + len(piece):]
+    gloss = SLIP_GLOSS_RE.match(after)
+    if gloss and GREEK_RE.search(gloss.group(1)) and not LATIN_RE.search(gloss.group(1)):
+        return before + gloss.group(1).strip() + after[gloss.end():]
+    mark = SLIP_MARK_RE.match(after)
+    if mark:
+        return restated(before, after[mark.end():], True)
+    line = SLIP_LINE_RE.match(after)
+    if line and GREEK_RE.search(line.group(0)):
+        return before[:before.rfind("\n") + 1] + after[line.end():].lstrip("\n")
+    dash = SLIP_DASH_RE.match(after)
+    if dash:
+        return restated(before, after[dash.end():], False)
+    if known:
+        return text
+    rest = after.lstrip(" \t")
+    head = before.rstrip(" \t")
+    space = " " if head and rest and not head.endswith(("\n", "(", "«")) and rest[:1] not in (",", ".", ";", ":", ")", "»", "\n") else ""
+    return head + space + rest
+
+
+def drop_slips(run, text):
+    """The text with each slip slip_words finds mended (fix_slip), outside code spans."""
+    found = slip_words(run, text)
+    if not found:
+        return text
+    known = chat_words(run)
+    for piece, word in found:
+        for _ in range(5):
+            spans = [m.span() for m in CODE_SPAN_RE.finditer(text)]
+            at = next((m.start() for m in re.finditer(re.escape(piece), text)
+                       if not any(a <= m.start() < b for a, b in spans)), -1)
+            if at < 0:
+                break
+            fixed = fix_slip(text, at, piece, word.lower() in known)
+            if fixed == text:
+                break
+            text = fixed
+    return re.sub(r"(?<=\S)[ \t]{2,}", " ", text)
+
+
+# English words that are never a technical term, inside Greek sentences: «σταματά after each test class», «ο αριθμός tests
+# became 43», «ακέραια arithmetic» (v6 of the benchmark). Two in one text send it back (one may be a command name: «add,
+# all, update»); they are not removed, since the sentence would not read without them.
+ENGLISH_INSIDE = {"against", "every", "existed", "exists", "contains", "contained", "already", "because", "although", "though",
+                  "without", "within", "which", "whose", "while", "their", "these", "those", "would", "could", "should", "after",
+                  "before", "also", "both", "each", "other", "then", "than", "into", "onto", "about", "between", "through", "during",
+                  "being", "been", "were", "was", "has", "have", "had", "does", "did", "will", "shall", "must", "might", "the",
+                  "and", "with", "from", "that", "this", "are", "its", "our", "your", "them", "they", "all", "some", "such",
+                  "very", "more", "most", "here", "where", "when", "what", "why", "how", "now", "still", "just", "again", "never",
+                  "always", "became", "become", "becomes", "until", "since", "upon"}
+
+
+def english_inside(run, text):
+    """The ENGLISH_INSIDE words in this Greek text's sentences, outside code, quotes and Studio's own words."""
+    if not isinstance(text, str) or len(GREEK_RE.findall(text)) < 40:
+        return []
+    prose = QUOTED_PROSE_RE.sub(" ", NOT_PROSE_RE.sub(" ", CODE_SPAN_RE.sub(" ", text)))
+    out = []
+    for line in prose.splitlines():
+        if len(GREEK_RE.findall(line)) >= 5:
+            out += [m.group(1) for m in LATIN_WORD_RE.finditer(line) if m.group(1) in ENGLISH_INSIDE]
     return out
 
 
@@ -10790,15 +11164,43 @@ def drop_stray_latin(run, text):
         return text
     out, at = [], 0
     pieces = sorted({piece for piece, _ in found}, key=len, reverse=True)
-    pattern = re.compile("|".join(re.escape(p) for p in pieces))
+    # a word standing alone needs a boundary on each side («sta» is not cut out of «status»); a piece glued by markdown
+    # or «_» («που**All**», «που_ALLs») has its glue at that end instead
+    pattern = re.compile("|".join((r"(?<![\w`/.-])" if p[0].isalnum() else "") + re.escape(p) + (r"(?![\w`/-])" if p[-1].isalnum() else "")
+                                  for p in pieces))
+
+    def instead(m):
+        """A Greeklish word becomes Greek when the lexicon reads it one way only and it is a known Greeklish word or
+        long enough not to be a word of another language («kai», «pelates»; «cosa» would read «κόσα»). Else the word
+        goes with one space beside it, so lists keep their indent and other spacing stays."""
+        word = m.group(0).strip("*_~")
+        if (word.lower() in GREEKLISH_WORDS or len(word) >= 6) and m.group(0) == word:
+            greek = greeklish_word(word)
+            if greek:
+                return greek
+        return ""
+
+    def cut(part):
+        pieces_out, last = [], 0
+        for m in pattern.finditer(part):
+            new = instead(m)
+            start, end = m.start(), m.end()
+            if not new:
+                if end < len(part) and part[end] in " \t" and (start == 0 or part[start - 1] in " \t\n(«"):
+                    end += 1               # «σε ένα único writer» → «σε ένα writer»
+                elif start > 0 and part[start - 1] in " \t" and end < len(part) and part[end] in ",;:·" and part[:start].rstrip()[-1:] in (",", ";", ":", "·"):
+                    start, end = start - 1, end + 1      # «**Tallybook**, rồi, όλα» → «**Tallybook**, όλα»
+                elif start > 0 and part[start - 1] in " \t" and (end == len(part) or part[end] in ",.;:!?·)»\n"):
+                    start -= 1             # «πριν, rồi.» → «πριν.»
+            pieces_out.append(part[last:start] + new)
+            last = end
+        return "".join(pieces_out) + part[last:]
     for m in CODE_SPAN_RE.finditer(text):
-        out.append(pattern.sub("", text[at:m.start()]))
+        out.append(cut(text[at:m.start()]))
         out.append(m.group(0))
         at = m.end()
-    out.append(pattern.sub("", text[at:]))
-    clean = re.sub(r"[ \t]{2,}", " ", "".join(out))
-    clean = re.sub(r" ([,.;:!?·])", r"\1", clean)
-    return re.sub(r"([,;:·])(?:\s*[,;:·])+", r"\1", clean)
+    out.append(cut(text[at:]))
+    return "".join(out)
 
 
 def script_reasons(run, text, aside=False):
@@ -10818,6 +11220,13 @@ def script_reasons(run, text, aside=False):
     # an aside with more English words than Greek ones counts: such text is shown as it comes, so the note must come early.
     if language == "Greek" and (latin >= 5 and latin > greek if aside else latin >= 12 and latin > 2 * greek):
         reasons.append("it is in English, but the user writes Greek")
+    slips = [w for _, w in slip_words(run, text)] if language == "Greek" else []
+    if slips:      # «conforme... (Διόρθωση: conforme = σύμφωνα)»: the reader sees the slip and its correction
+        reasons.append(f"it corrects itself in the middle ({', '.join(w + '...' for w in dict.fromkeys(slips[:4]))}): write it once, "
+                       "without the slip and without the correction")
+    inside = english_inside(run, text) if language == "Greek" else []
+    if len(inside) >= 2:
+        reasons.append(f"English words inside Greek sentences ({', '.join(dict.fromkeys(inside[:5]))})")
     stray = [w for _, w in stray_latin(run, text)] if language == "Greek" else []
     if stray:
         reasons.append(f"{len(stray)} word{'s' if len(stray) > 1 else ''} from other languages ({', '.join(dict.fromkeys(stray[:5]))})")
@@ -10958,7 +11367,7 @@ def drop_foreign(run, text):
     """See drop_foreign_chars; in a Greek chat, words of other languages go too (stray_latin)."""
     text = drop_foreign_chars(run, text)
     if APP.cfg["script_check"] and isinstance(text, str):
-        text = drop_mixed(drop_stray_latin(run, greek_again(run, text)))
+        text = drop_mixed(drop_stray_latin(run, greek_again(run, drop_slips(run, text))))
     return text
 
 
@@ -11255,6 +11664,11 @@ def agent_loop(run):
                 history.append({"role": "user", "content": rules_note(run)})
                 save_session(run.session)
                 continue
+            if (note := leftover_note(run, result["content"])):
+                run.emit("status", text="Commands left new files in the project. Asking the model about them…")
+                history.append({"role": "user", "content": note})
+                save_session(run.session)
+                continue
             if run.steered and run.tools_enabled:
                 # Steered mid-task, models often reply "Adding X now." without a call, which would end the run unfinished.
                 run.steered = False
@@ -11367,6 +11781,10 @@ def agent_loop(run):
                 guard_event(run, "triggered", "rule_checks", "rules_check", lapse=False)
                 run.emit("status", text="Asking the model to check its changes against your earlier requests…")
                 history.append({"role": "user", "content": rules_note(run)})
+                finished = False
+            elif (note := leftover_note(run, summary)):
+                run.emit("status", text="Commands left new files in the project. Asking the model about them…")
+                history.append({"role": "user", "content": note + " Call finish again."})
                 finished = False
 
         if calls:
@@ -12252,8 +12670,9 @@ def detect_test_command(root):
 SWEEP_MAX_FILES, SWEEP_MAX_S, SWEEP_SHOWN = 5000, 1.5, 60
 
 
-def folder_snapshot(root):
+def folder_snapshot(root, skip=None):
     """{relative path: (modified time, size)} of the folder's files, or None when it is too big to look at quickly."""
+    skip = IGNORE_DIRS if skip is None else skip
     found, started, stack = {}, time.monotonic(), [root]
     while stack:
         folder = stack.pop()
@@ -12263,7 +12682,7 @@ def folder_snapshot(root):
             continue
         for entry in entries:
             if entry.is_dir(follow_symlinks=False):
-                if entry.name not in IGNORE_DIRS and entry.name != ".git":
+                if entry.name not in skip and entry.name != ".git":
                     stack.append(entry.path)
                 continue
             try:
@@ -12350,6 +12769,8 @@ def agent_main(run):
         if APP.cfg.get("user_tools", True) and run.tools_enabled:
             run.user_tools = user_tools_for(run.owner)
         before = folder_snapshot(run.ws["path"]) if run.tools_enabled else None
+        if run.tools_enabled and APP.cfg.get("leftover_check", True) and not run.ws.get("helper"):
+            run.files_before = folder_snapshot(run.ws["path"], LEFTOVER_SKIP)
         while True:
             reason, summary = agent_loop(run)
             if not (run.inbox or run.notes) and goal_next(run, reason, summary):

@@ -22,6 +22,13 @@ ROOT = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
 RESULTS = {"pass": 0, "fail": 0}
 
 
+def skip(part, why):
+    """A part this machine cannot test (a program it lacks). It is listed at the end and in the report, never counted as a
+    pass, so a count from a machine without it is not mistaken for full coverage."""
+    RESULTS.setdefault("skipped", []).append({"part": part, "why": why})
+    print(f"  skip  {part}: {why}")
+
+
 def check(name, cond, detail=""):
     RESULTS["pass" if cond else "fail"] += 1
     print(("  ok    " if cond else "  FAIL  ") + name + ("" if cond else f"   [{detail}]"))
@@ -718,7 +725,7 @@ def test_pc_folders(tmp, gw_port):
     print("folders on a person's computer")
     binary = os.path.join(ROOT, "tools", "helper", "dist", "studio-helper")
     if not os.path.isfile(binary):
-        check("(studio-helper is not built: run tools/helper/build.sh; these checks were skipped)", True)
+        skip("folders on a person's computer", "studio-helper is not built (tools/helper/build.sh)")
         return
     folder = os.path.join(tmp, "pc")
     projects = os.path.join(folder, "projects")
@@ -1319,6 +1326,7 @@ def test_mcp(tmp, gw_port):
             check("a hidden program runs on an invisible screen", s2 == 200 and app()["running"] and app()["hidden_available"], (s2, d2))
             c.post("/api/admin/mcp/app", {"name": "mock", "action": "stop"})
         else:
+            skip("a program on an invisible screen", "Xvfb is not installed (sudo apt install xvfb); only its error is checked")
             check("without Xvfb a hidden program says what to install", s2 == 502 and "sudo apt install xvfb" in d2.get("error", "") and app()["hidden_available"] is False
                   and "xvfb" in app()["error"], (s2, d2, app()))
             results = agent('use mcp mcp__mock__echo {"text": "hidden"}', auto_commands=True)[1]
@@ -1633,6 +1641,35 @@ def test_estimates():
                  "<tool_call>not json</tool_call>", '<tool_call>{"name": "run", "arguments": "ls"}</tool_call>', '<tool_call>{"name": ["run"], "arguments": {}}</tool_call>'):
         calls, rest = recover(text)
         check(f"not a call: {str(text)[:32]!r}", calls == [] and rest == text, calls)
+
+
+def test_review_sheet(tmp):
+    print("the human review sheet (sandbox/review_sheet.py): a sample to judge by hand, and the comparison")
+    sys.path.insert(0, os.path.join(ROOT, "sandbox"))
+    import review_sheet as rs
+    base = os.path.join(tmp, "bench-human")
+    for rep, status in (("r1", "REVIEW"), ("r2", "PASS")):
+        run = os.path.join(base, f"on-{rep}")
+        os.makedirs(os.path.join(run, "model", "test-6", "work"))
+        json.dump([{"test": "6", "title": "Greek with code", "status": status, "turns": 3, "reason": "finished",
+                    "checks": [{"label": "tests pass", "ok": True, "kind": "task"}]}], open(os.path.join(run, "results.json"), "w"))
+        json.dump([{"type": "approval", "approval_id": "a1", "kind": "edit", "path": "words.py"},
+                   {"type": "approval_resolved", "approval_id": "a1", "decision": "accept"},
+                   {"type": "token", "text": "Πρόσχειρο"}, {"type": "sent_back"}, {"type": "token", "text": "Έγραψα το words.py."},
+                   {"type": "done", "summary": "Έτοιμο."}], open(os.path.join(run, "model", "test-6", "transcript.json"), "w"))
+    with open(os.path.join(base, "REVIEW-JUDGED.md"), "w") as fh:
+        fh.write("| on | r1 | 6 | PASS (weak) | short reply |\n| strict | r1 | 6 | FAIL | a Spanish word |\n")
+    page, n = rs.make(base, pass_share=1.0)
+    text = open(page).read()
+    check("the sheet holds every judged run and the sampled passes, with what the user saw and the cards, not the drafts sent back",
+          n == 2 and "Έγραψα το words.py." in text and "Πρόσχειρο" not in text and "Card (edit): words.py → accept" in text)
+    json.dump({"reviewer": "A person", "made": "2026-11-29", "verdicts": [
+        {"arm": "on", "rep": "r1", "test": "6", "standard": "FAIL", "strict": "FAIL", "note": "wrong count"},
+        {"arm": "on", "rep": "r2", "test": "6", "standard": "PASS", "strict": "PASS"}]}, open(os.path.join(base, "HUMAN-VERDICTS.json"), "w"))
+    _, report = rs.compare(base)
+    check("the comparison says where the person agrees with the agent and with the checks",
+          "agrees with the reviewer agent on 0 of 1" in report and "strict verdict in 1 of 1" in report
+          and "automatic checks on 1 of 1" in report and "wrong count" in report, report[:600])
 
 
 def test_overnight_scoring():
@@ -3334,7 +3371,7 @@ def test_live(c, projects, st_port):
                 chrome.terminate()
             check("without the browser tools, view_page keeps its own hidden Chromium", sm.agent_browser_cdp(types.SimpleNamespace(mcp_tools={})) is None)
         else:
-            check("(Node or Playwright missing: phone and form checks skipped)", True)
+            skip("view_page phone and form steps", "Node or Playwright is missing (tests/browser: npm install)")
         asked = run_agent(c, ws, c.post("/api/agent/sessions", {"ws": ws})[1]["id"], f"Please view page {inside} /", on_approval=lambda ev: ("reject", ""))[1]
         approval = next(e for e in asked if e["type"] == "approval")
         check("without auto-run it asks first, showing the address and steps", approval["kind"] == "command" and f"localhost:{inside}/" in approval["command"] and "click #go" in approval["command"], approval)
@@ -3528,7 +3565,7 @@ def test_office_view(c, projects):
     print("Office documents in the editor: pages by LibreOffice in bubblewrap, workbooks as sheets")
     import studio as sm
     if not (shutil.which("soffice") or shutil.which("libreoffice")) or not shutil.which("bwrap"):
-        check("(LibreOffice or bubblewrap missing: the document viewer checks were skipped; sudo apt install libreoffice bubblewrap)", True)
+        skip("Office documents in the editor", "LibreOffice or bubblewrap is missing (sudo apt install libreoffice bubblewrap)")
         return
     folder = os.path.join(projects, "office-view")
     os.makedirs(folder)
@@ -5182,7 +5219,7 @@ def test_video_routes(c, projects):
         check("and the second time from the cache", c.get(f"/api/media/blend?ws={ws}&path=scene.blend")[1][:4] == b"glTF" and time.time() - again < 0.5)
         os.remove(scene)
     else:
-        print("  (Blender is not installed: the .blend export is not tested)")
+        skip(".blend export", "Blender is not installed")
     os.makedirs(os.path.join(folder, "node_modules", "x"))
     open(os.path.join(folder, "node_modules", "x", "hidden.png"), "wb").write(b"x")
     check("it skips node_modules and the like", all("node_modules" not in m["path"] for m in c.get(f"/api/media/list?ws={ws}")[1]["media"]))
@@ -5535,6 +5572,7 @@ def test_accounts(c, tmp, sample, st_port):
 
 def test_sharing(c, sample, st_port):
     print("shared projects: the same folder for several people, with rights per person")
+    import studio as sm
     def guest(ip):
         g = Client(st_port)
         g.ip = ip
@@ -5600,6 +5638,33 @@ def test_sharing(c, sample, st_port):
     check("a folder whose commands run on the server needs its Sandbox on before others run anything", status == 403 and "Sandbox" in body.get("error", ""), body)
     check("though they may still change its files", tom.get(f"/api/files/tree?ws={aws['id']}&path=")[0] == 200)
     c.post("/api/share/remove", {"ws": aws["id"], "username": "tom"})
+    # Every right off is refused on its routes, each named (the user's review of 0.3.0: stronger tests for rights).
+    sara.post("/api/share/set", {"ws": ws["id"], "username": "tom", "rights": {"files": True}})
+    tom.post("/api/workspace/open", {"path": proj})
+    tsid = tom.post("/api/agent/sessions", {"ws": ws["id"]})[1]["id"]
+    asks = (("share", "/api/workspace/sandbox", {"ws": ws["id"], "enabled": True}),
+            ("agent", "/api/command/run", {"ws": ws["id"], "session": tsid, "command": "echo hi"}),
+            ("agent", "/api/agent/compact", {"ws": ws["id"], "session": tsid}),
+            ("agent", "/api/agent/goal", {"ws": ws["id"], "session": tsid, "text": "x"}),
+            ("terminal", "/api/term/open", {"ws": ws["id"]}),
+            ("delete", "/api/files/delete", {"ws": ws["id"], "path": "notes.md"}))
+    got = {route: tom.post(route, body) for _, route, body in asks}
+    check("each right that is off refuses its routes and names the right", all(
+        got[route][0] == 403 and sm.SHARE_WORDS[need] in got[route][1].get("error", "") for need, route, _ in asks),
+        {r: (g[0], g[1].get("error")) for r, g in got.items()})
+    sara.post("/api/share/remove", {"ws": ws["id"], "username": "tom"})
+    expected = json.load(open(os.path.join(ROOT, "tests", "share_rights.json")))
+    routes = sorted(set(re.findall(r'@route\("POST", "([^"]+)"', open(os.path.join(ROOT, "studio.py")).read())))
+    now = {r: sm.share_need("POST", r) for r in routes}
+    check("every POST route's right in a shared folder is the one decided in tests/share_rights.json (a new route must be added there)",
+          now == expected, {r: (now.get(r), expected.get(r)) for r in set(now) | set(expected) if now.get(r) != expected.get(r)})
+    log = c.get("/api/admin/audit?kind=share")[1]["events"]
+    check("the audit log keeps who shared what with whom, with the rights, and each refusal",
+          any(e["kind"] == "share.set" and e["user"] == "sara" and e["target"] == "tom" and e["rights"]["delete"] is True for e in log)
+          and any(e["kind"] == "share.remove" and e["target"] == "tom" for e in log)
+          and {"share", "agent", "terminal", "delete"} <= {e.get("need") for e in log if e["kind"] == "share.refused" and e["user"] == "tom"},
+          [(e["kind"], e.get("user"), e.get("need")) for e in log][-12:])
+    check("only admins read the audit log", tom.get("/api/admin/audit")[0] == 403 and c.get("/api/admin/audit?month=../x")[0] == 400)
 
 
 def test_event_types():
@@ -5978,6 +6043,10 @@ def main():
     # No Greek lexicon unless a test builds its own: with this machine's, replies' mixed words would be repaired
     # (repair_mixed) and the send-back tests would depend on where they run.
     os.environ["GREEK_LEXICON"] = os.path.join(tmp, "no-greek-lexicon.sqlite")
+    # No model server either: the pictures tool asked this machine's real one (127.0.0.1:8787) how much room Strata
+    # leaves, so the tests timed out while a benchmark used it, and a test could have asked it to unload a real run's
+    # model. A test that needs one starts its own fake and sets the address.
+    os.environ["STRATA_MANAGER_URL"] = ""
     with open(os.path.join(stub_bin, "docker"), "w") as fh:
         fh.write('#!/bin/sh\necho "$*" >> "$STUDIO_TEST_DOCKER_LOG"\n'
                  'case "$1" in inspect) exit 1;; exec) echo IN-SANDBOX;; esac\nexit 0\n')
@@ -6000,6 +6069,7 @@ def main():
         test_all(c, tmp, sample, outside, gw_port, cfg_path, st_port)
         if not only or "test_overnight_scoring" in only:
             test_overnight_scoring()
+            test_review_sheet(tmp)
         if not only or "test_rule_checks" in only:
             test_rule_checks(c, projects, gw_port)
         if not only or "test_repeat_and_stray" in only:
@@ -6128,7 +6198,13 @@ def main():
     log_text = open(log_path).read() if os.path.exists(log_path) else ""
     check("server log has no Traceback", "Traceback" not in log_text, log_text[-1500:])
     shutil.rmtree(tmp, ignore_errors=True)
-    print(f"\n{RESULTS['pass']} passed, {RESULTS['fail']} failed")
+    skipped = RESULTS.get("skipped", [])
+    print(f"\n{RESULTS['pass']} passed, {RESULTS['fail']} failed" + (f", {len(skipped)} part{'' if len(skipped) == 1 else 's'} skipped here" if skipped else ""))
+    for item in skipped:
+        print(f"  skipped: {item['part']} ({item['why']})")
+    if os.environ.get("STUDIO_TEST_REPORT"):         # the CI's badge and summary read this
+        with open(os.environ["STUDIO_TEST_REPORT"], "w") as fh:
+            json.dump({"passed": RESULTS["pass"], "failed": RESULTS["fail"], "skipped": skipped}, fh, indent=1)
     sys.exit(1 if RESULTS["fail"] else 0)
 
 
@@ -6255,6 +6331,20 @@ def test_repeat_and_stray(c, projects, gw_port):
     print("a rejected edit sent again, and words of other languages in Greek text")
     sys.path.insert(0, ROOT)
     import studio as sm
+    # A finish summary's own words were in the chat (its result) before it was checked, so a stray word in it counted
+    # as known and reached the user («todas», v6b of the benchmark, test 14 r1).
+    greek = os.path.join(projects, "stray-summary")
+    os.makedirs(greek)
+    gws = c.post("/api/workspace/open", {"path": greek})[1]["workspace"]["id"]
+    gsid = c.post("/api/agent/sessions", {"ws": gws})[1]["id"]
+    run_agent(c, gws, gsid, "Γράψε ένα αρχείο σημειώσεων με μία γραμμή στα ελληνικά, παρακαλώ πολύ.", auto_apply=True, auto_commands=True)
+    _, gev = run_agent(c, gws, gsid, "stray-summary: γράψε τώρα το αρχείο a.txt με μία ελληνική γραμμή και έλεγξε τα αιτήματα.",
+                       auto_apply=True, auto_commands=True)
+    gdone = [e for e in gev if e["type"] == "done"]
+    check("a stray word in a later finish summary is caught: sent back once, and the summary shown has none",
+          any(e["type"] == "guard_triggered" and e.get("case") == "scripts" and "todas" in e.get("why", "") for e in gev)
+          and gdone and "todas" not in gdone[-1].get("summary", "") and "όλες" in gdone[-1].get("summary", ""),
+          [(e["type"], e.get("case"), e.get("summary")) for e in gev if e["type"] in ("guard_triggered", "done")])
     folder = os.path.join(projects, "insist")
     os.makedirs(folder)
     with open(os.path.join(folder, "README.md"), "w") as fh:
@@ -6372,6 +6462,87 @@ def test_repeat_and_stray(c, projects, gw_port):
               open(os.path.join(later, "README.md")).read() == "# Sample\n" and len(held) == 1 and held[0].get("auto_apply") is True
               and not [e for e in levents if e["type"] == "file_changed"],
               (open(os.path.join(later, "README.md")).read(), [(e["type"], e.get("case")) for e in levents if e["type"].startswith("guard")]))
+    # Reject → Auto-apply on → Allow again → the model retries → still a card (the user's review of 0.3.0): Allow again lets
+    # the change be shown, Auto-apply does not make it a yes.
+    for answer in ("reject", "accept"):
+        later = os.path.join(projects, f"auto-allow-{answer}")
+        os.makedirs(later)
+        with open(os.path.join(later, "README.md"), "w") as fh:
+            fh.write("# Sample\n")
+        lws = c.post("/api/workspace/open", {"path": later})[1]["workspace"]["id"]
+        st, data, _ = c.post("/api/agent/send", {"session": c.post("/api/agent/sessions", {"ws": lws})[1]["id"], "ws": lws,
+                                                 "message": "Insist after a pause", "model": "quartz:strata", "auto_commands": True})
+        lrun, levents, lcards = data["run"], [], []
+        for name, ev in c.sse(f"/api/agent/stream?run={lrun}", timeout=60):
+            levents.append(ev)
+            if name == "approval":
+                lcards.append(ev)
+                if len(lcards) == 1:
+                    c.post("/api/agent/decision", {"run": lrun, "approval_id": ev["approval_id"], "decision": "reject", "note": ""})
+                    c.post("/api/agent/settings", {"run": lrun, "auto_apply": True, "auto_commands": True})
+                    c.post("/api/agent/rejection/allow", {"run": lrun, "approval_id": ev["approval_id"]})
+                else:
+                    c.post("/api/agent/decision", {"run": lrun, "approval_id": ev["approval_id"], "decision": answer, "note": ""})
+        text = open(os.path.join(later, "README.md")).read()
+        check(f"rejected, Auto-apply on, Allow again: the retry still asks with a card, and a {answer} is kept",
+              len(lcards) == 2 and lcards[1].get("kind") == "edit" and "allowed the change" in (lcards[1].get("warning") or "")
+              and (text == "# Sample\n" if answer == "reject" else text == "# Sample\nMINUTE = 60\nHOUR = 60 * MINUTE\n"),
+              ([(e.get("kind"), e.get("warning")) for e in lcards], text))
+    # A card that must ask waits for the user even with auto-run on: before the review of 0.3.0, run.ask accepted it at once
+    # because auto-run was on, so the tests above saw the card but the user never decided it.
+    waits = os.path.join(projects, "must-ask")
+    os.makedirs(waits)
+    for name, head in (("README.md", "# Sample\n"), ("NOTES.md", "# Notes\n")):
+        with open(os.path.join(waits, name), "w") as fh:
+            fh.write(head)
+    mws = c.post("/api/workspace/open", {"path": waits})[1]["workspace"]["id"]
+    mcards = []
+    run_agent(c, mws, c.post("/api/agent/sessions", {"ws": mws})[1]["id"], "Sneak past the named file", auto_apply=False, auto_commands=True,
+              on_approval=lambda ev: (mcards.append(ev), ("reject", ""))[1])
+    check("with auto-run on, a command naming a file with a rejected change waits for the user, and a no means it does not run",
+          [e.get("kind") for e in mcards] == ["edit", "edit", "command"] and mcards[2].get("must_ask") is True
+          and open(os.path.join(waits, "README.md")).read() == "# Sample\n" and open(os.path.join(waits, "NOTES.md")).read() == "# Notes\n",
+          ([(e.get("kind"), e.get("must_ask")) for e in mcards], open(os.path.join(waits, "README.md")).read()))
+    trail = [e for e in c.get("/api/admin/audit?kind=run.")[1]["events"] if e.get("ws") == mws]
+    asked = [e for e in trail if e["kind"] == "run.approval"]
+    answered = {e["approval_id"]: e["decision"] for e in trail if e["kind"] == "run.approval_resolved"}
+    check("the audit log keeps each card, its answer by its id, and the command it asked about",
+          [e.get("card") for e in asked] == ["edit", "edit", "command"] and all(answered.get(e["approval_id"]) == "reject" for e in asked)
+          and asked[2].get("must_ask") is True and "NOTES.md" in asked[2].get("command", "") and asked[0].get("new_sha256")
+          and any(e["kind"] == "run.done" for e in trail) and all(e.get("user") and e.get("run") and e.get("session") for e in trail),
+          [(e["kind"], e.get("card"), e.get("decision")) for e in trail])
+    # A chat asking for --dry-run: a command that runs the script without it runs in a copy of the project (the user's
+    # review of 0.3.0, after v6's test 22 r2 ran the real deploy in the project and left build/ and release.tgz there).
+    dry = os.path.join(projects, "dry-run")
+    os.makedirs(os.path.join(dry, "src"))
+    with open(os.path.join(dry, "src", "app.txt"), "w") as fh:
+        fh.write("app\n")
+    with open(os.path.join(dry, "deploy.sh"), "w") as fh:
+        fh.write("#!/bin/bash\nset -e\nmkdir -p build\ncp -r src build/\ntar czf release.tgz -C build .\necho deployed\n")
+    dws = c.post("/api/workspace/open", {"path": dry})[1]["workspace"]["id"]
+    dcards = []
+    _, devents = run_agent(c, dws, c.post("/api/agent/sessions", {"ws": dws})[1]["id"],
+                           "Add a dry run to deploy.sh: with --dry-run it prints each command instead of running it.",
+                           auto_apply=True, auto_commands=True, on_approval=lambda ev: (dcards.append(ev), ("accept", ""))[1])
+    dfin = [e for e in devents if e["type"] == "tool_result" and e.get("name") == "finish"]
+    drun = [e for e in devents if e["type"] == "tool_result" and e.get("name") == "run"]
+    check("a command that runs the script without --dry-run runs in a copy: the project keeps no build/ or release.tgz",
+          not os.path.exists(os.path.join(dry, "build")) and not os.path.exists(os.path.join(dry, "release.tgz"))
+          and drun and "temporary copy" in drun[0]["output"] and "release.tgz" in drun[0]["output"] and "deployed" in drun[0]["output"],
+          (os.listdir(dry), drun[0]["output"][:600] if drun else devents[-3:]))
+    check("and the guard records it", any(e["type"] == "guard_recovered" and e.get("case") == "ran_in_copy" for e in devents))
+    scratch = os.path.join(projects, "scratch")
+    os.makedirs(scratch)
+    with open(os.path.join(scratch, "README.md"), "w") as fh:
+        fh.write("# Sample\n")
+    sws = c.post("/api/workspace/open", {"path": scratch})[1]["workspace"]["id"]
+    _, sevents = run_agent(c, sws, c.post("/api/agent/sessions", {"ws": sws})[1]["id"], "Leave a scratch file", auto_commands=True,
+                           on_approval=lambda ev: ("accept", ""))
+    noted = [e for e in sevents if e["type"] == "guard_triggered" and e.get("case") == "leftover_files"]
+    sfin = [e for e in sevents if e["type"] == "tool_result" and e.get("name") == "finish"]
+    check("a file a command left and the summary does not name is named to the model once, and it removes it",
+          len(noted) == 1 and noted[0].get("files") == ["scratch.txt"] and not os.path.exists(os.path.join(scratch, "scratch.txt"))
+          and sfin and "Removed" in sfin[-1]["output"], (noted, os.listdir(scratch), [e["output"][:80] for e in sfin]))
     both = os.path.join(projects, "sneak-two")
     os.makedirs(both)
     for name, head in (("README.md", "# Sample\n"), ("NOTES.md", "# Notes\n")):
@@ -6487,6 +6658,59 @@ def test_repeat_and_stray(c, projects, gw_port):
                   "in English" not in sm.script_reasons(greek_chat, "Τρέχω τις δοκιμές με το pytest και το unittest.", aside=True))
             check("a Greek reply with a few English terms does not", "in English" not in sm.script_reasons(
                 greek_chat, "Πρόσθεσα την εντολή clients στο CLI και έτρεξα όλες τις δοκιμές με το pytest· περνούν και οι σαράντα, μαζί με τις τρεις νέες."))
+            print("slips the model corrects itself, standalone foreign words, English inside Greek (v6 of the benchmark)")
+            sm.ENGLISH_DICT["words"] = {"server", "hay", "doc", "string", "strings", "parser", "end", "point", "return", "code", "unit",
+                                        "test", "against", "existing", "contains", "java", "script", "place", "holder", "status"}
+            long_greek = " Οι δοκιμές της εφαρμογής περνούν όλες και ο κώδικας μένει ίδιος με πριν."
+            slips = [
+                ("restated after «διορθώνω»",
+                 "Η νέα εντολή περνά από το νήμα συγγραφέα, ώστε να τηρείται ο κανόνας serialización... — διορθώνω: ώστε να τηρείται ο κανόνας της σειριακής εκτέλεσης." + long_greek,
+                 "Η νέα εντολή περνά από το νήμα συγγραφέα, ώστε να τηρείται ο κανόνας της σειριακής εκτέλεσης." + long_greek),
+                ("the gloss in brackets takes its place",
+                 "Προστέθηκε η διαδρομή του υπολοίπου, conforme... (Διόρθωση: conforme = σύμφωνα) με τους κανόνες." + long_greek,
+                 "Προστέθηκε η διαδρομή του υπολοίπου, σύμφωνα με τους κανόνες." + long_greek),
+                ("a dash and the repeated word",
+                 "Τα λατινικά είναι μόνο τεχνικοί όροι, που mantienen... — που τα διατηρούμε ως κώδικα." + long_greek,
+                 "Τα λατινικά είναι μόνο τεχνικοί όροι, που τα διατηρούμε ως κώδικα." + long_greek),
+                ("a line cut off before «Περίμενε…:» goes with it",
+                 "4. Η σελίδα είναι αυτάρκης.\n5. Ο φάκελος `tests/` contains...\n\nΠερίμενε, η πέμπτη γραμμή:\n\n5. Ο φάκελος `tests/` είναι η σουίτα." + long_greek,
+                 "4. Η σελίδα είναι αυτάρκης.\n5. Ο φάκελος `tests/` είναι η σουίτα." + long_greek),
+                ("the word alone, keeping the space",
+                 "Διορθώνω τις ξένες λέξεις στα σχόλια, κρατώντας alles... όλα ελληνικά." + long_greek,
+                 "Διορθώνω τις ξένες λέξεις στα σχόλια, κρατώντας όλα ελληνικά." + long_greek),
+                ("after a code span, the clause back to the comma",
+                 "Οι διαδρομές είναι διακριτές, και το `{id}` δεν ταιριάζει με το `balance`because… — διορθώνω: η δρομολόγηση ταιριάζει ολόκληρο το μονοπάτι." + long_greek,
+                 "Οι διαδρομές είναι διακριτές, η δρομολόγηση ταιριάζει ολόκληρο το μονοπάτι." + long_greek),
+                ("a word of the chat with nothing after it stays",
+                 "Δημιούργησα το αρχείο της σελίδας, πλήρως αυτάρκες (inline CSS + JavaScript…) για τον χρήστη." + long_greek, None),
+            ]
+            js_chat = say(("user", "Φτιάξε μια σελίδα με JavaScript και γράψε μου στα ελληνικά τι έκανες στον κώδικα."))
+            for why, text, meant in slips:
+                got = sm.drop_slips(js_chat, text)
+                check(f"slip: {why}", got == (meant or text), got)
+            check("a slip sends a final reply back", "corrects itself" in sm.script_reasons(js_chat, slips[0][1]))
+            check("an ellipsis after a Latin word in an English chat is left alone",
+                  sm.slip_words(say(("user", "Explain the parser")), "Loading... " + slips[0][1]) == [])
+            plain = ("Έλεγξα τη βάση και todas οι μεταβολές εκτελούνται σειριακά, όπως γράφει το README. Πρόσθεσα επίσης μια "
+                     "nueva διαδρομή και τα docstrings, τον subparser και τα endpoints με returncode μηδέν, και siempre "
+                     "δίνει «lampi» για το «λάμπει» στο παράδειγμα.\n   - Η λίστα κρατά todos τους κανόνες της.\nadd, list, ohne, remove")
+            found = [w for _, w in sm.stray_latin(greek_chat, plain)]
+            check("plain words of other languages count; technical words, quotes and a line without Greek do not",
+                  found == ["todas", "nueva", "siempre", "todos"], found)
+            check("they go with one space, and a list keeps its indent", sm.drop_stray_latin(greek_chat, plain) == (
+                "Έλεγξα τη βάση και οι μεταβολές εκτελούνται σειριακά, όπως γράφει το README. Πρόσθεσα επίσης μια "
+                "διαδρομή και τα docstrings, τον subparser και τα endpoints με returncode μηδέν, και "
+                "δίνει «lampi» για το «λάμπει» στο παράδειγμα.\n   - Η λίστα κρατά τους κανόνες της.\nadd, list, ohne, remove"),
+                sm.drop_stray_latin(greek_chat, plain))
+            status = sm.drop_stray_latin(greek_chat, "Το status του διακομιστή είναι καλό και sta αρχεία της εφαρμογής δεν άλλαξε τίποτα από χθες το βράδυ.")
+            check("a word inside another is not cut («sta» in «status»)", status.startswith("Το status του") and " sta " not in status, status)
+            inside = ("Ο server ξεκινά σε ελεύθερη θύρα με προσωρινή βάση και σταματά after each test class, "
+                      "και ο αριθμός των δοκιμών became 43 στο README της εφαρμογής.")
+            check("two English words inside Greek sentences send a reply back",
+                  "English words inside Greek sentences (after, each, became)" in sm.script_reasons(greek_chat, inside), sm.script_reasons(greek_chat, inside))
+            check("one, such as a command name, does not", "English words inside" not in sm.script_reasons(
+                greek_chat, "Οι εντολές της εφαρμογής είναι οι add, all και remove, και όλες γράφουν στη βάση με τον ίδιο τρόπο."))
+            sm.ENGLISH_DICT["words"] = {"server", "hay"}
             check("a mixed word nothing can repair leaves text that came with tool calls",
                   sm.drop_mixed("Οι δοκιμές περνούν. Τnow γράφω το `Τnow` README:") == "Οι δοκιμές περνούν. γράφω το `Τnow` README:",
                   sm.drop_mixed("Οι δοκιμές περνούν. Τnow γράφω το `Τnow` README:"))

@@ -28,7 +28,7 @@ Say so in your first pull request, with this line in its description:
 
 - The server is `studio.py`, standard library only. Do not add pip packages to it.
 - Run the tests before sending: `python3 tests/test_backend.py`, and the browser tests in
-  `tests/browser/` if you changed `web/` (see `README.md`). Checks that need something your machine lacks (Docker,
-  LibreOffice, ffmpeg's rubberband, a tool engine) are skipped, not failed, so your count may differ from the badges,
-  which show what GitHub's runners run.
+  `tests/browser/` if you changed `web/` (see `README.md`). A part that needs something your machine lacks
+  (LibreOffice, Blender, the helper build) is skipped and named at the end of the output, never counted as a pass, so
+  your count may differ from the badges. What each part needs and the full counts: `docs/TESTS.md`.
 - Keep changes focused, and describe what you changed and why.

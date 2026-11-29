@@ -1,5 +1,33 @@
 # Changelog
 
+## Unreleased
+
+- **Cards that must ask now wait for you, whatever the auto modes say.** With Auto-apply or auto-run on, Studio used to
+  accept every waiting card by itself, including the ones meant to ask anyway: a change you allowed again, a command
+  naming a file with a change you rejected, and a rejected change a command made. These cards now wait for your answer.
+  Reject, turn Auto-apply on, press Allow again: the agent's next try is a card, and a no keeps the file as it was.
+- **A check never runs the real thing in your folder**: when you ask for a safe mode of a script (`--dry-run`, "without
+  running anything"), a command that runs that script without the flag runs in a temporary copy of your folder, and the
+  agent is told so, with what the command made there. Before a run ends, files its commands left in your folder that no
+  edit made (`build/`, an archive, a scratch file) are named to the agent once, to remove or explain.
+- **An audit log**: `data/audit/<year-month>.jsonl`, only ever added to: every card and its answer, Allow again, file
+  changes (path and counts, not the text), commands and their results, what Studio's checks did, sharing and rights
+  changes, refused requests in shared folders, and sign-ins. Admins read it with `GET /api/admin/audit`.
+- **A sheet to judge benchmark runs by hand** (`sandbox/review_sheet.py`): a page with every judged or failed run and a
+  share of the passes (the prompt, what the user saw, the cards, the file changes, the reviewer agent's verdict folded
+  away), and a comparison of a person's verdicts with the agent's and the checks'.
+- **Tests say what they skipped**: a part a machine cannot test (no LibreOffice, no helper build) is listed at the end
+  and in the CI's run summary and badges, never counted as a pass. `tests/share_rights.json` fixes the right every
+  request needs in a shared folder, so a new route cannot slip in unchecked. Test counts live in `docs/TESTS.md`.
+- **A slip into another language that the model corrects itself is mended**: in a Greek chat, «conforme... (Διόρθωση:
+  conforme = σύμφωνα)» or «against... — διορθώνω: …» sends the reply back once, and after that only the correction is
+  shown. A word of another language standing alone in Greek text («todas», «siempre») is removed, or turned into Greek
+  when it is Greeklish with one reading («pelates» → «πελάτες»); technical terms such as docstring or endpoint stay.
+  English words inside Greek sentences («σταματά after each test») send the reply back once.
+- **Fixed**: removing a stray word squeezed every double space in the text, which flattened indented lists.
+- **Fixed**: a stray word in a finish summary was never caught, because the summary's own words were already in the
+  chat when it was checked, so they counted as words the project used.
+
 ## 0.3.0 (2026-11-29)
 
 A rejected change stays rejected, and Greek stays Greek.

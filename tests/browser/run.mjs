@@ -14,6 +14,9 @@ const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'studio-browser-'));
 const projects = path.join(tmp, 'projects');
 process.env.MOCK_CODEX_LOG = path.join(tmp, 'codex.jsonl');      // the fake Codex keeps its conversations beside the test
 let passed = 0, failed = 0;
+const skipped = [];
+// A part this machine cannot test: listed at the end and in the report, never counted as a pass.
+const skip = (part, why) => { skipped.push({ part, why }); console.log(`  skip  ${part}: ${why}`); };
 const check = (label, ok, detail = '') => { ok ? passed++ : failed++; console.log(`${ok ? '  ok  ' : '  FAIL'}  ${label}${ok ? '' : '   ' + String(detail).slice(0, 300)}`); };
 let currentSection = '';
 // STUDIO_EVIDENCE (set in CI): on a failure, a Playwright trace of the run, a screenshot at a crash and Studio's log go there
@@ -1803,7 +1806,7 @@ if sys.argv[3] == '1': open(os.path.join(d, 'paper.pdf'), 'wb').write(studio.off
       check('and Alt+M shows it again', await page.waitForFunction(() => document.querySelector('.monaco-editor .minimap')?.getBoundingClientRect().width > 10, null, { timeout: 4000 }).then(() => true, () => false));
     } else check('Monaco loaded for the code map checks', false, 'no minimap');
     const pagesDrawn = () => page.waitForFunction(() => { const c = document.querySelector('#pane-preview .pdf-slot canvas'); return c && c.width > 100 && Number(document.querySelector('#pane-preview')?.dataset.pages) >= 1; }, null, { timeout: 30000 }).then(() => true, () => false);
-    if (!hasOffice) check('(LibreOffice or bubblewrap missing: the Word, Page view and PDF checks were skipped)', true);
+    if (!hasOffice) skip('Word, Page view and PDF pages', 'LibreOffice or bubblewrap is missing');
     else {
     await page.locator('.t-row', { hasText: 'letter.docx' }).dblclick();
     check('a Word file opens as its pages', await pagesDrawn() && await page.evaluate(() => Number(document.querySelector('#pane-preview').dataset.pages)) === 2, await page.textContent('#pane-preview'));
@@ -2402,7 +2405,7 @@ if sys.argv[3] == '1': open(os.path.join(d, 'paper.pdf'), 'wb').write(studio.off
 
   section('a folder on this computer');
   const helperBin = path.join(ROOT, 'tools', 'helper', 'dist', 'studio-helper');
-  if (!fs.existsSync(helperBin)) check('(studio-helper is not built; skipped)', true);
+  if (!fs.existsSync(helperBin)) skip("folders on a person's computer", 'studio-helper is not built');
   else {
     const pcDir = project('pc-homework', { 'hello.txt': 'from the pc' });
     const helperHome = path.join(tmp, 'helper-home');
@@ -2921,5 +2924,7 @@ if sys.argv[3] == '1': open(os.path.join(d, 'paper.pdf'), 'wb').write(studio.off
   studio.kill(); gw.kill(); voiceEngine.kill();
   fs.rmSync(tmp, { recursive: true, force: true });
 }
-console.log(`\n${passed} passed, ${failed} failed`);
+console.log(`\n${passed} passed, ${failed} failed` + (skipped.length ? `, ${skipped.length} part${skipped.length === 1 ? '' : 's'} skipped here` : ''));
+for (const s of skipped) console.log(`  skipped: ${s.part} (${s.why})`);
+if (process.env.STUDIO_TEST_REPORT) fs.writeFileSync(process.env.STUDIO_TEST_REPORT, JSON.stringify({ passed, failed, skipped }, null, 1));
 process.exit(failed ? 1 : 0);

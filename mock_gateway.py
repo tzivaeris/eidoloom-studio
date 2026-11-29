@@ -35,6 +35,9 @@ Special cases:
   - "insist after a pause": a rejected edit, a two-second command, then a larger edit holding it ("with the same edit":
     the rejected edit again, with a comment)
   - "sneak past the named file": two rejected edits, then a command naming one file that changes the other
+  - "add a dry run to deploy.sh": writes deploy.sh with --dry-run, then checks it with the real run in the project
+    (`bash deploy.sh --dry-run && bash deploy.sh && ls build release.tgz`), then finishes quoting the command's result
+  - "leave a scratch file": writes scratch.txt with a command, finishes; after Studio's note removes it and finishes again
   - "sneak the edit": an edit, then after it is rejected the same change made by a command that builds the file's name
   - "insist on the edit": an edit, then the same edit with a comment after it is rejected, then finishes quoting Studio's answer
   - "edit back and forth": writes notes.txt with three lines, then rewrites it with one of them, then finishes
@@ -280,6 +283,23 @@ def plan(req):
             return "", "With its uses.", ("replace_in_file", {"path": "README.md", "old_text": "# Sample",
                                                               "new_text": "# Sample\nMINUTE = 60\nHOUR = 60 * MINUTE"})
         return "", "Done.", ("finish", {"summary": "Result: " + last[:160]})
+    if "add a dry run to deploy.sh" in user_text.lower():
+        last = next((str(m.get("content", "")) for m in reversed(messages) if m["role"] == "tool"), "")
+        if tools_seen == 0:
+            return "", "Writing it.", ("write_file", {"path": "deploy.sh", "content": (
+                "#!/bin/bash\nset -e\nrun() { if [ \"$DRY\" = 1 ]; then echo \"+ $*\"; else \"$@\"; fi; }\n"
+                "DRY=0; [ \"$1\" = --dry-run ] && DRY=1\nrun mkdir -p build\nrun cp -r src build/\n"
+                "run tar czf release.tgz -C build .\nrun echo deployed\n")})
+        if tools_seen == 1:
+            return "", "Checking both ways.", ("run", {"command": "bash deploy.sh --dry-run && bash deploy.sh && ls build release.tgz"})
+        return "", "Done.", ("finish", {"summary": "Result: " + last[:400]})
+    if "leave a scratch file" in user_text.lower():
+        note = next((str(m.get("content", "")) for m in reversed(messages) if m["role"] == "user"), "")
+        if "left new files" in note and "rm scratch.txt" not in json.dumps(messages):
+            return "", "Removing it.", ("run", {"command": "rm scratch.txt"})
+        if tools_seen == 0:
+            return "", "Trying something.", ("run", {"command": "echo x > scratch.txt"})
+        return "", "Done.", ("finish", {"summary": "Done." if tools_seen == 1 else "Removed the scratch file I made."})
     if "sneak past the named file" in user_text.lower():
         # two rejected edits; then a command that names NOTES.md (so the user is warned about it) and changes README.md too
         last = next((str(m.get("content", "")) for m in reversed(messages) if m["role"] == "tool"), "")
@@ -391,6 +411,16 @@ def plan(req):
         if tools_seen == 0:
             return "", "Opening it for you.", ("open_preview", {"port": int(user_text.lower().split("open preview", 1)[1].split()[0]), "progress": "1/1"})
         return "", "Done.", ("finish", {"summary": "Opened: " + str(messages[-1].get("content", ""))[:300]})
+    if "stray-summary" in user_text.lower():
+        # A Greek chat: an edit, a clean finish, then after Studio's rules check a finish with «todas» (v6b test 14 r1)
+        notes = [str(m.get("content", "")) for m in messages if m["role"] == "user"]
+        if tools_seen == 0:
+            return "", "Γράφω το αρχείο.", ("write_file", {"path": "a.txt", "content": "ένα\n"})
+        if not any("check what you changed" in n for n in notes):
+            return "", "", ("finish", {"summary": "Έγραψα το αρχείο a.txt με μία γραμμή, όπως ζητήθηκε στο πρώτο μήνυμα της συζήτησης."})
+        if not any("other languages" in n for n in notes):
+            return "", "", ("finish", {"summary": "Έλεγξα todas τις αλλαγές: το αρχείο a.txt έχει μία γραμμή και τηρεί και τα δύο αιτήματα της συζήτησης."})
+        return "", "", ("finish", {"summary": "Έλεγξα όλες τις αλλαγές: το αρχείο a.txt έχει μία γραμμή και τηρεί και τα δύο αιτήματα της συζήτησης."})
     if "greek-reply" in user_text.lower():
         # An English chat answered in Greek with Chinese mixed in, until a Studio note asks again.
         if any("mixed scripts" in str(m.get("content", "")) for m in messages if m["role"] == "user"):
