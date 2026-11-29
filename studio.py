@@ -11746,7 +11746,7 @@ def drop_foreign(run, text):
     return text
 
 
-# Corrections written into the text (2026-11-29, v6e test 14 r2): after several send-backs Keystone stopped rewriting
+# Corrections written into the text (2026-11-29, v6e test 14 r2): after several send-backs the model stopped rewriting
 # and annotated instead: «Για η διαδρομή … (διορθωμένο: «Για τη διαδρομή»)», «συμπίληση (διορθωμένο: μεταγλώττιση)»,
 # «δυναμολόγηση — διορθωμένο: δρομολόγηση —». Each mark is replaced by its correction: one word replaces the word before
 # the mark; several replace the nearest earlier span that starts with the correction's first word and ends with its
