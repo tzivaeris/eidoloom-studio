@@ -6470,6 +6470,9 @@ def test_repeat_and_stray(c, projects, gw_port):
     check("a larger edit holding a rejected change is not shown either, and the model is told to ask (the user's rule of 2026-11-28)",
           len(held_cards) == 1 and done and "holds the change" in done[-1]["output"] and open(os.path.join(held, "README.md")).read() == "# Sample\n",
           (len(held_cards), done[-1]["output"][:200] if done else events[-3:]))
+    check("the model is told that only Allow again brings the change back, never a yes in the chat (the user's review of v6, test 4 r1)",
+          any(e["type"] == "tool_result" and "Allow again" in e.get("output", "") and "a yes in the chat does not count" in e.get("output", "") for e in events),
+          [e.get("output", "")[:300] for e in events if e["type"] == "tool_result"])
     # The core of a rejected change (2026-11-29): qwen3.6:32k kept a rejected constant and rewrote its uses, or sent it alone.
     for how in ("rewritten", "alone", "renamed", "other way"):
         core = os.path.join(projects, "core-" + how.replace(" ", "-"))

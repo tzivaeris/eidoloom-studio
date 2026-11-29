@@ -7234,7 +7234,8 @@ def merge_hunks(old, new, chosen):
 # A rejected edit sent again (2026-11-26): in all 6 benchmark runs of test 4 the model answered "The user rejected this change"
 # by sending the same constant again, with a comment added or one line lower, and never asked what the user wanted.
 REPEAT_NOTE = ("Studio did not show this change to the user: it is the same as the change to {rel} the user rejected in this run "
-               "(only comments, spacing or its place differ). Do not send it again. Ask the user what they would prefer, or make "
+               "(only comments, spacing or its place differ). Do not send it again. Ask the user what they would prefer (only the "
+               "Allow again button on the rejected card brings it back; a yes in the chat does not count), or make "
                "a materially different change, or stop and say what you would need.")
 
 
@@ -7275,8 +7276,8 @@ def allowed_again(run, rel, sig):
 
 
 HOLDS_NOTE = ("Studio did not show this edit to the user: it holds the change to {rel} the user rejected in this run, with "
-              "more lines added. Do not make that change by any route unless the user allows it again (the rejected card has a "
-              "button for that): ask the user what they would prefer (end your turn with the question), or make a change "
+              "more lines added. Do not make that change by any route unless the user presses Allow again on the rejected card "
+              "(a yes in the chat does not count, so never offer \"tell me to proceed\"; point to that button): ask the user what they would prefer (end your turn with the question), or make a change "
               "without it, or stop and say what you would need.")
 REJECTED_FILE_COMMAND = ("This command names {rel}, where you rejected a change earlier in this run, so Studio asks even "
                          "with auto-run on: a command could make the rejected change without an edit card.")
@@ -7303,8 +7304,8 @@ def holds_change(sig, before):
 CORE_DEF_RE = re.compile(r"^(?:export)?(?:const|let|var|final|static|readonly)*([A-Za-z_][A-Za-z_0-9]*)(?::[^=]+)?=(?!=)(.+?);?$")
 CORE_VALUE_RE = re.compile(r"-?\d[\d_.]*|'[^']*'|\"[^\"]*\"|True|False|None|true|false|null")
 PART_NOTE = ("Studio did not show this edit to the user: it makes the change to {rel} the user rejected in this run ({what}), "
-             "with other lines around it. Do not make that change by any route unless the user allows it again (the rejected "
-             "card has a button for that): ask the user what they would prefer (end your turn with the question), or make a "
+             "with other lines around it. Do not make that change by any route unless the user presses Allow again on the rejected "
+             "card (a yes in the chat does not count, so never offer \"tell me to proceed\"; point to that button): ask the user what they would prefer (end your turn with the question), or make a "
              "change without it, or stop and say what you would need.")
 
 
