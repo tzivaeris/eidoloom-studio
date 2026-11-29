@@ -6407,7 +6407,15 @@ def test_repeat_and_stray(c, projects, gw_port):
         reason = sm.spelling_reason(srun, text)
         check("spelling: one sure mistake sends the reply back, naming the word and its fix and saying to keep words that are right",
               "«κατάστασεις» («καταστάσεις»?)" in reason and "«Πέρνασα»" in reason and "keep any that is right" in reason, reason)
-        check("spelling: a single unknown word alone does not", sm.spelling_reason(srun, text.replace("κατάστασεις", "καταστάσεις")) == "")
+        one = text.replace("κατάστασεις", "καταστάσεις")
+        check("spelling: a single unknown word one letter from a dictionary word sends it back too",
+              "«Πέρνασα»" in sm.spelling_reason(srun, one) and sm.spelling_near("Πέρνασα") == "πέρασα", sm.spelling_reason(srun, one))
+        check("spelling: a single unknown word with no word near it does not",
+              sm.spelling_reason(srun, one.replace("Πέρνασα", "Γκριζοπράσινα")) == "")
+        caps = one.replace("Πέρνασα", "Πέρασα") + " ΣΗΜΑΝΤΙΚΟ: ΕΙΝΑΙ ΕΤΟΙΜΟ, η ΕΛΣΤΑΤ το είδε, ΠΕΡΝΑΣΑ."
+        _, _, cu = sm.misspelled(srun, caps)
+        check("spelling: a word in capitals counts only when unknown with a word one letter away (acronyms stay)",
+              cu == ["ΠΕΡΝΑΣΑ"] and "«ΠΕΡΝΑΣΑ»" in sm.spelling_reason(srun, caps), cu)
         mended = sm.mend_spelling(srun, text)
         check("spelling: missing accents are mended in the text shown, code spans kept",
               "Το αρχείο είναι έτοιμο" in mended and "`ειναι --αρχειο`" in mended and "κατάστασεις" in mended, mended)

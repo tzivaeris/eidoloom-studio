@@ -11347,6 +11347,42 @@ def spelling_variants(word):
     return sorted({r for r in rows if marks(r) <= 1 and (r[0].islower() or word[0].isupper())})
 
 
+SPELLING_LETTERS = "αβγδεζηθικλμνξοπρστυφχψω"
+
+
+def spelling_plain_known(word):
+    db = spelling_db()
+    if db is None:
+        return False
+    with SPELLING["lock"]:
+        return db.execute("SELECT 1 FROM plain WHERE p = ? LIMIT 1", (spelling_plain(word),)).fetchone() is not None
+
+
+def spelling_near(word):
+    """A dictionary word one letter away from this one, accents aside (a letter added, dropped, changed or two swapped), or "".
+    A single unknown word sends a reply back only with one (2026-11-29: over 2,543 Greek replies here, 221 more went back
+    and about 38 of a sample of 40 were real mistakes: «αποκλειμός», «διαδροκή», «επαλήθεωση»)."""
+    db = spelling_db()
+    if db is None:
+        return ""
+    p = spelling_plain(word)
+    near = set()
+    for i in range(len(p) + 1):
+        near.update(p[:i] + c + p[i:] for c in SPELLING_LETTERS)
+        if i < len(p):
+            near.add(p[:i] + p[i + 1:])
+            near.update(p[:i] + c + p[i + 1:] for c in SPELLING_LETTERS)
+            if i + 1 < len(p):
+                near.add(p[:i] + p[i + 1] + p[i] + p[i + 2:])
+    near.discard(p)
+    with SPELLING["lock"]:
+        for q in sorted(near):
+            row = db.execute("SELECT w FROM plain WHERE p = ? LIMIT 1", (q,)).fetchone()
+            if row:
+                return row[0]
+    return ""
+
+
 def spelling_known(word, accepted=()):
     low = word.lower()
     if spelling_has(word) or greek_word_known(word) or low in accepted or low.startswith(SPELLING_ACCEPTED):
@@ -11376,7 +11412,8 @@ def spelling_accepted(run):
 
 def misspelled(run, text):
     """(repairs {word: right}, sure [(word, suggestion)], unsure [word]) in a Greek text's prose: missing accents with one
-    fit, wrong accents, and other words neither dictionary knows. Names inside sentences, capitals, code, paths and
+    fit, wrong accents, and other words neither dictionary knows (in capitals only with a word one letter away). Names
+    inside sentences, code, paths and
     quotes are left alone."""
     if not isinstance(text, str) or spelling_db() is None or len(GREEK_RE.findall(text)) < 40:
         return {}, [], []
@@ -11384,7 +11421,13 @@ def misspelled(run, text):
     repairs, sure, unsure, accepted = {}, [], [], None
     for m in GREEK_WORD_RE.finditer(prose):
         word = m.group(1)
-        if word.isupper() or word in repairs or word in unsure or any(word == w for w, _ in sure):
+        if word.isupper():
+            # capitals carry no accents: known when a dictionary word has the same letters; otherwise a mistake only
+            # when a word one letter away exists («ΠΑΙΓΙΑ»), so acronyms («ΕΛΣΤΑΤ») stay
+            if len(word) >= 5 and word not in unsure and not spelling_plain_known(word) and spelling_near(word):
+                unsure.append(word)
+            continue
+        if word in repairs or word in unsure or any(word == w for w, _ in sure):
             continue
         before = prose[:m.start()].rstrip()
         if word[0].isupper() and before and before[-1] not in ".!?:;\n•-*#>(«\"|":
@@ -11409,7 +11452,7 @@ def spelling_reason(run, text):
     if not APP.cfg.get("spell_check", True):
         return ""
     _, sure, unsure = misspelled(run, text)
-    if not sure and len(unsure) < 2:
+    if not sure and len(unsure) < 2 and not (unsure and len(unsure[0]) >= 5 and spelling_near(unsure[0])):
         return ""
     listed = [f"«{w}» («{s}»?)" for w, s in sure[:6]] + [f"«{w}»" for w in unsure[:8 - min(len(sure), 6)]]
     return (f"Greek words that look misspelled ({', '.join(listed)}): correct them, and keep any that is right (a name or "
