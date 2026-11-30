@@ -6405,8 +6405,13 @@ def test_repeat_and_stray(c, projects, gw_port):
         check("spelling: terms (accepted stems, accent moved), the chat's and the glossary's words, names, code and quotes are left alone",
               not ({"κανονικοποίηση", "ακεραία", "ζυγαριά", "Ζυγαριάκι", "Αλέξης", "ελενχος"} & ({w for w, _ in sure} | set(unsure) | set(repairs))))
         reason = sm.spelling_reason(srun, text)
-        check("spelling: one sure mistake sends the reply back, naming the word and its fix and saying to keep words that are right",
-              "«κατάστασεις» («καταστάσεις»?)" in reason and "«Πέρνασα»" in reason and "keep any that is right" in reason, reason)
+        check("spelling: one sure mistake sends the reply back, naming the words without a suggestion and saying to keep words that are right",
+              "«κατάστασεις»" in reason and "«καταστάσεις»" not in reason and "«Πέρνασα»" in reason and "keep any that is right" in reason, reason)
+        rs, ss, us = sm.misspelled(srun, text + " Η αναζήτηση υπο συμβολοσειράς και τα χρονόσημα, οι χρονοσημάνσεις και οι διπλοχρεώσεις μένουν.")
+        check("spelling: a prefix standing alone is not mended into a word of its own, but sent back (the Greek review set)",
+              "υπο" not in rs and ("υπο", "υπό") in ss, (rs, ss))
+        check("spelling: terms the Greek review set found right are known",
+              not ({"χρονόσημα", "χρονοσημάνσεις", "διπλοχρεώσεις"} & ({w for w, _ in ss} | set(us) | set(rs))), (ss, us))
         one = text.replace("κατάστασεις", "καταστάσεις")
         check("spelling: a single unknown word one letter from a dictionary word sends it back too",
               "«Πέρνασα»" in sm.spelling_reason(srun, one) and sm.spelling_near("Πέρνασα") == "πέρασα", sm.spelling_reason(srun, one))
@@ -6925,6 +6930,9 @@ def test_repeat_and_stray(c, projects, gw_port):
                   "English words inside Greek sentences (after, each, became)" in sm.script_reasons(greek_chat, inside), sm.script_reasons(greek_chat, inside))
             check("one, such as a command name, does not", "English words inside" not in sm.script_reasons(
                 greek_chat, "Οι εντολές της εφαρμογής είναι οι add, all και remove, και όλες γράφουν στη βάση με τον ίδιο τρόπο."))
+            check("Python's finally and a tool call written out as JSON are not English inside Greek (the Greek review set)",
+                  sm.english_inside(greek_chat, "Η εντολή ανοίγει τη βάση, κλείνει τη βάση σε finally και τυπώνει το JSON με έξοδο 0 στην κανονική έξοδο.\n"
+                                    '{"name": "replace_in_file", "arguments": {"new_text": "from __future__ import annotations και άλλα για τη βάση της εφαρμογής"}}') == [])
             sm.ENGLISH_DICT["words"] = {"server", "hay"}
             check("a mixed word nothing can repair leaves text that came with tool calls",
                   sm.drop_mixed("Οι δοκιμές περνούν. Τnow γράφω το `Τnow` README:") == "Οι δοκιμές περνούν. γράφω το `Τnow` README:",

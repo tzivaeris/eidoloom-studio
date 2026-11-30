@@ -26,6 +26,13 @@
   shown. A word of another language standing alone in Greek text («todas», «siempre») is removed, or turned into Greek
   when it is Greeklish with one reading («pelates» → «πελάτες»); technical terms such as docstring or endpoint stay.
   English words inside Greek sentences («σταματά after each test») send the reply back once.
+- **A fixed set of Greek replies to judge by hand** (`sandbox/greek_set.py`): a person marks each word Studio's Greek
+  checks flagged as really wrong, fine as written or badly fixed, writes in what they missed and gives a quality mark;
+  each check is then scored for precision and share of all mistakes, and scored again on the same replies after a change.
+  The first review led to these changes: a reply sent back for spelling names the words without a suggested spelling
+  (the nearest dictionary word was the wrong one for 18 of 41 real mistakes), a prefix standing alone («υπο
+  συμβολοσειράς») is no longer "mended" into a word of its own, «χρονόσημο», «χρονοσήμανση» and «διπλοχρέωση» are known
+  terms, and Python's `finally` or a tool call written out as JSON no longer count as English inside Greek.
 - **Fixed**: removing a stray word squeezed every double space in the text, which flattened indented lists.
 - **Fixed**: a stray word in a finish summary was never caught, because the summary's own words were already in the
   chat when it was checked, so they counted as words the project used.

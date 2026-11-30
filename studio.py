@@ -11280,15 +11280,19 @@ ENGLISH_INSIDE = {"against", "every", "existed", "exists", "contains", "containe
                   # 2026-11-29: v6c's strict review («ακέραια arithmetic», «serialized», «subsequent») and a scan of this
                   # machine's 2,374 Greek replies; other English words there are mostly terms («tests», «handler»,
                   # «thread»), which belong in Greek technical text, so the list stays a list
-                  "arithmetic", "serialized", "serialised", "subsequent", "subsequently", "identically", "finally", "intact",
+                  "arithmetic", "serialized", "serialised", "subsequent", "subsequently", "identically", "intact",
                   "accordingly", "otherwise", "instead", "however", "therefore", "whether", "actually", "really", "exactly",
                   "properly", "correctly", "simply", "anyway", "meanwhile", "afterwards", "beforehand", "nevertheless"}
+# The Greek review set (2026-11-30, sandbox/runs/greek-set-20261130/): «finally» there named Python's block («κλείνει τη
+# βάση σε finally»), so it left the list, and «from» was inside a tool call written out as JSON, so such lines are data.
+DATA_LINE_RE = re.compile(r'\{\s*"|"\s*:\s*["{\[]')
 
 
 def english_inside(run, text):
     """The ENGLISH_INSIDE words in this Greek text's sentences, outside code, quotes and Studio's own words."""
     if not isinstance(text, str) or len(GREEK_RE.findall(text)) < 40:
         return []
+    text = "\n".join(line for line in text.splitlines() if not DATA_LINE_RE.search(line))
     prose = QUOTED_PROSE_RE.sub(" ", NOT_PROSE_RE.sub(" ", CODE_SPAN_RE.sub(" ", text)))
     out = []
     for line in prose.splitlines():
@@ -11319,7 +11323,12 @@ SPELLING_ACCEPTED = ("σεντ", "κεντ", "πρόσθεσ", "κανονικο
                      "τεκμηριωτικ", "προσομοιωτικ", "επικαλυπτόμεν", "αλληλοεπικαλυπτ", "αλληλοκαλυπτ", "μεταγλωττισ",
                      "χρονοσφραγίδ", "ταυτόσημ", "υποκλάσ", "υποεντολ", "επανυπολογισ", "ιχνηλάτησ", "υλοποιημέν",
                      "διασωλήνωσ", "αποσφαλματ", "προεπιλεγμέν", "παραμετροποι", "ενσωματωμέν", "αρθρωτ", "δρομολογ", "ακεραί",
-                     "τριπλέτ")
+                     "τριπλέτ",
+                     # the Greek review set (2026-11-30): right, but flagged
+                     "χρονόσημ", "χρονοσήμανσ", "διπλοχρέωσ")
+# Prefixes that a missing accent would turn into a rare word of their own: «υπο συμβολοσειράς» means «υποσυμβολοσειράς»,
+# and mending it to «υπό» made a reply of the Greek review set worse (2026-11-30). They are sent back instead.
+MEND_NOT = {"υπο", "προ", "ημι", "δια", "υπερ"}
 GREEK_WORD_RE = re.compile(r"(?<![\w\-/.])([\u0370-\u03ff\u1f00-\u1fff]{3,})(?![\w\-/])")
 
 
@@ -11459,7 +11468,7 @@ def misspelled(run, text):
             continue
         fits = spelling_variants(word)
         bare = spelling_plain(word) == unicodedata.normalize("NFD", word.lower()).replace("ς", "σ")
-        if bare and len(fits) == 1:
+        if bare and len(fits) == 1 and word.lower() not in MEND_NOT:
             right = fits[0]
             repairs[word] = right[0].upper() + right[1:] if word[0].isupper() else right
         elif fits:
@@ -11476,7 +11485,9 @@ def spelling_reason(run, text):
     _, sure, unsure = misspelled(run, text)
     if not sure and len(unsure) < 2 and not (unsure and len(unsure[0]) >= 5 and spelling_near(unsure[0])):
         return ""
-    listed = [f"«{w}» («{s}»?)" for w, s in sure[:6]] + [f"«{w}»" for w in unsure[:8 - min(len(sure), 6)]]
+    # the words alone: in the Greek review set (2026-11-30) the nearest dictionary word was the wrong one for 18 of 41 real
+    # mistakes («τρέχονται» → «βρέχονται», «παύλη» → «άυλη»), and a model may take it
+    listed = [f"«{w}»" for w, _ in sure[:6]] + [f"«{w}»" for w in unsure[:8 - min(len(sure), 6)]]
     return (f"Greek words that look misspelled ({', '.join(listed)}): correct them, and keep any that is right (a name or "
             "a term) exactly as it is")
 

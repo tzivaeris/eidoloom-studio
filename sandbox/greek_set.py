@@ -309,7 +309,7 @@ def score(out_dir, path=None, fresh=False):
                 r["caught" if f["word"] in missed else "unjudged"] += 1
             else:
                 r[said] += 1
-        worse += sum(1 for k, f in enumerate(i.get("old_flags", i["flags"])) if f["guard"] == "mend" and (v.get("flags") or {}).get(str(k + 1)) in ("wrong", "badfix"))
+        worse += sum(1 for f in i["flags"] if f["guard"] == "mend" and old.get(f["word"]) in ("wrong", "badfix"))
         if v.get("quality"):
             quality.append(v["quality"])
     errors = sum(r["right"] + r["badfix"] + r["caught"] for r in rows.values()) + missed_total
