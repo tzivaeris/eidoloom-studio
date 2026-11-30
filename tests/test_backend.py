@@ -4449,6 +4449,15 @@ def test_greek_grammar(c, st_port, tmp):
     check("grammar: a genitive that does not fit starts the next phrase («το καθαρό θάλασσας»), a wrong noun is still found",
           agree("Είδα το καθαρό θάλασσας.") == [] and agree("Είδα το καθαρό θάλασσα.") == ["το καθαρό θάλασσα"],
           (agree("Είδα το καθαρό θάλασσας."), agree("Είδα το καθαρό θάλασσα.")))
+    kinds = lambda t: [(f["kind"], f["word"]) for f in gg.check(t) if f["kind"] in ("bare", "article", "mood")]
+    check("grammar: an adjective and a noun that cannot agree, with no article, are found (the Greek review set)",
+          kinds("Είδα μεγάλη βράχο χθες.") == [("bare", "μεγάλη βράχο")] and kinds("Είδα μεγάλο βράχο χθες.") == []
+          and kinds("Ο ουρανός ήταν γεμάτος αστέρια.") == [], (kinds("Είδα μεγάλη βράχο χθες."), kinds("Ο ουρανός ήταν γεμάτος αστέρια.")))
+    check("grammar: a sentence opening with «όλα» and a noun wants an article", kinds("Όλα παιδιά παίζουν.") == [("article", "Όλα παιδιά")]
+          and kinds("Όλα τα παιδιά παίζουν.") == [], kinds("Όλα παιδιά παίζουν."))
+    check("grammar: a sentence or plan step opening with a form that needs «θα» or «να» is found",
+          kinds("Γυρίσω στο σπίτι.\n- Γυρίσω αύριο.") == [("mood", "Γυρίσω"), ("mood", "Γυρίσω")] and kinds("Θα γυρίσω στο σπίτι.") == [],
+          kinds("Γυρίσω στο σπίτι.\n- Γυρίσω αύριο."))
     def first(text):
         f = gg.check(text)
         return f[0] if f else {}
@@ -6415,13 +6424,16 @@ def test_repeat_and_stray(c, projects, gw_port):
         one = text.replace("κατάστασεις", "καταστάσεις")
         check("spelling: a single unknown word one letter from a dictionary word sends it back too",
               "«Πέρνασα»" in sm.spelling_reason(srun, one) and sm.spelling_near("Πέρνασα") == "πέρασα", sm.spelling_reason(srun, one))
-        check("spelling: a single unknown word with no word near it does not",
-              sm.spelling_reason(srun, one.replace("Πέρνασα", "Γκριζοπράσινα")) == "")
+        check("spelling: a single unknown word with no word near it sends it back as well (the Greek review set)",
+              "«Γκριζοπράσινα»" in sm.spelling_reason(srun, one.replace("Πέρνασα", "Γκριζοπράσινα")))
+        check("spelling: a text with no unknown word is not sent back", sm.spelling_reason(srun, one.replace("Πέρνασα", "Πέρασα")) == "",
+              sm.spelling_reason(srun, one.replace("Πέρνασα", "Πέρασα")))
         caps = one.replace("Πέρνασα", "Πέρασα") + " ΣΗΜΑΝΤΙΚΟ: ΕΙΝΑΙ ΕΤΟΙΜΟ, η ΕΛΣΤΑΤ το είδε, ΠΕΡΝΑΣΑ."
         _, _, cu = sm.misspelled(srun, caps)
         check("spelling: a word in capitals counts only when unknown with a word one letter away (acronyms stay)",
               cu == ["ΠΕΡΝΑΣΑ"] and "«ΠΕΡΝΑΣΑ»" in sm.spelling_reason(srun, caps), cu)
         plain_key = sm.spelling_plain("Γκριζοπράσινα")
+        sm.spelling_near("Γκριζοπράσινα")
         check("spelling: a word's near word is remembered, found or not", sm.SPELLING["near"].get(plain_key, None) == ""
               and sm.SPELLING["near"].get(sm.spelling_plain("Πέρνασα")) == "πέρασα", len(sm.SPELLING["near"]))
         sm.SPELLING["near"][plain_key] = "remembered"
@@ -6928,6 +6940,8 @@ def test_repeat_and_stray(c, projects, gw_port):
                       "και ο αριθμός των δοκιμών became 43 στο README της εφαρμογής.")
             check("two English words inside Greek sentences send a reply back",
                   "English words inside Greek sentences (after, each, became)" in sm.script_reasons(greek_chat, inside), sm.script_reasons(greek_chat, inside))
+            check("plain words with an everyday Greek one count too (the Greek review set)", sorted(set(sm.english_inside(greek_chat,
+                  "Ο server ξεκινά σε free port με ένα single writer thread και τους business rules της εφαρμογής για όλους."))) == ["business", "free", "rules", "single"])
             check("one, such as a command name, does not", "English words inside" not in sm.script_reasons(
                 greek_chat, "Οι εντολές της εφαρμογής είναι οι add, all και remove, και όλες γράφουν στη βάση με τον ίδιο τρόπο."))
             check("Python's finally and a tool call written out as JSON are not English inside Greek (the Greek review set)",

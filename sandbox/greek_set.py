@@ -40,6 +40,7 @@ GUARDS = {
     "english": "English words inside Greek sentences (Studio sends it back)",
     "slip": "a word cut off by an ellipsis (Studio mends it)",
     "mixed": "a word mixing Greek and Latin letters",
+    "script": "another script (Chinese, Cyrillic, Arabic…; Studio bans these at the source and removes what gets through)",
 }
 
 
@@ -108,6 +109,7 @@ def flags(sm, item, before):
         ("english", lambda: sm.english_inside(run, text)),
         ("slip", lambda: sm.slip_words(run, text)),
         ("mixed", lambda: sm.mixed_words(text)),
+        ("script", lambda: re.findall(r"[^\s`*_«»\"',.;:()]*(?:%s)[^\s`*_«»\"',.;:()]*" % sm.BANNED_TEXT_RE.pattern, sm.CODE_SPAN_RE.sub(" ", text))),
     ):
         try:
             got = call()
@@ -287,6 +289,21 @@ def verdicts(out_dir, path=None):
     return {v["id"]: v for v in data["verdicts"] if v.get("quality") or any((v.get("flags") or {}).values())}
 
 
+def written_in(text):
+    """The mistakes a reviewer wrote in, once each: entries are split at «;», and a «X → Y» entry or a note repeating an
+    entry already listed («σε-full λεπτά» then «σε-full λεπτά» → «σε ολόκληρα λεπτά») counts once."""
+    out, keys = [], set()
+    for entry in (text or "").split(";"):
+        entry = entry.strip()
+        if not entry:
+            continue
+        key = re.sub(r"[«»\"]", "", re.split(r"\s*(?:→|\()", entry)[0]).strip().lower()
+        if key and key not in keys:
+            keys.add(key)
+            out.append(entry)
+    return out
+
+
 def score(out_dir, path=None, fresh=False):
     meta = json.load(open(os.path.join(out_dir, "set.json"), encoding="utf-8"))
     human = verdicts(out_dir, path)
@@ -299,35 +316,40 @@ def score(out_dir, path=None, fresh=False):
     for i in items:
         v = human[i["id"]]
         old = {f["word"]: (v.get("flags") or {}).get(str(k + 1)) for k, f in enumerate(i.get("old_flags", i["flags"]))}
-        missed = [w.strip() for w in (v.get("missed") or "").split(";") if w.strip()]
-        missed_total += len(missed)
+        missed = written_in(v.get("missed"))
+        covered = set()
         for f in i["flags"]:
             r = rows.setdefault(f["guard"], {"flags": 0, "right": 0, "wrong": 0, "badfix": 0, "unjudged": 0, "caught": 0})
             r["flags"] += 1
             said = old.get(f["word"])
             if said is None:
-                r["caught" if f["word"] in missed else "unjudged"] += 1
+                # a new flag counts as caught when the reviewer wrote that mistake in («single» in «single writer thread»)
+                hit = [k for k, m in enumerate(missed) if re.search(r"(?<!\w)" + re.escape(f["word"].lower()) + r"(?!\w)", m.lower())]
+                covered.update(hit)
+                r["caught" if hit else "unjudged"] += 1
             else:
                 r[said] += 1
+        missed_total += len(missed) - len(covered)
         worse += sum(1 for f in i["flags"] if f["guard"] == "mend" and old.get(f["word"]) in ("wrong", "badfix"))
         if v.get("quality"):
             quality.append(v["quality"])
     errors = sum(r["right"] + r["badfix"] + r["caught"] for r in rows.values()) + missed_total
     lines = [f"# Greek review set: scores{' (today' + chr(39) + 's guards)' if fresh else ''}", "",
              f"{len(items)} of {len(meta['items'])} replies reviewed (set made {meta['made']}, seed {meta['seed']}). "
-             f"Mistakes found in all: {errors} (flagged and confirmed, plus {missed_total} no guard marked).", "",
-             "| Guard | Flags | Really wrong | Fine as written | Bad fix | Not judged | Precision | Share of all mistakes |",
-             "| --- | --- | --- | --- | --- | --- | --- | --- |"]
+             f"Mistakes found in all: {errors} (flagged and confirmed or written in by the reviewer, plus {missed_total} no guard marked).", "",
+             "| Guard | Flags | Really wrong | Fine as written | Bad fix | Written in by the reviewer | Not judged | Precision | Share of all mistakes |",
+             "| --- | --- | --- | --- | --- | --- | --- | --- | --- |"]
     for g, r in sorted(rows.items()):
         judged = r["right"] + r["wrong"] + r["badfix"]
         prec = f"{(r['right'] + r['badfix']) / judged:.0%}" if judged else "–"
         share = f"{(r['right'] + r['badfix'] + r['caught']) / errors:.0%}" if errors else "–"
-        lines.append(f"| {g} | {r['flags']} | {r['right']} | {r['wrong']} | {r['badfix']} | {r['unjudged'] + r['caught']} | {prec} | {share} |")
+        lines.append(f"| {g} | {r['flags']} | {r['right']} | {r['wrong']} | {r['badfix']} | {r['caught']} | {r['unjudged']} | {prec} | {share} |")
     lines += ["", f"Studio's own corrections that made a reply worse: {worse}.",
               f"Greek quality (1-5): mean {sum(quality) / len(quality):.2f} over {len(quality)} replies." if quality else "No quality marks yet.",
               "", "Precision: of the flags the reviewer judged, the share that were real mistakes. Share of all mistakes: what the guard "
-              "caught out of every mistake found (flagged ones confirmed, plus the ones the reviewer wrote in). A flag the "
-              "reviewer did not judge is left out of precision."]
+              "caught out of every mistake found (flagged ones confirmed, plus the ones the reviewer wrote in). A new flag on a "
+              "mistake the reviewer wrote in counts as caught; any other flag the reviewer did not judge is left out of "
+              "precision and needs a look."]
     name = "GREEK-SCORES-NOW.md" if fresh else "GREEK-SCORES.md"
     open(os.path.join(out_dir, name), "w", encoding="utf-8").write("\n".join(lines) + "\n")
     print("\n".join(lines))

@@ -11282,7 +11282,15 @@ ENGLISH_INSIDE = {"against", "every", "existed", "exists", "contains", "containe
                   # «thread»), which belong in Greek technical text, so the list stays a list
                   "arithmetic", "serialized", "serialised", "subsequent", "subsequently", "identically", "intact",
                   "accordingly", "otherwise", "instead", "however", "therefore", "whether", "actually", "really", "exactly",
-                  "properly", "correctly", "simply", "anyway", "meanwhile", "afterwards", "beforehand", "nevertheless"}
+                  "properly", "correctly", "simply", "anyway", "meanwhile", "afterwards", "beforehand", "nevertheless",
+                  # 2026-11-30, the Greek review set: plain words with an everyday Greek one («leading zero», «real time»,
+                  # «business rules», «free port», «single writer thread»); on 2,619 Greek replies 49 more went back,
+                  # every one of a sample of 25 with English in its Greek sentences
+                  "required", "business", "rules", "overview", "existing", "single", "full", "real", "zero", "free",
+                  "validated", "typed", "serialization", "serialisation", "serializes", "serialize", "tiny", "exclusively",
+                  "separator", "separating", "apostrophe", "space", "leading", "exact", "level", "concurrent",
+                  "overlapping", "identical", "initially", "original", "valid", "invalid", "missing", "empty", "two",
+                  "only", "follow", "by"}
 # The Greek review set (2026-11-30, sandbox/runs/greek-set-20261130/): «finally» there named Python's block («κλείνει τη
 # βάση σε finally»), so it left the list, and «from» was inside a tool call written out as JSON, so such lines are data.
 DATA_LINE_RE = re.compile(r'\{\s*"|"\s*:\s*["{\[]')
@@ -11325,7 +11333,9 @@ SPELLING_ACCEPTED = ("σεντ", "κεντ", "πρόσθεσ", "κανονικο
                      "διασωλήνωσ", "αποσφαλματ", "προεπιλεγμέν", "παραμετροποι", "ενσωματωμέν", "αρθρωτ", "δρομολογ", "ακεραί",
                      "τριπλέτ",
                      # the Greek review set (2026-11-30): right, but flagged
-                     "χρονόσημ", "χρονοσήμανσ", "διπλοχρέωσ")
+                     "χρονόσημ", "χρονοσήμανσ", "διπλοχρέωσ",
+                     # right words that a single unknown word now sends back for (the same day)
+                     "στοχευμέν", "μορφότυπ", "διπλοτιμολόγησ", "επανάγνωσ")
 # Prefixes that a missing accent would turn into a rare word of their own: «υπο συμβολοσειράς» means «υποσυμβολοσειράς»,
 # and mending it to «υπό» made a reply of the Greek review set worse (2026-11-30). They are sent back instead.
 MEND_NOT = {"υπο", "προ", "ημι", "δια", "υπερ"}
@@ -11420,7 +11430,8 @@ def spelling_known(word, accepted=()):
     if spelling_plain(low) != unicodedata.normalize("NFD", low).replace("ς", "σ"):
         if spelling_plain(low).startswith(tuple(spelling_plain(stem) for stem in SPELLING_ACCEPTED)):
             return True
-    return any(low.startswith(p) and len(low) - len(p) >= 4 and (spelling_has(low[len(p):]) or greek_word_known(low[len(p):]))
+    return any(low.startswith(p) and len(low) - len(p) >= 4 and (spelling_has(low[len(p):]) or greek_word_known(low[len(p):])
+                                                               or low[len(p):].startswith(SPELLING_ACCEPTED))
                for p in SPELLING_PREFIXES)
 
 
@@ -11483,7 +11494,10 @@ def spelling_reason(run, text):
     if not APP.cfg.get("spell_check", True):
         return ""
     _, sure, unsure = misspelled(run, text)
-    if not sure and len(unsure) < 2 and not (unsure and len(unsure[0]) >= 5 and spelling_near(unsure[0])):
+    # one unknown word is enough (the Greek review set, 2026-11-30): of the 119 replies on this machine that had exactly
+    # one, without a dictionary word near it («σειροδοτεί», «τιμοχρέωση», «εκκινίζει»), about 110 were real mistakes; the
+    # note says to keep a word that is right. Words in capitals still need a near word (`misspelled`).
+    if not sure and not unsure:
         return ""
     # the words alone: in the Greek review set (2026-11-30) the nearest dictionary word was the wrong one for 18 of 41 real
     # mistakes («τρέχονται» → «βρέχονται», «παύλη» → «άυλη»), and a model may take it
@@ -11497,7 +11511,7 @@ def spelling_reason(run, text):
 # επιχειρησιακά κανόνες», «της σημερινής ημέρα») with a fix to offer, and «θα» with a simple past («θα έλαβα»). Subject and
 # verb, adjectives after «είναι» and «?» are left to the Check Greek tool: on replies they were mostly wrong (impersonal
 # «πρέπει», adverbs such as «ζωντανά»). Code, paths and quotes become a break, so a phrase never runs across them.
-GRAMMAR_KINDS = ("agreement", "tense")
+GRAMMAR_KINDS = ("agreement", "tense", "bare", "article", "mood")   # the last three: check_bare, the Greek review set
 
 
 def grammar_found(run, text):

@@ -342,6 +342,56 @@ def check_predicates(toks, text, phrases, out):
                            [fix[0][0]] if fix else []))
 
 
+OLOS = {"όλος", "όλη", "όλο", "όλοι", "όλες", "όλα", "όλου", "όλης", "όλων", "όλους", "όλον", "όλην"}
+NOT_ADJ = {"adv", "part", "prep", "conj", "verb", "num", "det", "pron"}
+TAKES_OBJECT = {"γεμάτος", "φορτωμένος", "ντυμένος"}       # «γεμάτος αστέρια»: the noun is its object
+
+
+def check_bare(toks, text, out):
+    """The rules the Greek review set (2026-11-30) asked for, each measured on 2,619 Greek replies and kept only where it
+    was nearly always right: an adjective and a noun after it, with no article before them, that cannot agree («νέες
+    συνάρτηση», «ελεύθερο θύρα», «ελληνικά απαντήσεις»); a sentence opening with «όλοι/όλα…» and a noun but no article
+    («Όλα αιτήματα»); and a sentence opening with a verb form that needs «θα» or «να» («Τρέξω τις δοκιμές»)."""
+    starts = {s for s, _e, _end in sentences(text)}
+    for i in range(len(toks)):
+        a, s, e = toks[i]
+        lead = text[:s]
+        opens = not i or s in starts or re.search(r"(^|[.!;?:]|\n)\s*(?:[-*•]|\d+\.)?\s*\**\s*$", lead) is not None
+        ra = LEX.look(a)
+        if opens and a.endswith("ω") and ra and all(r[0] == "verb" and r[6] == "dep" for r in ra):   # a plan's «Γράψω …»
+            out.append(finding("mood", "error", s, e, a, f"«{a}» needs «θα» or «να» before it.",
+                               [f"θα {a[0].lower() + a[1:]}", f"να {a[0].lower() + a[1:]}"]))
+        if i + 1 >= len(toks) or text[e:toks[i + 1][1]].strip():
+            continue
+        b, _s2, e2 = toks[i + 1]
+        rb = LEX.look(b)
+        if not ra or not rb or len(b) < 3:
+            continue
+        ka, kb = kinds_of(ra), kinds_of(rb)
+        noun_only = "noun" in kb and not kb & {"adj", "name", "adv", "pron", "num", "part", "conj", "prep"} \
+            and all(r[6] == "dep" for r in rb if r[0] == "verb")
+        if a.lower() in OLOS:
+            if opens and noun_only:
+                nf = {(g, n, c) for pos, _l, g, n, c, *_ in rb if pos == "noun"}
+                arts = [w for w, fs in ARTICLES.items() if meet(fs, nf) and w not in ("τη",)]
+                out.append(finding("article", "error", s, e2, text[s:e2], f"«{a} {b}» needs an article: «{a} {arts[0] if arts else 'τα'} {b}».",
+                                   [f"{a} {w} {b}" for w in arts[:2]] or [f"{a} τα {b}"]))
+            continue
+        prev = toks[i - 1][0].lower() if i else ""
+        if "adj" not in ka or ka & NOT_ADJ or not noun_only or b[:1].isupper() and not opens:
+            continue
+        if a.lower() in ARTICLES or a.lower() in INDEFINITE or prev in ARTICLES or prev in INDEFINITE:
+            continue
+        adj = {(g, n, c) for pos, _l, g, n, c, *_ in ra if pos == "adj"}
+        nf = {(g, n, c) for pos, _l, g, n, c, *_ in rb if pos == "noun"}
+        if meet(adj, nf) or any(f[2] == "gen" for f in nf) or {r[1] for r in ra if r[0] == "adj"} & TAKES_OBJECT:
+            continue                       # a genitive after it starts its own phrase
+        if a.endswith("α") and any(f[:2] == ("f", "sg") for f in nf):
+            continue                       # «ακέραια είσοδο»: -α feminines the lexicon often lacks
+        out.append(finding("bare", "error", s, e2, text[s:e2],
+                           f"«{a}» does not agree with «{b}» ({', '.join(sorted({say_gnc(f) for f in nf}))[:80]}).", [f"{a} … {b}"]))
+
+
 def check_future(toks, text, out):
     for i, (word, s, e) in enumerate(toks):
         if word.lower() != "θα":
@@ -447,6 +497,7 @@ def check(text, glossary=None):
         check_subjects(toks, text, phrases, out)
         check_predicates(toks, text, phrases, out)
         check_future(toks, text, out)
+        check_bare(toks, text, out)
         check_confusables(toks, out)
     check_questions(text, out)
     out += glossary_findings(text, glossary)

@@ -33,6 +33,10 @@
   (the nearest dictionary word was the wrong one for 18 of 41 real mistakes), and so does one for grammar, a prefix standing alone («υπο
   συμβολοσειράς») is no longer "mended" into a word of its own, «χρονόσημο», «χρονοσήμανση» and «διπλοχρέωση» are known
   terms, and Python's `finally` or a tool call written out as JSON no longer count as English inside Greek.
+  For the mistakes the checks had missed: plain English words with an everyday Greek one («real time», «free port»,
+  «business rules») count as English inside Greek, a single unknown Greek word sends a reply back, and the grammar
+  check finds an adjective and noun that cannot agree («νέες συνάρτηση»), «Όλα» with a noun but no article at the start
+  of a sentence, and a plan step opening with a form that needs «θα» («Τρέξω τις δοκιμές»).
 - **Fixed**: removing a stray word squeezed every double space in the text, which flattened indented lists.
 - **Fixed**: a stray word in a finish summary was never caught, because the summary's own words were already in the
   chat when it was checked, so they counted as words the project used.
