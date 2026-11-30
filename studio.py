@@ -11537,7 +11537,9 @@ def grammar_reason(run, text):
     found = grammar_found(run, text)
     if not found:
         return ""
-    listed = ", ".join(f"«{w}» («{fix}»?)" for w, fix in found[:6])
+    # the phrases alone: in the Greek review set (2026-11-30) one of three suggested fixes was wrong («τα νέα μέθοδοι» →
+    # «η … νέα», where «οι νέες μέθοδοι» was meant), the same reason spelling send-backs carry no suggestion
+    listed = ", ".join(f"«{w}»" for w, _ in found[:6])
     return (f"Greek grammar that looks wrong ({listed}): make the article and the words of each phrase agree in gender, "
             "number and case, and keep any that is right exactly as it is")
 

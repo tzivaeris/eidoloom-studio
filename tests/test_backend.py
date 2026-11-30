@@ -6456,7 +6456,7 @@ def test_repeat_and_stray(c, projects, gw_port):
                   found == [("μια βιβλίο", "ένα … βιβλίο"), ("θα πήγα", "θα πάω")], found)
             check("grammar: code, a name after the article and a word glued to a number are left alone", len(found) == 2)
             reason = sm.grammar_reason(srun, gtext)
-            check("grammar: it sends a reply back naming the words and the fix", "«μια βιβλίο» («ένα … βιβλίο»?)" in reason and "agree" in reason, reason)
+            check("grammar: it sends a reply back naming the words without a suggested fix", "«μια βιβλίο»" in reason and "«ένα" not in reason and "agree" in reason, reason)
             check("grammar: the first send-back carries it beside the script reasons", "«μια βιβλίο»" in sm.script_reasons(srun, gtext))
             sm.APP.cfg["grammar_check"] = False
             check("grammar: off with grammar_check", sm.grammar_reason(srun, gtext) == "")

@@ -30,7 +30,7 @@
   checks flagged as really wrong, fine as written or badly fixed, writes in what they missed and gives a quality mark;
   each check is then scored for precision and share of all mistakes, and scored again on the same replies after a change.
   The first review led to these changes: a reply sent back for spelling names the words without a suggested spelling
-  (the nearest dictionary word was the wrong one for 18 of 41 real mistakes), a prefix standing alone («υπο
+  (the nearest dictionary word was the wrong one for 18 of 41 real mistakes), and so does one for grammar, a prefix standing alone («υπο
   συμβολοσειράς») is no longer "mended" into a word of its own, «χρονόσημο», «χρονοσήμανση» and «διπλοχρέωση» are known
   terms, and Python's `finally` or a tool call written out as JSON no longer count as English inside Greek.
 - **Fixed**: removing a stray word squeezed every double space in the text, which flattened indented lists.
