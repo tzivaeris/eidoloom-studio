@@ -4,7 +4,7 @@
 
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => Array.from(r.querySelectorAll(s));
-const CDN_MONACO = 'https://cdn.jsdelivr.net/npm/monaco-editor@0.57.0/min';
+const CDN_MONACO = 'https://cdn.jsdelivr.net/npm/monaco-editor@0.58.0/min';
 const CDN_XTERM = 'https://cdn.jsdelivr.net/npm/@xterm/xterm@6.0.0/lib/xterm.min.js';
 const CDN_FIT = 'https://cdn.jsdelivr.net/npm/@xterm/addon-fit@0.11.0/lib/addon-fit.min.js';
 
@@ -6799,6 +6799,7 @@ const MCP_WORDS = {
   blender: {
     execute_blender_code: a => { const lines = String(a.code || '').split('\n').filter(l => l.trim() && !l.trim().startsWith('#')); return ['Blender: run Python', `${lines.length} line${lines.length === 1 ? '' : 's'} · ${clip(lines[0] || '', 50)}`]; },
     get_viewport_screenshot: () => ['Blender: look at the viewport', ''],
+    look: a => ['Blender: look at the scene', [a.target, a.mode, a.shading].filter(Boolean).join(' · ')],
     get_scene_info: () => ['Blender: read the scene', ''],
     get_object_info: a => ['Blender: read an object', a.object_name || a.name || ''] },
   listmonk: {

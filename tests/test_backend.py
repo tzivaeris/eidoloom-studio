@@ -3881,6 +3881,33 @@ def test_updates(tmp):
     check("a Strata that Studio did not install has nothing to update here, and is listed as not installed, not as a failed check",
           not none.check_localmodel(none.items["strata"])["available"] and none.info("strata").get("absent") and not none.info("strata").get("error")
           and next(i for i in none.public()["items"] if i["id"] == "strata")["absent"])
+    # MCP for Blender's add-on (2026-12-01): pip moves only the tool server, so the bundled add-on is copied into every
+    # Blender's add-ons, and a Blender Studio started is restarted to load it.
+    fake_home, venv = os.path.join(tmp, "addon-home"), os.path.join(tmp, "addon-venv")
+    os.makedirs(os.path.join(venv, "lib", "python3.12", "site-packages", "blender_mcp", "bundled"))
+    os.makedirs(os.path.join(venv, "bin"))
+    with open(os.path.join(venv, "lib", "python3.12", "site-packages", "blender_mcp", "bundled", "addon.py"), "w") as fh:
+        fh.write("PROTOCOL = 17\n")
+    copies = []
+    for series, text in (("5.2", "PROTOCOL = 7\n"), ("5.3", "PROTOCOL = 7\n")):
+        folder = os.path.join(fake_home, ".config", "blender", series, "scripts", "addons")
+        os.makedirs(folder)
+        copies.append(os.path.join(folder, "blender_mcp.py"))
+        with open(copies[-1], "w") as fh:
+            fh.write(text)
+    restarted = []
+    ad = updates.Updates(os.path.join(tmp, "updates-addon"), ROOT, {"busy": lambda: None, "test": True, "restart_app": lambda n: restarted.append(n) or True})
+    real_home, updates.HOME = updates.HOME, fake_home
+    try:
+        item = {"id": "blender-mcp", "python": os.path.join(venv, "bin", "python"), "servers": ["blender"], "addon": True}
+        ad.blender_addon(item)
+        first = list(restarted)
+        ad.blender_addon(item)
+    finally:
+        updates.HOME = real_home
+    check("an update of MCP for Blender copies its bundled add-on into every Blender and restarts the Blender Studio started",
+          all(open(c).read() == "PROTOCOL = 17\n" for c in copies) and first == ["blender"], (first, [open(c).read() for c in copies]))
+    check("an add-on already the same is left alone and Blender is not restarted again", restarted == ["blender"], restarted)
     # Model checks (2026-12-01): an update of a model server runs the quick tests before and after, and rolls back when
     # one that passed before fails after; a model can also be checked by hand.
     runs = []

@@ -100,7 +100,7 @@ def catalog(root):
         {"id": "voice-engine", "group": "engines", "name": "Voice engine (VoxCPM2)", "kind": "pip", "python": py("voice"), "package": "voxcpm",
          "service": "strata-voice", "test": "http://127.0.0.1:8189/health", "auto_ok": False},
         {"id": "blender-mcp", "group": "engines", "name": "MCP for Blender", "kind": "pip", "python": os.path.join(OPT, "mcp-for-blender", "bin", "python"),
-         "package": "mcp-for-blender", "servers": ["blender"], "auto_ok": False},
+         "package": "mcp-for-blender", "servers": ["blender"], "addon": True, "auto_ok": False},
         # ---- Programs and web libraries
         {"id": "blender", "group": "programs", "name": "Blender", "kind": "blender", "auto_ok": False,
          "note": "Downloads the new release (about 400 MB) beside the old one; the old one stays for rolling back."},
@@ -785,6 +785,7 @@ class Updates:
         constraints, _ = self.hold_torch(item["python"])
         self.info(item["id"])["prev"] = {"version": before}
         self.sh([item["python"], "-m", "pip", "install", "-U", "-c", constraints, item["package"]], timeout=1800)
+        self.blender_addon(item)
         self.restart_service(item)
         self.tested(item, lambda: self.rollback_pip(item, {"version": before}))
         return f"Updated from {before} to {self.pip_version(item)}."
@@ -794,8 +795,43 @@ class Updates:
             raise Fail("no earlier version is recorded")
         constraints, _ = self.hold_torch(item["python"])
         self.sh([item["python"], "-m", "pip", "install", "-c", constraints, f"{item['package']}=={prev['version']}"], timeout=1800)
+        self.blender_addon(item)
         self.restart_service(item)
         return f"Rolled back to {prev['version']}."
+
+    def blender_addon(self, item):
+        """MCP for Blender is two halves: the tool server (the pip package) and an add-on inside Blender that has to speak the
+        same protocol. pip only moves the first, so the package's bundled add-on is copied over every Blender's copy, and a
+        Blender that Studio started is restarted to load it (2026-12-01: after 2.4.1 the add-on was still protocol 7 against
+        17, and get_viewport_screenshot no longer existed)."""
+        if not item.get("addon"):
+            return
+        venv = os.path.dirname(os.path.dirname(item["python"]))
+        bundled = glob.glob(os.path.join(venv, "lib", "python3*", "site-packages", "blender_mcp", "bundled", "addon.py"))
+        if not bundled:
+            self.log("This version has no bundled Blender add-on; Blender's copy was left as it is")
+            return
+        with open(bundled[0], "rb") as fh:
+            new = fh.read()
+        changed = 0
+        for path in sorted(glob.glob(os.path.join(HOME, ".config", "blender", "*", "scripts", "addons", "blender_mcp.py"))):
+            with open(path, "rb") as fh:
+                if fh.read() == new:
+                    continue
+            tmp = path + ".new"
+            with open(tmp, "wb") as fh:
+                fh.write(new)
+            os.replace(tmp, path)
+            changed += 1
+            self.log(f"Copied the matching add-on into {path}")
+        if not changed:
+            return
+        for name in item.get("servers", []):
+            restart = self.hooks.get("restart_app")
+            if restart and restart(name):
+                self.log(f"Restarted the program of the {name} tool server so it loads the new add-on")
+            else:
+                self.log(f"If Blender is open, close and open it again so it loads the new add-on")
 
     # blender
     def update_blender(self, item):

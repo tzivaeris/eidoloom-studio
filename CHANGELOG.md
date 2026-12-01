@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- **Updating MCP for Blender also updates its add-on inside Blender.** The update moved only the tool server, so the
+  add-on in Blender stayed old and some tools stopped working (2.4 renamed the viewport picture to `look`). The update
+  and its rollback now copy the matching add-on into every Blender's add-ons and restart a Blender that Studio started;
+  one you opened yourself needs closing and opening again. Chat rows name the new `look` tool.
 - **Updates check models.** An update of Strata or PolyStrata runs five quick agent tests of Studio's benchmark on a
   model you choose, before and after; a test that passed before and fails after, or a model that stops answering, puts
   the earlier version back. **Check now** runs the same tests on any model, for example after you update Ollama.

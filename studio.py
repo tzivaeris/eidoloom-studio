@@ -16955,13 +16955,22 @@ def updates_model_check(model, tests, log):
     return {"tests": tests_out}
 
 
+def updates_restart_app(name):
+    """Restarts the program a tool server needs (Blender for blender) if Studio started it, so it loads a new add-on; one
+    someone opened by hand is left alone. True when it was restarted."""
+    spec = APP.mcp.spec(name)
+    if not spec or not spec.get("app_command") or not APP.mcp.stop_app(name):
+        return False
+    return bool(APP.mcp.start_app(spec))
+
+
 def make_updates():
     import updates
     test = APP.cfg.get("updates_catalog") == "test"
     hooks = {"busy": updates_busy, "restart_server": APP.mcp.restart, "server_ready": updates_server_ready, "test": test,
              "server_enabled": lambda name: bool((APP.mcp.spec(name) or {}).get("enabled")),
              "config_get": lambda key: APP.cfg.get(key), "local_stop": local_stop,
-             "models_of": updates_models_of, "model_check": updates_model_check}
+             "models_of": updates_models_of, "model_check": updates_model_check, "restart_app": updates_restart_app}
     return updates.Updates(APP.data_dir, os.path.dirname(os.path.abspath(__file__)), hooks)
 
 
