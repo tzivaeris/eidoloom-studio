@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- **Four checks from the December benchmark of Qwen3.6 and Qwen3.8 with 128K of context.** A short reply that sets out a
+  plan ("Plan: 1. Add … 2. Run the tests.") and stops is asked to carry on wherever the plan sits in it, not only at its
+  end. An edit whose new text is already in the file, with the old text gone, is answered as made already instead of
+  failing: a model that lost track of a rename it had finished sent all its edits again and was stopped as stuck. When
+  you ask for the standard library only, a command that installs packages (`pip install pytest`) is held and the
+  agent told to use the standard library or ask you. In a Greek chat, a short English line between tool calls that
+  only says what comes next ("Now let me run the tests:") no longer reaches you.
 - **Updating MCP for Blender also updates its add-on inside Blender.** The update moved only the tool server, so the
   add-on in Blender stayed old and some tools stopped working (2.4 renamed the viewport picture to `look`). The update
   and its rollback now copy the matching add-on into every Blender's add-ons and restart a Blender that Studio started;

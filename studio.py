@@ -8137,6 +8137,34 @@ def docstring_rule(run):
     return None
 
 
+STDLIB_RE = re.compile(r"standard[- ]library only|only (?:the |python'?s |python )?standard[- ]library|std ?lib(?:rary)? only|"
+                       r"no (?:third[- ]party|external|extra) (?:packages|libraries|modules|dependencies)|"
+                       r"μόνο (?:η |την |τη )?βασική βιβλιοθήκη|μόνο (?:η |την |τη )?(?:πρότυπη|τυπική|ενσωματωμένη) βιβλιοθήκη|"
+                       r"χωρίς (?:εξωτερικ|τρίτ)\w* (?:πακέτα|βιβλιοθήκες|εξαρτήσεις)", re.I)
+PACKAGE_INSTALL_RE = re.compile(r"(?:^|[;&|(]\s*|\bsudo\s+)(?:pip3?|python3?\s+-m\s+pip|uv\s+pip|pipx)\s+install\s+(?!-[re]\b|\.(?:\s|$)|-r\S|--requirement)"
+                        r"|\b(?:poetry|uv|yarn|pnpm)\s+add\s+\S|\bnpm\s+(?:install|i|add)\s+(?!-)\S|\bapt(?:-get)?\s+install\b")
+STDLIB_HELD = ("Not run: the user asked for the standard library only («{rule}»), so Studio held this command, which "
+               "installs packages. Do it with the standard library (unittest for tests), or ask the user first.")
+
+
+def stdlib_rule(run):
+    """The user's words when a request in this chat allows the standard library only, else None."""
+    for typed in user_requests(run):
+        m = STDLIB_RE.search(typed)
+        if m:
+            return typed[max(0, m.start() - 40):m.end() + 20].strip()
+    return None
+
+
+def stdlib_install(run, command):
+    """The user's rule when the command installs packages in a chat that allows the standard library only: qwen3.6
+    installed pytest and wrote its tests with it on 2026-12-01 (test 33, «Μόνο η βασική βιβλιοθήκη της Python»), so the
+    tests did not run without it."""
+    if not APP.cfg.get("rule_checks") or not PACKAGE_INSTALL_RE.search(command or ""):
+        return None
+    return stdlib_rule(run)
+
+
 def python_functions(text):
     """{qualified name: docstring or None} of the functions and methods in Python source, or None if it does not parse."""
     try:
@@ -8392,6 +8420,9 @@ def with_mixed_note(result, rel, new, old, run=None):
     return (ok, summary, text + "\n" + mixed_note(added, f"{rel} now has") + " Fix them unless they are meant to be so.") if added else result
 
 
+ALREADY_MIN = 8          # shorter new_text could be in the file by chance
+
+
 def tool_replace_in_file(run, args):
     rel, old_text, new_text = need_str(args, "path"), need_str(args, "old_text"), need_str(args, "new_text")
     path = resolve(run.ws, rel)
@@ -8402,6 +8433,10 @@ def tool_replace_in_file(run, args):
     if not old_text:
         raise ApiError(400, "old_text must not be empty")
     count = text.count(old_text)
+    if count == 0 and len(new_text.strip()) >= ALREADY_MIN and new_text in text:
+        # The change is in the file already: qwen3.6 lost track of a rename it had made and sent all eight edits again on
+        # 2026-12-01; each failed as "not found" and the turn guard stopped the run with the work done (test 27).
+        return True, f"Already in {rel}", f"Nothing changed: {rel} already has new_text and no longer has old_text, so this change was made already. Read the file before editing it again."
     if count == 0:
         raise ApiError(400, "old_text was not found (0 matches); read the file and copy the text exactly")
     if count > 1:
@@ -8596,6 +8631,10 @@ def tool_run(run, args):
     problem = powershell_problem(run.ws, command)
     if problem:
         return False, "Not run: bash syntax in PowerShell", problem
+    rule = stdlib_install(run, command)
+    if rule:
+        guard_event(run, "blocked", "rule_checks", "stdlib_install")
+        return False, "Not run: standard library only", STDLIB_HELD.format(rule=rule)
     touched = None
     if run.plan_mode and not looks_only(command, detect_test_command(run.ws["path"])):
         decision, note = run.ask(kind="command", command=command, plan=True)
@@ -11271,6 +11310,19 @@ def script_aside(run, text):
     return WORDS_ASIDE.format(why=why)
 
 
+def english_narration(run, text):
+    """True for a short English line with tool calls in a Greek chat that only says what comes next ("Now let me run the
+    tests to make sure everything works:"): the calls run anyway, so the line leaves the chat instead of reaching the user
+    in English. qwen3.6's test 14 failed on one on 2026-12-01, after its three script notes were used."""
+    t = (text or "").strip()
+    if not APP.cfg["script_check"] or not t or len(t) > 240 or "\n" in t or re.search(r"[\u0370-\u03ff\u1f00-\u1fff]", t):
+        return False
+    if len(re.findall(r"[A-Za-z]{2,}", t)) < 3 or not announces_work(t):
+        return False
+    language = asked_language(run.session["messages"], (run.session.get("goal") or {}).get("text")) or user_language(run.session["messages"])
+    return language == "Greek"
+
+
 # Words of other Latin-script languages inside Greek text (2026-11-26, the benchmark's review of test 6: «οι οποίες **Semua**
 # περνούν», «που**All** περνούν», «που_ALLs πέρασαν», «rồi»). A Latin word counts when it is glued to a Greek one by
 # markdown or an underscore, or when it is not English (the system's word list), not an acronym and not a word the user
@@ -12119,7 +12171,8 @@ MAX_ANNOUNCE_NUDGES = 3
 ANNOUNCE_WORDS = re.compile(r"(?:^|[.!:\n]\s*)(?:\*\*)?(?:I'll|I will|I'm going to|I am going to|I need to|Let me|Let's|Next,? I|Now I|"
                             r"Θα |Τώρα θα|Ας |Πάμε )", re.I)
 INTENT_WORDS = re.compile(r"\b(?:I'll|I will|I'm going to|I am going to)\b", re.I)      # anywhere in a sentence
-PLAN_AHEAD = re.compile(r"(?:^|[.!:\n]\s*)\**(?:my |the |next |updated )?(?:plan|σχέδιο)\**\s*:\s*\S", re.I)    # "Plan: add …, run them." (qwen3.8)
+PLAN_AHEAD = re.compile(r"(?:^|[.!:\n]\s*)\**(?:my |the |next |updated )?(?:plan|σχέδιο)\**\s*:\s*"
+                        r"(?!\**\s*(?:no|none|nothing|κανέν|καμία|τίποτα)\b)\S", re.I)    # "Plan: add …, run them." (qwen3.8)
 OFFER_WORDS = re.compile(r"\bif you\b|\bwould you\b|\bwant me\b|\bshall I\b|αν θέλετε|αν θέλεις", re.I)
 DASH_GERUND = re.compile(r"[—–]\s*([a-z]+ing)\b")
 GERUND = re.compile(r"(?:\*\*)?([A-Z][a-z]+ing)\b")
@@ -12183,7 +12236,7 @@ def announces_work(text):
         return True
     if INTENT_WORDS.search(last) and not OFFER_WORDS.search(last):
         return True
-    if PLAN_AHEAD.search(last) and not OFFER_WORDS.search(t):
+    if PLAN_AHEAD.search(t) and not OFFER_WORDS.search(t):     # anywhere: "I've grasped the overall picture. Plan:\n\n1. Add …" (qwen3.8, 2026-12-01)
         return True
     return bool(ANNOUNCE_WORDS.search(t[-400:])) and not OFFER_WORDS.search(last)
 
@@ -12374,6 +12427,9 @@ def agent_loop(run):
         with_finish = any(tc["function"]["name"] == "finish" for tc in calls)
         aside = "" if with_finish else script_aside(run, clean)
         clean = drop_foreign(run, clean)
+        if not with_finish and english_narration(run, clean):
+            clean = ""
+            guard_event(run, "recovered", "script_check", "english_aside")
         said = clean.strip() if with_finish else ""
         if aside:
             guard_event(run, "triggered", "script_check", "scripts_aside")

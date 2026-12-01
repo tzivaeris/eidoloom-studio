@@ -2850,8 +2850,44 @@ def test_announce(c, projects, gw_port):
         check(f"an announcement: {text[:40]}", sm.announces_work(text))
     for text in ("Should I also add back covers?", "Everything is done: the tests pass.", "All done. If you want, I'll also add back covers.",
                  "The tree is fixed — it now sits fully outside the window.", "Done — nothing left to fix.", "## Summary\n" + "Did things. " * 80,
-                 "Here is my plan: add the route, then the tests. If you agree, I'll start."):
+                 "Here is my plan: add the route, then the tests. If you agree, I'll start.",
+                 "- No skips in the tests.\n\n**Plan:** no changes to propose — the repo is clean. Nothing was modified."):
         check(f"not an announcement: {text[:40]}", not sm.announces_work(text))
+    check("a plan written in the middle of a short reply is an announcement too (qwen3.8, 2026-12-01)",
+          sm.announces_work("I've grasped the overall picture. Plan:\n\n1. Add a `client_balance` operation to `db.py`.\n2. Add the route.\n3. Run the tests."))
+    # Three more from the 2026-12-01 benchmark (qwen3.6 and qwen3.8 at 128K): an edit already made, packages in a
+    # standard-library-only chat, and English narration between tool calls in a Greek chat.
+    import types as _t
+    saved_app = sm.APP
+    sm.APP = _t.SimpleNamespace(cfg={"rule_checks": True, "script_check": True})
+    try:
+        done_folder = os.path.join(projects, "already-done")
+        os.makedirs(done_folder)
+        with open(os.path.join(done_folder, "pricing.py"), "w") as fh:
+            fh.write("def compute_total(prices, tax_rate=0.0):\n    return sum(prices) * (1 + tax_rate)\n")
+        fake = _t.SimpleNamespace(ws={"path": done_folder, "id": "x"}, session={"messages": []})
+        ok, summary, text = sm.tool_replace_in_file(fake, {"path": "pricing.py", "old_text": "def calc(prices, tax_rate=0.0):",
+                                                           "new_text": "def compute_total(prices, tax_rate=0.0):"})
+        check("an edit already in the file is answered as made already, not as a failure", ok and "made already" in text, (ok, summary, text))
+        try:
+            sm.tool_replace_in_file(fake, {"path": "pricing.py", "old_text": "def calc(", "new_text": "x = 1"})
+            missing = None
+        except sm.ApiError as e:
+            missing = str(e)
+        check("old text missing and new text absent is still an error", missing and "not found" in missing, missing)
+        greek = _t.SimpleNamespace(session={"messages": [{"role": "user", "content": "Γράψε το fmt.py. Μόνο η βασική βιβλιοθήκη της Python, χωρίς locale. Γράψε δοκιμές και τρέξε τις."}]})
+        check("installing a package in a standard-library-only chat is held", bool(sm.stdlib_install(greek, "pip install pytest 2>&1")))
+        check("a requirements file, the project's own npm install and plain commands are not",
+              not any(sm.stdlib_install(greek, c) for c in ("pip install -r requirements.txt", "npm install", "python3 -m unittest -v")))
+        free = _t.SimpleNamespace(session={"messages": [{"role": "user", "content": "Write fmt.py and test it with pytest."}]})
+        check("without the rule installing is left alone", not sm.stdlib_install(free, "pip install pytest"))
+        check("short English narration with tool calls leaves a Greek chat",
+              sm.english_narration(greek, "Now let me run the tests to make sure everything works:"))
+        check("Greek narration, an English chat, and longer English text stay",
+              not sm.english_narration(greek, "Τώρα τρέχω τις δοκιμές:") and not sm.english_narration(free, "Now let me run the tests:")
+              and not sm.english_narration(greek, "The tests failed because `fmt.py` rounds half down; fixing the rounding in format_price."))
+    finally:
+        sm.APP = saved_app
 
 
 def wait_until(fn, timeout=10):
