@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.4.0 (2026-12-02)
 
 - **Four checks from the December benchmark of Qwen3.6 and Qwen3.8 with 128K of context.** A short reply that sets out a
   plan ("Plan: 1. Add … 2. Run the tests.") and stops is asked to carry on wherever the plan sits in it, not only at its
