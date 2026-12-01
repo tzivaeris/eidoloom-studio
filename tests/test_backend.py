@@ -6281,6 +6281,27 @@ def test_script_ban(c, projects, gw_port):
         check("a file the model read still does", not sm.wants_script_ban(run, [{"role": "user", "content": "hi"}, {"role": "tool", "content": "# 注释"}]))
     finally:
         sm.APP = saved
+    # PolyStrata's models each have their own vocabulary: a profile Studio runs bans by its own, and two profiles that differ
+    # no longer turn the ban off for both.
+    big = make_vocab(os.path.join(projects, "..", "vocab-a"))
+    other = os.path.join(projects, "..", "vocab-b")
+    os.makedirs(other, exist_ok=True)
+    with open(os.path.join(other, "vocab.json"), "w") as fh:
+        json.dump({"a": 0, "b": 1, "Ð¶": 2}, fh)         # "ж" at id 2 only
+    keep = (sm.APP, sm.strata_dir, sm.strata_profiles, dict(sm.SCRIPT_BAN))
+    sm.APP = types.SimpleNamespace(cfg={}, gateway_kind="strata", strata_models=set())
+    sm.strata_dir = lambda: "/x"
+    sm.strata_profiles = lambda: {"qwen-a": {"config": {"tokenizer": os.path.dirname(big)}}, "inkling-b": {"config": {"tokenizer": other}}}
+    sm.SCRIPT_BAN.update(found=0.0, files=[])
+    try:
+        check("each of two profiles with different vocabularies is sent its own ban",
+              sorted(map(int, sm.script_ban_bias("qwen-a") or {})) == [4, 5, 6, 7, 8, 9, 10, 11]
+              and sorted(map(int, sm.script_ban_bias("inkling-b") or {})) == [2], (sm.script_ban_bias("qwen-a"), sm.script_ban_bias("inkling-b")))
+        check("a model with no profile of its own still gets none when the profiles differ", sm.script_ban_bias("elsewhere") is None)
+    finally:
+        sm.APP, sm.strata_dir, sm.strata_profiles = keep[:3]
+        sm.SCRIPT_BAN.clear()
+        sm.SCRIPT_BAN.update(keep[3])
     refused = c_post_json(gw_port, "/_mock/bias", {"refuse": True})["refused"]
     try:
         sid = c.post("/api/agent/sessions", {"ws": ws})[1]["id"]
@@ -6323,6 +6344,30 @@ def test_rule_checks(c, projects, gw_port):
         check("nothing is said without such a rule, or for a file that is not Python",
               sm.with_docstring_note(say("add a feature"), (True, "Saved", "Saved."), "m.py", path, old)[2] == "Saved."
               and sm.with_docstring_note(greek, (True, "Saved", "Saved."), "m.txt", path, old)[2] == "Saved.")
+        # A command that adds functions (a heredoc script rewriting a file, as Inkling did in test 14) is checked too.
+        cmd_dir = os.path.realpath(os.path.join(folder, "by-command"))
+        os.makedirs(os.path.join(cmd_dir, "pkg"), exist_ok=True)
+        os.makedirs(os.path.join(cmd_dir, "node_modules"), exist_ok=True)
+        with open(os.path.join(cmd_dir, "pkg", "server.py"), "w") as fh:
+            fh.write('def old_one():\n    return 1\n')
+        with open(os.path.join(cmd_dir, "same.py"), "w") as fh:
+            fh.write('def untouched():\n    return 2\n')
+        greek.ws = {"path": cmd_dir, "id": "w"}
+        before = sm.python_texts_before(greek)
+        time.sleep(0.01)
+        with open(os.path.join(cmd_dir, "pkg", "server.py"), "a") as fh:
+            fh.write('\ndef h_client_balance(params):\n    return params\n')
+        with open(os.path.join(cmd_dir, "made.py"), "w") as fh:
+            fh.write('def fresh():\n    """Νέα."""\n\ndef bare():\n    pass\n')
+        with open(os.path.join(cmd_dir, "node_modules", "dep.py"), "w") as fh:
+            fh.write('def vendored():\n    pass\n')
+        notes = sm.docstrings_after_command(greek, before)
+        joined = "\n".join(notes)
+        check("after a command, new functions without a Greek docstring are named in the files it changed or made",
+              len(notes) == 2 and "pkg/server.py" in joined and "(h_client_balance)" in joined and "(bare)" in joined
+              and "old_one" not in joined and "untouched" not in joined and "vendored" not in joined, notes)
+        check("nothing is read before a command without such a rule", sm.python_texts_before(
+              types.SimpleNamespace(session=say("add a feature").session, ws=greek.ws)) is None)
     finally:
         sm.APP = saved
     folder = os.path.join(projects, "rules")

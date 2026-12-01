@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- **The docstring rule also covers functions a command adds.** When you ask for a docstring on every function, a
+  command that adds functions (a script that rewrites a file) is checked like an edit, and the agent is told which new
+  functions lack one. A model on PolyStrata had added a handler that way in two of three runs of a long Greek session.
+- **Each local model gets its own script ban.** PolyStrata's models do not share one vocabulary, and differing
+  vocabularies had turned the ban on other scripts off for all of them; now each profile Studio runs uses its own.
 - **Cards that must ask now wait for you, whatever the auto modes say.** With Auto-apply or auto-run on, Studio used to
   accept every waiting card by itself, including the ones meant to ask anyway: a change you allowed again, a command
   naming a file with a change you rejected, and a rejected change a command made. These cards now wait for your answer.

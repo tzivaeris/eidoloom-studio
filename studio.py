@@ -8180,6 +8180,58 @@ def with_docstring_note(run, result, rel, path, old):
                                 f"{'s' if len(missing) > 1 else ''} without {kind} ({shown}), test functions included. Add them now.")
 
 
+DOCSTRING_SCAN_FILES = 3000             # Python files looked at before a command, at most
+DOCSTRING_SCAN_BYTES = 40 * 1024 * 1024  # and their size in all
+
+
+def python_texts_before(run):
+    """{rel: (mtime_ns, size, text)} of the folder's Python files, read before a command while the user's docstring rule
+    holds, so functions a command adds (a heredoc script that rewrites a file) are checked too: Inkling on PolyStrata added
+    h_client_balance to server.py that way in two of three runs of test 14 (2026-12-01), past the check of file edits."""
+    if not APP.cfg.get("rule_checks", True) or not getattr(run, "session", None) or not docstring_rule(run):
+        return None
+    out, total = {}, 0
+    top = run.ws["path"]
+    for folder, dirs, files in os.walk(top):
+        dirs[:] = [d for d in dirs if d not in IGNORE_DIRS and not d.startswith(".")]
+        for name in files:
+            if not name.endswith((".py", ".pyw")):
+                continue
+            path = os.path.join(folder, name)
+            try:
+                st = os.lstat(path)
+                if not stat.S_ISREG(st.st_mode) or st.st_size > MAX_TEXT_BYTES:
+                    continue
+                total += st.st_size
+                if len(out) >= DOCSTRING_SCAN_FILES or total > DOCSTRING_SCAN_BYTES:
+                    return out
+                with open(path, encoding="utf-8", errors="replace") as fh:
+                    out[rel_posix(path, top)] = (st.st_mtime_ns, st.st_size, fh.read())
+            except OSError:
+                continue
+    return out
+
+
+def docstrings_after_command(run, before):
+    """Notes naming the new functions without the docstring the user asked for, in the Python files a command changed or made."""
+    if before is None:
+        return []
+    now = python_texts_before(run) or {}
+    notes = []
+    for rel, (mtime, size, _) in sorted(now.items()):
+        old = before.get(rel)
+        if old and old[0] == mtime and old[1] == size:
+            continue
+        try:
+            path = resolve(run.ws, rel, nofollow=True)
+        except ApiError:
+            continue
+        text = with_docstring_note(run, (True, "Changed by a command", ""), rel, path, old[2] if old else None)[2]
+        if text.strip():
+            notes.append(text.strip())
+    return notes
+
+
 RULES_NOTE = ("Studio note: before you end, check what you changed in this run against every request the user made in this chat "
               "(listed below, oldest first; a later request may change an earlier one). Rules about order, format, language, "
               "docstrings and tests count too. Fix anything that no longer holds and run the tests again if you changed code; "
@@ -8460,9 +8512,13 @@ def tool_run(run, args):
     # rejected change, which the card does not show (2026-11-29, the user's choice: qwen3.6:32k's test 4 r1 made the
     # rejected change with a python3 -c script naming the file, and the runner allowed the command).
     watched = rejected_files_before(run)
+    python_before = None if run.plan_mode else python_texts_before(run)
     real = None if run.plan_mode else real_run(run, command)
     result = run_in_copy(run, command, *real) if real else run_online_if_allowed(run, command)
     if watched and (notes := check_rejected_after(run, watched)):
+        ok, summary, text = result
+        result = ok, summary, text + "\n" + "\n".join(notes)
+    if not real and (notes := docstrings_after_command(run, python_before)):
         ok, summary, text = result
         result = ok, summary, text + "\n" + "\n".join(notes)
     if WAIT_COMMAND.fullmatch(command.strip()) and APP.cfg.get("turn_guard", True):
@@ -10581,7 +10637,7 @@ def call_model_here(run, messages):
         payload["tools"] = tool_list(run)
     sent = prompt_chars(messages) + prompt_chars(payload.get("tools") or [])
     if wants_script_ban(run, messages):
-        bias = script_ban_bias()
+        bias = script_ban_bias(run.model)
         if bias:
             payload["logit_bias"] = bias
             if not getattr(run, "ban_logged", False) and hasattr(run, "emit"):    # once a run: a prevention, not a catch
@@ -11731,10 +11787,23 @@ def strata_vocab_files():
     return files
 
 
-def script_ban_bias():
-    """{token id: -100} for the Strata models' vocabulary, or None when there is none, or when the profiles use different
-    vocabularies (Studio cannot tell which one a model name loads). Built once per vocabulary file (about a second)."""
-    files = strata_vocab_files()
+def model_vocab_file(model):
+    """The vocab.json of the profile that serves this model name, when Studio runs the model server (Strata's or
+    PolyStrata's profiles); None otherwise."""
+    if not model or not strata_dir():
+        return None
+    folder = ((strata_profiles().get(model) or {}).get("config") or {}).get("tokenizer")
+    path = os.path.join(folder, "vocab.json") if isinstance(folder, str) and folder else ""
+    return path if path and os.path.isfile(path) else None
+
+
+def script_ban_bias(model=None):
+    """{token id: -100} for the model's vocabulary, or None when there is none. A model whose own profile Studio knows uses
+    that profile's vocabulary, since PolyStrata's models do not share one (Qwen3.6, Ornith and Inkling 2 each have their own);
+    otherwise every known profile must share one vocabulary, or Studio cannot tell which one a model name loads. Built once
+    per vocabulary file (about a second)."""
+    own = None if APP.cfg.get("strata_vocab") else model_vocab_file(model)
+    files = [own] if own else strata_vocab_files()
     if not files:
         return None
     try:
@@ -11744,11 +11813,13 @@ def script_ban_bias():
     if len(digests) != 1:
         return None
     key = digests.pop()
-    if SCRIPT_BAN["key"] != key:
+    biases = SCRIPT_BAN.setdefault("biases", {})
+    if key not in biases:
         ids = vocab_script_bans(files[0])
-        SCRIPT_BAN.update(key=key, bias={str(i): -100 for i in ids} if ids else None)
+        biases[key] = {str(i): -100 for i in ids} if ids else None
         print(f"script ban: {len(ids)} tokens of Cyrillic, CJK, Hangul, Arabic, Hebrew, Indic, Thai, Vietnamese and other scripts from {files[0]}", flush=True)
-    return SCRIPT_BAN["bias"]
+    SCRIPT_BAN.update(key=key, bias=biases[key])
+    return biases[key]
 
 
 def message_texts(message):
