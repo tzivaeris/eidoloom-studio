@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- **Edits made by commands ask like edits.** Some models change files with a script instead of their edit tools, so
+  you saw no change card and could not reject the change. Now, when a command looks like it writes files, Studio keeps
+  their text first, then puts each file it changed or made back and shows the change as an edit card, kept only on your
+  yes (or at once with Auto-apply on, with an undo point). The agent is told to use its edit tools. Only the files' text
+  is put back, not anything else the command did.
 - **The docstring rule also covers functions a command adds.** When you ask for a docstring on every function, a
   command that adds functions (a script that rewrites a file) is checked like an edit, and the agent is told which new
   functions lack one. A model on PolyStrata had added a handler that way in two of three runs of a long Greek session.

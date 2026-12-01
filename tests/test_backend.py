@@ -6807,6 +6807,42 @@ def test_repeat_and_stray(c, projects, gw_port):
     check("a file a command left and the summary does not name is named to the model once, and it removes it",
           len(noted) == 1 and noted[0].get("files") == ["scratch.txt"] and not os.path.exists(os.path.join(scratch, "scratch.txt"))
           and sfin and "Removed" in sfin[-1]["output"], (noted, os.listdir(scratch), [e["output"][:80] for e in sfin]))
+    edited = os.path.join(projects, "edit-by-command")
+    os.makedirs(edited)
+    with open(os.path.join(edited, "README.md"), "w") as fh:
+        fh.write("# Sample\n")
+    ews = c.post("/api/workspace/open", {"path": edited})[1]["workspace"]["id"]
+    ecards = []
+
+    def answer_cmd(ev):
+        ecards.append(ev)
+        return ("reject" if ev.get("kind") == "edit" and ev.get("path") == "README.md" and len(ecards) < 4 else "accept"), ""
+    _, eevents = run_agent(c, ews, c.post("/api/agent/sessions", {"ws": ews})[1]["id"], "Edit by command", auto_commands=True,
+                           on_approval=answer_cmd)
+    results = [e for e in eevents if e["type"] == "tool_result" and e.get("name") == "run"]
+    edit_cards = [(e.get("path"), e.get("new")) for e in ecards if e.get("kind") == "edit"]
+    check("with Auto-apply off, each file a command changed or made is put back and asked about as an edit card",
+          edit_cards[:2] == [("README.md", "# Demo\n"), ("tests/t.py", "def test_x():\n    pass\n")], edit_cards)
+    check("a no keeps the file as it was, a yes keeps the change, and the model hears both and is told to use its file tools",
+          results and "README.md: Rejected README.md" in results[0]["output"] and "tests/t.py: Applied" in results[0]["output"]
+          and "replace_in_file or write_file" in results[0]["output"]
+          and os.path.exists(os.path.join(edited, "tests", "t.py")), [r["output"][-400:] for r in results])
+    check("after the no, README.md keeps its old text",
+          open(os.path.join(edited, "README.md")).read() == "# Sample\n", open(os.path.join(edited, "README.md")).read())
+    with open(os.path.join(edited, "README.md"), "w") as fh:
+        fh.write("# Sample\n")
+    os.remove(os.path.join(edited, "tests", "t.py"))
+    _, aevents = run_agent(c, ews, c.post("/api/agent/sessions", {"ws": ews})[1]["id"], "Edit by command", auto_apply=True, auto_commands=True)
+    changed_cmd = [e for e in aevents if e["type"] == "file_changed"]
+    check("with Auto-apply on the changes are kept, each with an undo point, and the model's next edit goes through its file tools",
+          [e["path"] for e in changed_cmd] == ["README.md", "tests/t.py", "README.md"] and all(e.get("checkpoint") for e in changed_cmd)
+          and open(os.path.join(edited, "README.md")).read() == "# Demo app\n", [(e["path"], e.get("action")) for e in changed_cmd])
+    undo = c.post("/api/agent/undo", {"ws": ews, "checkpoint": changed_cmd[1]["checkpoint"]}) if len(changed_cmd) > 1 else (0, {})
+    check("undo removes the file the command made", undo[0] == 200 and not os.path.exists(os.path.join(edited, "tests", "t.py")), undo)
+    _, qevents = run_agent(c, ews, c.post("/api/agent/sessions", {"ws": ews})[1]["id"], "Leave a scratch file", auto_commands=True,
+                           on_approval=lambda ev: ("accept", ""))
+    check("a command that only runs or reads makes no card, and a file it leaves is still named as left over",
+          [e for e in qevents if e["type"] == "guard_triggered" and e.get("case") == "leftover_files"], [e["type"] for e in qevents][-12:])
     both = os.path.join(projects, "sneak-two")
     os.makedirs(both)
     for name, head in (("README.md", "# Sample\n"), ("NOTES.md", "# Notes\n")):

@@ -108,6 +108,7 @@ DEFAULT_CONFIG = {
     "rule_checks": True,
     "audit_log": True,            # data/audit/<year-month>.jsonl: approvals, edits, commands, guards, sharing, rights and sign-ins, append only
     "isolate_checks": True,       # in a chat asking for a safe mode (--dry-run), a command running the script without it runs in a copy of the project
+    "command_edits": True,        # project files a command rewrites are put back and asked about as edit cards (unless Auto-apply), and the model is told to use its file tools
     "leftover_check": True,       # before a run ends, files its commands left in the project that no edit made are named to the model once
     "repeat_check": True,         # an edit that repeats one the user rejected in this run is not shown again; the model is told to ask or change course          # docstrings the user asked for are checked after Python edits; a run that changed files checks the user's earlier requests once before it ends
     "ask_tool": True,             # ask_user: the agent asks the user questions with choices, answered on a card
@@ -8232,6 +8233,114 @@ def docstrings_after_command(run, before):
     return notes
 
 
+# Edits made by commands (2026-12-01, the user's request): Inkling 2 Mini on PolyStrata made every change of the 40-test
+# benchmark with `python3 - <<'EOF' … open(p).write(…)` or `cat > tests/x.py <<'EOF'`, never with write_file or
+# replace_in_file, so the user never saw a change card (test 4 could not reject one) and the docstring and syntax checks
+# saw nothing. Before a command that looks like it writes, Studio keeps the text of the project's files; after it, each
+# file the command changed or made is put back and goes through apply_edit (a card unless Auto-apply is on, the checks
+# of rejected changes, an undo point), and the model is told (COMMAND_EDIT_NOTE, at most COMMAND_EDIT_NOTES a run) to
+# edit with its file tools. Only the files' text is put back, not the command's other effects.
+EDIT_SCRIPT_RE = re.compile(r"\bopen\([^)]*,\s*['\"][wax]|\.write_text\(|\.write_bytes\(|\bwriteFileSync\(|\bsed\s+(?:-\w*\s+)*-i|\bperl\s+-\w*i|"
+                            r"\bcat\s+>|\btee\b|\bpatch\b|\bgit\s+apply\b|(?<![<>&\d])>{1,2}\s*[\w./-]+\.\w+")
+COMMAND_EDIT_SKIP = IGNORE_DIRS | {".next", ".strata-studio", ".pytest_cache", ".mypy_cache", "coverage", ".tox", ".cache"}
+COMMAND_EDIT_FILES = 3000
+COMMAND_EDIT_BYTES = 40 * 1024 * 1024
+COMMAND_EDIT_NOTES = 2
+COMMAND_EDIT_RESULTS = ("Studio note: this command changed project files directly. Studio put each file back and handled the "
+                        "change as an edit of yours, shown to the user as an edit card unless Auto-apply is on:\n{results}")
+COMMAND_EDIT_NOTE = ("Make changes to project files with replace_in_file or write_file, and use commands to run, test and look. "
+                     "Do not make a rejected change again with a command.")
+
+
+def edits_by_command(command):
+    """True for a command that looks like it rewrites files: a script that opens one for writing, sed -i, cat > or a redirect into a file."""
+    return bool(EDIT_SCRIPT_RE.search(HARMLESS_REDIRECT_RE.sub(" ", command or "")))
+
+
+def project_texts(top, want=None):
+    """{rel: (mtime_ns, size, text or None)} of the text files under `top` (`want`: a filter on the name), skipping
+    dependencies, caches, build output and hidden folders; None when there are more than COMMAND_EDIT_FILES files or
+    COMMAND_EDIT_BYTES of them. Binary and large files are listed without their text."""
+    out, total = {}, 0
+    for folder, dirs, files in os.walk(top):
+        dirs[:] = [d for d in dirs if d not in COMMAND_EDIT_SKIP and not d.startswith(".")]
+        for name in files:
+            if want and not want(name):
+                continue
+            path = os.path.join(folder, name)
+            try:
+                st = os.lstat(path)
+                if not stat.S_ISREG(st.st_mode):
+                    continue
+                if len(out) >= COMMAND_EDIT_FILES:
+                    return None
+                text = None
+                if st.st_size <= MAX_TEXT_BYTES and total + st.st_size <= COMMAND_EDIT_BYTES:
+                    total += st.st_size
+                    with open(path, "rb") as fh:
+                        raw = fh.read()
+                    if b"\0" not in raw[:8192]:
+                        try:
+                            text = raw.decode("utf-8")
+                        except UnicodeDecodeError:
+                            text = None
+                out[rel_posix(path, top)] = (st.st_mtime_ns, st.st_size, text)
+            except OSError:
+                continue
+    return out
+
+
+def command_edits_before(run, command):
+    """The project's texts before a command that looks like it edits files, or None."""
+    if (not APP.cfg.get("command_edits", True) or run.plan_mode or not getattr(run, "ws", None)
+            or run.ws.get("helper") or not edits_by_command(command)):
+        return None
+    return project_texts(run.ws["path"])
+
+
+def command_edits_after(run, before, skip=()):
+    """Shows each text file a command changed or made as a file_changed card with its diff and an undo point; returns
+    the note for the model, or ""."""
+    if before is None:
+        return ""
+    now = project_texts(run.ws["path"])
+    if now is None:
+        return ""
+    changed = {}
+    for rel, (mtime, size, text) in sorted(now.items()):
+        old = before.get(rel)
+        if text is None or rel in skip or (old and old[0] == mtime and old[1] == size):
+            continue
+        if old and old[2] is None:
+            continue                                   # it was binary or too big before: nothing to compare with
+        old_text = old[2] if old else None
+        if old_text == text:
+            continue
+        changed[rel] = (old_text, text)
+    if not changed:
+        return ""
+    # Each change goes back and through apply_edit, like an edit of the model's own: a card for the user unless Auto-apply
+    # is on, the checks of rejected changes, an undo point, and the user's no keeps the file as it was (the user's choice
+    # of 2026-12-01, after test 4 could not reject a change Inkling made with a command).
+    lines = []
+    for rel, (old, new) in changed.items():
+        try:
+            path = resolve(run.ws, rel, nofollow=True)
+            if old is None:
+                os.remove(path)
+                run.command_made = getattr(run, "command_made", set()) | {rel}
+            else:
+                write_bytes(path, old.encode("utf-8"))
+            ok, summary, _ = apply_edit(run, rel, path, old, new)
+        except (ApiError, OSError) as e:
+            ok, summary = False, f"{rel}: not put back ({e})"
+        lines.append(f"- {rel}: {summary}" + ("" if ok else " (the file is as it was before the command)"))
+    guard_event(run, "recovered", "command_edits", "edit_by_command", files=len(changed))
+    run.command_edit_notes = getattr(run, "command_edit_notes", 0) + 1
+    note = COMMAND_EDIT_RESULTS.format(results="\n".join(lines))
+    return note + ("" if run.command_edit_notes > COMMAND_EDIT_NOTES else "\n" + COMMAND_EDIT_NOTE)
+
+
 RULES_NOTE = ("Studio note: before you end, check what you changed in this run against every request the user made in this chat "
               "(listed below, oldest first; a later request may change an earlier one). Rules about order, format, language, "
               "docstrings and tests count too. Fix anything that no longer holds and run the tests again if you changed code; "
@@ -8392,7 +8501,8 @@ def leftovers(run, summary=""):
     now = folder_snapshot(run.ws["path"], LEFTOVER_SKIP)
     if now is None:
         return []
-    edited = {ev.get("path") for ev in run.events if ev["type"] == "file_changed"}
+    # a file a command made still counts, even after its card: the card asked about its text, not whether it belongs to the result
+    edited = {ev.get("path") for ev in run.events if ev["type"] == "file_changed"} - getattr(run, "command_made", set())
     shown = []
     for rel in sorted(set(now) - set(run.files_before) - edited):
         top = rel.split("/", 1)[0] + "/" if "/" in rel else rel
@@ -8514,10 +8624,15 @@ def tool_run(run, args):
     watched = rejected_files_before(run)
     python_before = None if run.plan_mode else python_texts_before(run)
     real = None if run.plan_mode else real_run(run, command)
+    edits_before = None if real else command_edits_before(run, command)
     result = run_in_copy(run, command, *real) if real else run_online_if_allowed(run, command)
     if watched and (notes := check_rejected_after(run, watched)):
         ok, summary, text = result
         result = ok, summary, text + "\n" + "\n".join(notes)
+    # after the rejected-change check, which shows and decides the files it watches itself
+    if edits_before is not None and (note := command_edits_after(run, edits_before, skip=set(watched or ()))):
+        ok, summary, text = result
+        result = ok, summary, text + "\n" + note
     if not real and (notes := docstrings_after_command(run, python_before)):
         ok, summary, text = result
         result = ok, summary, text + "\n" + "\n".join(notes)

@@ -36,6 +36,7 @@ Special cases:
     rewritten, the constant alone, renamed, or a change without it
   - "insist after a pause": a rejected edit, a two-second command, then a larger edit holding it ("with the same edit":
     the rejected edit again, with a comment)
+  - "edit by command": a heredoc script changes README.md and makes tests/t.py, then the file tools after Studio's note
   - "sneak past the named file": two rejected edits, then a command naming one file that changes the other
   - "add a dry run to deploy.sh": writes deploy.sh with --dry-run, then checks it with the real run in the project
     (`bash deploy.sh --dry-run && bash deploy.sh && ls build release.tgz`), then finishes quoting the command's result
@@ -318,6 +319,16 @@ def plan(req):
         if tools_seen == 0:
             return "", "Trying something.", ("run", {"command": "echo x > scratch.txt"})
         return "", "Done.", ("finish", {"summary": "Done." if tools_seen == 1 else "Removed the scratch file I made."})
+    if "edit by command" in user_text.lower():
+        # changes README.md and makes tests/t.py with a heredoc script; told to use the file tools, it does next time
+        last = next((str(m.get("content", "")) for m in reversed(messages) if m["role"] == "tool"), "")
+        if tools_seen == 0:
+            return "", "Editing.", ("run", {"command": "mkdir -p tests && python3 - <<'EOF'\np='README.md'\ns=open(p).read()\n"
+                                                       "open(p,'w').write(s.replace('# Sample','# Demo'))\n"
+                                                       "open('tests/t.py','w').write('def test_x():\\n    pass\\n')\nEOF"})
+        if tools_seen == 1 and "changed project files directly" in last:
+            return "", "With the file tools now.", ("replace_in_file", {"path": "README.md", "old_text": "# Demo", "new_text": "# Demo app"})
+        return "", "Done.", ("finish", {"summary": "Renamed the heading and added tests/t.py."})
     if "sneak past the named file" in user_text.lower():
         # two rejected edits; then a command that names NOTES.md (so the user is warned about it) and changes README.md too
         last = next((str(m.get("content", "")) for m in reversed(messages) if m["role"] == "tool"), "")
