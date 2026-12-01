@@ -11,7 +11,7 @@
   <a href="docs/BENCHMARK.md#the-guarded-arm-a-fourth-time-030"><img src="https://img.shields.io/badge/benchmark-119%2F120%20%C2%B7%20strict%20115-brightgreen" alt="Benchmark: 119 of 120 with the guards, 115 by the strict review"></a>
   <br>
   <img src="https://img.shields.io/badge/python-3.10%2B%20%C2%B7%20stdlib%20only-3776AB?logo=python&amp;logoColor=white" alt="Python 3.10 or newer, standard library only">
-  <img src="https://img.shields.io/badge/models-Ollama%20%C2%B7%20llama.cpp%20%C2%B7%20vLLM%20%C2%B7%20LM%20Studio%20%C2%B7%20Strata-6f42c1" alt="Models: Ollama, llama.cpp, vLLM, LM Studio, Strata">
+  <img src="https://img.shields.io/badge/models-Ollama%20%C2%B7%20llama.cpp%20%C2%B7%20vLLM%20%C2%B7%20LM%20Studio%20%C2%B7%20Strata%20%C2%B7%20PolyStrata-6f42c1" alt="Models: Ollama, llama.cpp, vLLM, LM Studio, Strata, PolyStrata">
   <img src="https://img.shields.io/badge/sandbox-Docker%2C%20per%20folder-2496ED?logo=docker&amp;logoColor=white" alt="Sandbox: Docker, per folder">
   <img src="https://img.shields.io/badge/server-Linux%20%C2%B7%20folders%20on%20Windows%20too-555" alt="Server on Linux; folders on Windows computers through the helper">
   <a href="LICENSE"><img src="https://img.shields.io/badge/licence-AGPL--3.0-blue" alt="Licence: AGPL-3.0"></a>
@@ -23,7 +23,7 @@ Eidoloom Studio is an AI agent harness with a code editor around it, in your bro
 turns a model into an agent: the loop that plans and calls tools, the tools themselves, approvals and undo, context
 management, and checks after every edit. The model is yours and interchangeable: [Ollama](https://ollama.com),
 [llama.cpp](https://github.com/ggml-org/llama.cpp), [vLLM](https://github.com/vllm-project/vllm),
-[LM Studio](https://lmstudio.ai) or [Strata](https://github.com/Niko1221/Strata), on your own machine. Nothing goes to a cloud service unless you add one.
+[LM Studio](https://lmstudio.ai), [Strata](https://github.com/Niko1221/Strata) or [PolyStrata](https://github.com/simplexai-labs/PolyStrata), on your own machine. Nothing goes to a cloud service unless you add one.
 
 The editor looks like VS Code (file tree, editor tabs, terminals), with the agent's chat on the side.
 
@@ -215,12 +215,18 @@ picture, video, voice, music and sound engines need a graphics card; Tools & set
    | Server | `gateway` | Notes |
    | --- | --- | --- |
    | [Ollama](https://ollama.com) | `http://127.0.0.1:11434` (the default) | Give it a long context, since agent prompts are 10–30K tokens: set `OLLAMA_CONTEXT_LENGTH=32768` or more for the Ollama service. |
-   | [llama.cpp](https://github.com/ggml-org/llama.cpp) | `http://127.0.0.1:8080` | Start `llama-server` with `--jinja`, so tool calls work, and a large `-c`. |
-   | [vLLM](https://github.com/vllm-project/vllm) | `http://127.0.0.1:8000` | Start it with `--enable-auto-tool-choice` and the model's `--tool-call-parser`. |
-   | [LM Studio](https://lmstudio.ai) | `http://127.0.0.1:1234` | Start its server in the Developer tab. |
+   | [llama.cpp](https://github.com/ggml-org/llama.cpp) | `http://127.0.0.1:8080` | Start `llama-server` with `--jinja`, so tool calls work, and a large `-c`. An AMD build needs ROCm 6.3 or newer. |
+   | [vLLM](https://github.com/vllm-project/vllm) | `http://127.0.0.1:8000` | Start it with `--enable-auto-tool-choice` and the model's `--tool-call-parser`. It reads models in their own format (AWQ, GPTQ, safetensors), not most GGUF files. |
+   | [LM Studio](https://lmstudio.ai) | `http://127.0.0.1:1234` | Start its server in the Developer tab, or `lms server start` without a screen. On a 24 GB card, turn off the model's MTP drafting if it does not load. |
    | [Strata](https://github.com/Niko1221/Strata) | `http://127.0.0.1:8080` | Its own server; or let Studio start it, see [Local models](#local-models-strata-and-polystrata). |
+   | [PolyStrata](https://github.com/simplexai-labs/PolyStrata) | `http://127.0.0.1:8080` | Its own server; or let Studio install and start it, see [Local models](#local-models-strata-and-polystrata). |
 
    If the server needs a key (`--api-key`), put it in `gateway_key`. An address ending in `/v1` works too.
+
+   Each of these was checked with the same agent tests on one Radeon RX 7900 XTX (24 GB) in December 2026: tool calls,
+   edits, commands and long chats worked on all of them. llama.cpp was the fastest (105–118 tokens/s with Qwen3.6-35B-A3B);
+   vLLM worked but was slow on that card (2–10 tokens/s with a 4-bit 27B model, started with `--enforce-eager`,
+   `--kv-cache-dtype fp8` and `--max-num-seqs 1` to fit), since its AMD kernels target data-centre cards.
 
 4. Open a folder in `~/Projects`, pick a model at the top, and ask the agent for something.
 
@@ -256,6 +262,11 @@ new versions and updates them through their own setup (the earlier engine is kep
 | Qwen3.6-35B-A3B UD-Q4_K_M | PolyStrata | 22.7 GB, ~10 GB of RAM | speed: 110–200 tokens/s on a 24 GB card |
 | Ornith 1.5 122B UD-IQ3_XXS | PolyStrata | 49.5 GB, ~37 GB of RAM | following a long chat's rules, Greek; 25–47 tokens/s |
 | Swift 1.5 IQ3_XXS | Strata | 75.8 GB, ~60 GB of RAM | the model Studio's own benchmark used; about 60 tokens/s |
+
+PolyStrata's own setup installs more models than Studio's list, such as Inkling 2 Mini (`setup.sh --family inkling`):
+on a 24 GB card its UD-Q4_K_XL file runs whole on the card with a 256K context at 74–91 tokens/s, and in Studio's 40
+agent tests it passed as many as Swift 1.5 in about half the time. It tends to change files with scripts rather than
+edit tools; Studio puts such changes back and shows them as edit cards (see the changelog).
 
 PolyStrata's own engine does not take `logit_bias` on AMD cards, so for its models Studio removes stray Chinese or
 Cyrillic characters after they are written instead of preventing them; Strata's engine prevents them.
