@@ -117,6 +117,12 @@ and none stopped unfinished. It also found a gap: after a rejection it sent the 
 name or with its uses rewritten, which Studio's checks let through. That is fixed, and on the rerun it asked the user in
 3 of 3 runs. Details: [BENCHMARK.md](docs/BENCHMARK.md#a-second-model-qwen3632k-both-arms).
 
+In December the 40 tests ran on four models with the guards on, scored by the checks alone (pass, review, fail):
+Inkling 2 Mini on PolyStrata 35/5/0 in each of three runs (about 28 minutes for all 40), Swift 1.5 on Strata 35/5/0
+(52 minutes), Qwen3.8 27B with 128K of context on Ollama 33/5/2, and Qwen3.6 35B-A3B 29/4/7. Four of the Qwen failures
+became new checks; the rest were the model's own logic. Details:
+[BENCHMARK.md](docs/BENCHMARK.md#four-models-on-the-december-code).
+
 Every run, the failing check or the reviewer's reason, and how runs are scored: [BENCHMARK.md](docs/BENCHMARK.md).
 
 ## Screenshots

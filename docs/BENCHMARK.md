@@ -315,3 +315,36 @@ were real mistakes). The rerun on that code (v6g) passed 4 of 9 in the strict re
 test 14: 0 of 3). The new rule sent back «ισσοπαλία», «αλλαές» and «ταιριέζει» alone, and both test 6 runs it touched
 passed. What fails now is mostly English words standing alone in Greek prose («validated», «exclusion»), a word glued to
 a file path, and misspellings in text written between tool calls, which only get a note.
+
+## Four models on the December code
+
+All 40 tests once (Inkling three times) with the guards on, on the code of 2026-12-01, on one 24 GB card. Scored by the
+automatic checks alone: the REVIEW runs passed every check and were not judged here.
+
+| Model | Server, context | Pass | Review | Fail | 40 tests in |
+| --- | --- | --- | --- | --- | --- |
+| Inkling 2 Mini UD-Q4_K_XL | PolyStrata, 256K | 35 | 5 | 0 (in each of 3 runs) | 27–28 min |
+| Swift 1.5 IQ3_XXS | Strata, 256K | 35 | 5 | 0 | 52 min |
+| Qwen3.8 27B (`qwen3.8:128k`) | Ollama, 128K | 33 | 5 | 2 | 83 min |
+| Qwen3.6 35B-A3B (`qwen3.6:128k`) | Ollama, 128K | 29 | 4 | 7 | 51 min |
+
+The two Qwen models are Ollama's with `num_ctx` raised to 131072; at 32K the long sessions (13, 14) ran out of room.
+Of their nine failures, five are the model's own logic: rounding the total instead of each entry (1), fixing the
+symptom of a bug rather than its cause (11), reusing a deleted id after the rules check had reminded it (13), a
+`--dry-run` that still printed the real line (22), and a stand-in `ledger.py` for a package that does not exist (5).
+Four led to new checks:
+
+- Qwen3.8 stopped on "I've grasped the overall picture. Plan: 1. Add … 4. Run the tests." The announcement check read
+  only a reply's last sentence; it now finds a plan anywhere in a short reply.
+- Qwen3.6 lost track of a rename it had finished and sent all eight edits again; each failed as "not found" and the
+  turn guard stopped the run as stuck. An edit whose new text is already in the file, with the old text gone, is now
+  answered as made already.
+- Asked for the standard library only, Qwen3.6 installed pytest and wrote its tests with it. A command that installs
+  packages is now held in such a chat, and the agent told to use the standard library or ask.
+- In the long Greek session one English line, "Now let me run the tests to make sure everything works:", reached the
+  user after the three script notes of the run were used. A short English line between tool calls that only says
+  what comes next now leaves a Greek chat.
+
+Rerun twice each on the fixed code: Qwen3.8's test 1 no longer stopped on its plan (one pass, one fail on the rounding);
+Qwen3.6 passed tests 1 and 27 two of two, and the long Greek session passed its checks two of two. Its test 33 still
+failed, now for writing its checks inside `fmt.py` with no test file.
