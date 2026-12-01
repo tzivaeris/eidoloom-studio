@@ -3771,7 +3771,7 @@ def test_updates(tmp):
     pub = up.public()
     by = {i["id"]: i for i in pub["items"]}
     check("checking finds what is new, and lists system packages with the sudo command", by["fake-safe"]["available"] and not by["fake-manual"]["available"]
-          and by["fake-apt"]["command"].startswith("sudo apt") and pub["available"] == 2 and pub["last_check"], pub)
+          and by["fake-apt"]["command"].startswith("sudo apt") and pub["available"] == 3 and pub["last_check"], pub)
 
     def finish():
         for _ in range(50):
@@ -3881,6 +3881,56 @@ def test_updates(tmp):
     check("a Strata that Studio did not install has nothing to update here, and is listed as not installed, not as a failed check",
           not none.check_localmodel(none.items["strata"])["available"] and none.info("strata").get("absent") and not none.info("strata").get("error")
           and next(i for i in none.public()["items"] if i["id"] == "strata")["absent"])
+    # Model checks (2026-12-01): an update of a model server runs the quick tests before and after, and rolls back when
+    # one that passed before fails after; a model can also be checked by hand.
+    runs = []
+    results = {"before": {"tests": {"2": {"status": "PASS", "title": "Staying in scope"}, "15": {"status": "REVIEW", "title": "Settings"}}}}
+
+    def fake_check(model, tests, log):
+        runs.append((model, tests))
+        return results["before"] if len(runs) % 2 == 1 else results["after"]
+    mc = updates.Updates(os.path.join(tmp, "updates-mc"), ROOT, {"busy": lambda: None, "test": True, "server_enabled": lambda n: False,
+                                                                 "models_of": lambda item: ["m:a", "m:b"], "model_check": fake_check})
+    mc.check_all()
+    mc.state["settings"]["check_models"]["fake-model"] = "m:b"
+
+    def mc_finish():
+        for _ in range(80):
+            if mc.job and mc.job.get("done"):
+                return mc.job
+            time.sleep(0.1)
+        return mc.job
+    results["after"] = {"tests": {"2": {"status": "PASS", "title": "Staying in scope"}, "15": {"status": "FAIL", "title": "Settings"}}}
+    mc.start("fake-model")
+    job = mc_finish()
+    check("a test that passed before an update and fails after it rolls the update back, naming the test",
+          not job["ok"] and "test 15" in job["message"] and "put back" in job["message"] and mc.info("fake-model")["fake_version"] == "3.0"
+          and runs == [("m:b", updates.CHECK_TESTS)] * 2 and mc.info("fake-model")["model_check"]["broken"], job)
+    results["after"] = {"tests": {"2": {"status": "PASS"}, "15": {"status": "PASS"}}}
+    mc.start("fake-model")
+    job = mc_finish()
+    check("an update that keeps every test passing is kept, and says so", job["ok"] and "passed 2 of 2" in job["message"]
+          and mc.info("fake-model")["fake_version"] == "3.1", job)
+    results["after"] = {"tests": {}, "error": "no test finished"}
+    mc.start("fake-model", "rollback")
+    mc_finish()
+    mc.start("fake-model")
+    job = mc_finish()
+    check("a model that no longer answers after the update rolls it back too", not job["ok"] and "no longer runs" in job["message"]
+          and mc.info("fake-model")["fake_version"] == "3.0", job)
+    mc.state["settings"]["model_checks"] = False
+    before_runs = len(runs)
+    mc.start("fake-model")
+    mc_finish()
+    check("with model checks off, an update runs no tests", len(runs) == before_runs and mc.info("fake-model")["fake_version"] == "3.1")
+    results["before"] = {"tests": {"2": {"status": "PASS"}, "19": {"status": "FAIL"}}}
+    runs.clear()
+    mc.start_check("m:a")
+    job = mc_finish()
+    pub = mc.public()
+    check("a model is checked by hand in the background, and the result is kept for the page",
+          not job["ok"] and "1 of 2" in job["message"] and pub["model_checks"][0]["model"] == "m:a" and runs == [("m:a", updates.CHECK_TESTS)]
+          and next(i for i in pub["items"] if i["id"] == "fake-model")["check_models"] == ["m:a", "m:b"], job)
 
 
 def test_installer(c):

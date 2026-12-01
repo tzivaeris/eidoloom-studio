@@ -1824,6 +1824,15 @@ html.phone .bv-shot.held .bv-img { touch-action: none; }
 .up-note { font-size: 12px; color: var(--fg-faint); }
 .up-err, .up-last.bad { font-size: 12px; color: var(--err); overflow-wrap: anywhere; }
 .up-last { font-size: 12px; color: var(--fg-dim); overflow-wrap: anywhere; }
+.up-check { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; font-size: 12px; color: var(--fg-dim); min-width: 0; }
+.up-check-lbl { overflow-wrap: anywhere; margin-right: 4px; }
+.up-chip { font-size: 11px; padding: 1px 6px; border-radius: 5px; border: 1px solid var(--border); font-variant-numeric: tabular-nums; }
+.up-chip.ok { color: var(--ok); border-color: color-mix(in srgb, var(--ok) 45%, transparent); }
+.up-chip.bad { color: var(--err); border-color: color-mix(in srgb, var(--err) 50%, transparent); }
+.up-checks { display: flex; flex-direction: column; gap: 8px; }
+.up-checknow { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.up-model { max-width: 100%; min-width: 0; width: auto; }
+.up-checkwith { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
 .up-last.ok { color: var(--ok); }
 .ac-badge.up-new { border-color: var(--warn); color: var(--warn); }
 .up-cmd { display: flex; gap: 6px; align-items: center; }

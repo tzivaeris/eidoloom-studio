@@ -548,6 +548,13 @@ function upSwitch(on, label, change, title = '') {
   b.onclick = async () => { const next = b.getAttribute('aria-checked') !== 'true'; b.disabled = true; try { await change(next); b.setAttribute('aria-checked', String(next)); } catch (e) { errToast(e, 'Not saved'); } b.disabled = false; };
   return b;
 }
+/* A model check (updates.py CHECK_TESTS): "4 of 5 passed", and each test as a chip. */
+function upCheckLine(c, label) {
+  if (!c) return null;
+  const tests = Object.entries(c.tests || {}), ok = tests.filter(([, t]) => t.status === 'PASS' || t.status === 'REVIEW').length;
+  return el('div', { class: 'up-check' }, el('span', { class: 'up-check-lbl', text: `${label}${c.model ? ` · ${c.model}` : ''}: ${c.error || `${ok} of ${tests.length} passed`}` }),
+    ...tests.map(([id, t]) => el('span', { class: 'up-chip ' + (t.status === 'PASS' || t.status === 'REVIEW' ? 'ok' : 'bad'), title: `${t.title} · ${t.status}${t.seconds ? ` · ${t.seconds}s` : ''}`, text: id })));
+}
 const UP_ICONS = { models: 'brain', docker: 'layers', engines: 'plug', programs: 'cube', system: 'terminal' };
 async function paneUpdates(box) {
   let d = await GET('/api/admin/updates'), timer = null, checking = false;
@@ -576,6 +583,13 @@ async function paneUpdates(box) {
     if (item.packages?.length) out.append(el('div', { class: 'up-pkgs' }, ...item.packages.map(p => el('div', {}, el('code', { text: p.name }), ` ${p.current} → ${p.latest}`))));
     if (item.command) out.append(el('div', { class: 'up-cmd' }, el('code', { text: item.command }), el('button', { class: 'btn sm', onclick: () => copyText(item.command).then(() => toast('Copied', 'success', 1200)) }, 'Copy')));
     if (item.last) out.append(el('div', { class: 'up-last ' + (item.last.ok ? 'ok' : 'bad'), text: `${item.last.ok ? '✓' : '✗'} ${item.last.auto ? 'Automatic ' : ''}${item.last.action === 'rollback' ? 'rollback' : 'update'} ${ago(item.last.at)}: ${item.last.message}` }));
+    if (item.checks_models && item.check_models?.length && d.settings.model_checks) {
+      const pickModel = el('select', { class: 'dlg-input up-model', 'aria-label': 'Model to check ' + item.name }, ...item.check_models.map(m => el('option', { value: m, text: m })));
+      pickModel.value = item.check_model || item.check_models[0];
+      pickModel.onchange = () => POST('/api/admin/updates/settings', { check_models: { [item.id]: pickModel.value } }).then(r => { d = r; toast('Saved', 'success', 1000); }).catch(e => errToast(e, 'Not saved'));
+      out.append(el('div', { class: 'up-note up-checkwith' }, 'Checked before and after an update with ', pickModel));
+    }
+    if (item.model_check) out.append(upCheckLine(item.model_check.before, 'Before the last update'), upCheckLine(item.model_check.after, 'After it'));
     return out;
   };
   const render = () => {
@@ -593,9 +607,22 @@ async function paneUpdates(box) {
       el('div', { class: 'up-window' }, 'Between ', from, ' and ', to, ', only when no agent run or picture is working. Docker images and npm tool servers update this way; each is tested afterwards and rolled back if the test fails. The rest waits for you.'),
       el('div', { class: 'muted', text: (d.last_check ? `Last checked ${ago(d.last_check)}` : 'Not checked yet') + ` · ${d.available} with something new` }));
     const job = d.job ? el('div', { class: 'ac-card up-job ' + (!d.job.done ? 'working' : d.job.ok ? 'ok' : 'bad') },
-      el('b', { text: `${!d.job.done ? (d.job.action === 'rollback' ? 'Rolling back' : 'Updating') : d.job.ok ? 'Done' : 'Failed'}: ${d.job.name}` }),
+      el('b', { text: `${!d.job.done ? (d.job.action === 'rollback' ? 'Rolling back' : d.job.action === 'check' ? 'Checking' : 'Updating') : d.job.ok ? 'Done' : 'Failed'}: ${d.job.name}` }),
       d.job.message ? el('div', { text: d.job.message }) : null,
       d.job.log?.length ? el('pre', { class: 'up-log', text: d.job.log.join('\n') }) : null) : null;
+    const models = (S.models || []).map(m => m.name).filter(n => n && !n.startsWith('codex:'));
+    const checkPick = el('select', { class: 'dlg-input up-model', 'aria-label': 'Model to check' }, ...models.map(m => el('option', { value: m, text: m })));
+    try { if (models.includes(localStorage.getItem('studio.checkModel'))) checkPick.value = localStorage.getItem('studio.checkModel'); } catch { }
+    const busyNow = d.job && !d.job.done;
+    const checks = el('div', { class: 'ac-card up-checks' },
+      el('div', { class: 'dlg-sub' }, el('span', { html: ico('gauge', 14) }), ' Model checks'),
+      upSwitch(d.settings.model_checks, 'Test the model before and after updating Strata or PolyStrata', on => POST('/api/admin/updates/settings', { model_checks: on }).then(r => { d = r; render(); })),
+      el('div', { class: 'up-note', text: `Runs ${d.check_tests.split(',').length} quick agent tests (${d.check_tests}) of Studio's benchmark on the model, a few minutes each time. A test that passed before and fails after, or a model that no longer answers, puts the earlier version back. After updating Ollama or another model server yourself, check a model here.` }),
+      el('div', { class: 'up-checknow' }, checkPick, el('button', { class: 'btn sm primary', disabled: busyNow || !models.length, onclick: async () => {
+        try { localStorage.setItem('studio.checkModel', checkPick.value); } catch { }
+        try { await POST('/api/admin/updates/modelcheck', { model: checkPick.value }); await refresh(); } catch (e) { errToast(e, 'Could not start the check'); }
+      } }, 'Check now')),
+      ...(d.model_checks || []).slice(0, 5).map(c => el('div', {}, el('span', { class: 'muted', text: new Date(c.at * 1000).toLocaleString() + ' · ' }), upCheckLine(c, 'Check'))));
     const groups = d.groups.map(([g, label]) => {
       const items = d.items.filter(i => i.group === g && !i.absent);
       return items.length ? el('div', { class: 'ac-card up-group' }, el('div', { class: 'dlg-sub' }, el('span', { html: ico(UP_ICONS[g] || 'gear', 14) }), ' ' + label), ...items.map(row)) : null;
@@ -606,7 +633,7 @@ async function paneUpdates(box) {
       ...absent.map(i => el('div', { class: 'up-note', text: i.name }))) : null;
     const hist = d.history.length ? el('details', { class: 'ac-card up-hist' }, el('summary', { text: `History (${d.history.length})` }),
       ...d.history.map(h => el('div', { class: 'up-last ' + (h.ok ? 'ok' : 'bad'), text: `${new Date(h.at * 1000).toLocaleString()} · ${h.name} · ${h.auto ? 'automatic ' : ''}${h.action}: ${h.message}` }))) : null;
-    box.replaceChildren(...[acHead('Updates', 'The tools Studio uses: what is installed, what is new, and updating them.', check), settings, job, ...groups, away, hist].filter(Boolean));
+    box.replaceChildren(...[acHead('Updates', 'The tools Studio uses: what is installed, what is new, and updating them.', check), settings, job, checks, ...groups, away, hist].filter(Boolean));
     clearTimeout(timer);
     if (d.job && !d.job.done && box.isConnected) timer = setTimeout(refresh, 2000);
     updatesBadge(d.available);

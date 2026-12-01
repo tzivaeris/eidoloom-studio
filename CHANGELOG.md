@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- **Updates check models.** An update of Strata or PolyStrata runs five quick agent tests of Studio's benchmark on a
+  model you choose, before and after; a test that passed before and fails after, or a model that stops answering, puts
+  the earlier version back. **Check now** runs the same tests on any model, for example after you update Ollama.
 - **Edits made by commands ask like edits.** Some models change files with a script instead of their edit tools, so
   you saw no change card and could not reject the change. Now, when a command looks like it writes files, Studio keeps
   their text first, then puts each file it changed or made back and shows the change as an edit card, kept only on your

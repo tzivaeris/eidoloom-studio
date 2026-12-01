@@ -22,6 +22,7 @@
  "/api/admin/setup/stop": "files",
  "/api/admin/updates/apply": "files",
  "/api/admin/updates/check": "files",
+ "/api/admin/updates/modelcheck": "files",
  "/api/admin/updates/settings": "files",
  "/api/admin/users/delete": "files",
  "/api/admin/users/reset-link": "files",

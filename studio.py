@@ -16897,12 +16897,71 @@ def updates_server_ready(name, timeout):
     return False
 
 
+def updates_models_of(item):
+    """The models an update of this item can be checked with: the local server's profiles from its folder."""
+    if item.get("kind") == "fake":
+        return ["fake-model:a", "fake-model:b"]
+    want = {"polystrata": "polystrata", "strata": "strata"}.get(item.get("id"))
+    return sorted(name for name, p in strata_profiles().items() if p.get("kind") == want)
+
+
+def free_port():
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        return sock.getsockname()[1]
+
+
+def updates_model_check(model, tests, log):
+    """Runs the benchmark's quick tests (sandbox/overnight.py with its own private Studio) against `model`: Studio's local
+    server for a local model, started with that model, else the gateway. {"tests": {id: {status, title, seconds}}, "error"}."""
+    fake = APP.cfg.get("updates_fake_check")
+    if isinstance(fake, dict):                             # the tests' stand-in: {model: {"tests": …} or {"error": …}}
+        return fake.get(model) or {"error": "no fake result"}
+    runner = os.path.join(os.path.dirname(os.path.abspath(__file__)), "sandbox", "overnight.py")
+    if not os.path.isfile(runner):
+        return {"error": "sandbox/overnight.py is missing"}
+    if is_local_model(model):
+        try:
+            strata_ensure(types.SimpleNamespace(model=model, emit=lambda *a, **k: None))
+        except ModelError as e:
+            return {"error": str(e)}
+        gateway = local_base()
+    else:
+        gateway = APP.cfg["gateway"]
+    root = os.path.join(APP.data_dir, "updates", "checks", time.strftime("%Y%m%d-%H%M%S-") + re.sub(r"[^\w.-]+", "_", model)[:60])
+    os.makedirs(root, exist_ok=True)
+    until = time.strftime("%H:%M", time.localtime(time.time() + 50 * 60))
+    argv = [sys.executable, runner, "--plan", f"{model}={tests}", "--root", root, "--gateway", gateway,
+            "--port", str(free_port()), "--until", until]
+    try:
+        proc = subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, cwd=os.path.dirname(runner))
+        deadline = time.time() + 55 * 60
+        for line in proc.stdout:
+            line = line.strip()
+            if re.search(r"\b(PASS|FAIL|REVIEW|ERROR)\b|load |studio started", line):
+                log(line[-200:])
+            if time.time() > deadline:
+                proc.kill()
+                break
+        proc.wait(timeout=60)
+    except (OSError, subprocess.SubprocessError) as e:
+        return {"error": f"the check did not run: {e}"}
+    results = read_json(os.path.join(root, "results.json"), None)
+    items = results if isinstance(results, list) else (results or {}).get("results") or []
+    tests_out = {str(r.get("test")): {"status": r.get("status"), "title": r.get("title", ""), "seconds": r.get("seconds")}
+                 for r in items if isinstance(r, dict) and r.get("model") == model}
+    if not tests_out:
+        return {"error": "no test finished (the model did not answer, or the check timed out)"}
+    return {"tests": tests_out}
+
+
 def make_updates():
     import updates
     test = APP.cfg.get("updates_catalog") == "test"
     hooks = {"busy": updates_busy, "restart_server": APP.mcp.restart, "server_ready": updates_server_ready, "test": test,
              "server_enabled": lambda name: bool((APP.mcp.spec(name) or {}).get("enabled")),
-             "config_get": lambda key: APP.cfg.get(key), "local_stop": local_stop}
+             "config_get": lambda key: APP.cfg.get(key), "local_stop": local_stop,
+             "models_of": updates_models_of, "model_check": updates_model_check}
     return updates.Updates(APP.data_dir, os.path.dirname(os.path.abspath(__file__)), hooks)
 
 
@@ -17036,8 +17095,28 @@ def updates_settings(req):
             if iid not in up.items or not up.items[iid]["auto_ok"] or not isinstance(on, bool):
                 raise ApiError(400, f"{iid} cannot update by itself")
             up.info(iid)["auto"] = on
+        if req.field("model_checks") is not None:
+            settings["model_checks"] = req.field("model_checks") is True
+        chosen = req.field("check_models") or {}
+        if not isinstance(chosen, dict):
+            raise ApiError(400, "check_models maps an id to a model")
+        for iid, model in chosen.items():
+            if iid not in up.items or not up.items[iid].get("model_check") or model not in up.models_of(up.items[iid]):
+                raise ApiError(400, f"{model} cannot check {iid}")
+            settings["check_models"][iid] = model
         up.save()
     return up.public()
+
+
+@route("POST", "/api/admin/updates/modelcheck", admin=True)
+def updates_modelcheck(req):
+    """Runs the quick check tests on one model now (after updating Ollama by hand, say)."""
+    up = need_updates()
+    model = need_str({"model": req.field("model")}, "model")
+    known = {m["name"] for m in fetch_models()} | set(strata_profiles())
+    if model not in known and not isinstance(APP.cfg.get("updates_fake_check"), dict):
+        raise ApiError(404, "unknown model")
+    return {"job": update_call(up.start_check, model)}
 
 
 # ---------------------------------------------------------------------------

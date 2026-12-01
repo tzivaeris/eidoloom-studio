@@ -15,6 +15,11 @@ Each item says what is installed, what is newest, and how to update, test and ro
 Automatic updates (settings `auto`, `window`) run only for items marked safe: Docker images that are not databases and do
 not change one and npx tool servers, at night, and only while
 Studio is idle. Every update is tested; a failed test rolls it back.
+
+Model checks: an update of a local model server (Strata, PolyStrata) runs a few quick agent tests of the benchmark
+(CHECK_TESTS, through the hook `model_check`, which runs sandbox/overnight.py against the model) before and after. A test
+that passed before and fails after, or a model that no longer answers, rolls the update back. The same check runs on any
+model from the page (`start_check`), for example after updating Ollama by hand.
 """
 import glob
 import json
@@ -32,6 +37,8 @@ import urllib.request
 HOME = os.path.expanduser("~")
 OPT = os.path.join(HOME, ".local", "opt")
 UA = {"User-Agent": "eidoloom-studio-updates/1.0"}
+CHECK_TESTS = "2,15,19,23,32"          # quick tests every model in the benchmark passed: scope, reading, a JSON edit, tests, Greek
+CHECK_OK = ("PASS", "REVIEW")
 TORCH = re.compile(r"^(torch|torchvision|torchaudio|pytorch-triton-rocm|triton)==", re.I)
 
 
@@ -77,10 +84,10 @@ def catalog(root):
          "dockerfile": os.path.join(root, "sandbox", "images", "universal.Dockerfile"),
          "note": "Rebuilt from its Dockerfile with fresh base images and tools (a large download). New sandboxes use it; running ones keep theirs until recreated."},
         # ---- Local models: the checkouts Tools & setup installed (or the config names); their own setup.sh updates them
-        {"id": "polystrata", "group": "models", "name": "PolyStrata (local models)", "kind": "localmodel", "key": "polystrata_dir", "home": "terminal",
+        {"id": "polystrata", "group": "models", "name": "PolyStrata (local models)", "kind": "localmodel", "key": "polystrata_dir", "home": "terminal", "model_check": True,
          "auto_ok": False, "note": "Gets the newest code, rebuilds the engine for the card and updates the models' settings (its own setup.sh --update). "
                                    "Its models stay; the earlier engine is kept for rolling back."},
-        {"id": "strata", "group": "models", "name": "Strata", "kind": "localmodel", "key": "strata_dir", "home": "", "auto_ok": False,
+        {"id": "strata", "group": "models", "name": "Strata", "kind": "localmodel", "key": "strata_dir", "home": "", "auto_ok": False, "model_check": True,
          "note": "The same through Strata's own setup.sh --update. A Strata that a Strata gateway runs is updated by that gateway instead."},
         # ---- Tool servers and engines
         {"id": "context7", "group": "engines", "name": "Context7 tool server", "kind": "npx", "package": "@upstash/context7-mcp", "servers": ["context7"], "auto_ok": True},
@@ -125,6 +132,8 @@ def test_catalog():
     """Two fake items, for Studio's tests (config updates_catalog "test"): nothing on this machine is touched."""
     return [{"id": "fake-safe", "group": "docker", "name": "Fake service", "kind": "fake", "auto_ok": True, "version": "1.0", "newest": "1.1"},
             {"id": "fake-manual", "group": "engines", "name": "Fake engine", "kind": "fake", "auto_ok": False, "version": "2.0", "newest": "2.0", "note": "Waits for a click."},
+            {"id": "fake-model", "group": "models", "name": "Fake model server", "kind": "fake", "auto_ok": False, "version": "3.0", "newest": "3.1",
+             "model_check": True},
             {"id": "fake-apt", "group": "system", "name": "System packages", "kind": "apt", "fake": True, "auto_ok": False}]
 
 
@@ -142,6 +151,9 @@ class Updates:
         except (OSError, ValueError):
             self.state = {}
         self.state.setdefault("settings", {"auto": True, "window": [3, 5]})
+        self.state["settings"].setdefault("model_checks", True)
+        self.state["settings"].setdefault("check_models", {})
+        self.state.setdefault("model_checks", [])
         self.state.setdefault("items", {})
         self.state.setdefault("history", [])
         self.job = None
@@ -169,8 +181,11 @@ class Updates:
                             "auto_ok": item["auto_ok"], "auto": self.auto_on(iid), "current": st.get("current"), "latest": st.get("latest"),
                             "available": bool(st.get("available")), "detail": st.get("detail", ""), "error": st.get("error", ""),
                             "command": st.get("command", ""), "packages": st.get("packages", []), "checked": st.get("checked"),
-                            "last": st.get("last"), "can_rollback": bool(st.get("prev")), "absent": bool(st.get("absent"))})
-            return {"settings": self.state["settings"], "items": out, "groups": GROUPS, "job": self.job,
+                            "last": st.get("last"), "can_rollback": bool(st.get("prev")), "absent": bool(st.get("absent")),
+                            "checks_models": bool(item.get("model_check")), "check_models": self.models_of(item) if item.get("model_check") else [],
+                            "check_model": self.check_model(item) if item.get("model_check") else None, "model_check": st.get("model_check")})
+            return {"settings": self.state["settings"], "items": out, "groups": GROUPS, "job": self.job, "check_tests": CHECK_TESTS,
+                    "model_checks": self.state["model_checks"][-10:][::-1],
                     "last_check": self.state.get("last_check"), "history": self.state["history"][-40:][::-1],
                     "available": sum(1 for i in out if i["available"])}
 
@@ -338,6 +353,10 @@ class Updates:
                 "detail": f"{behind} new commit{'s' if behind != 1 else ''}" if behind else ""}
 
     def update_localmodel(self, item):
+        return self.with_model_check(item, lambda: self.update_localmodel_now(item),
+                                     lambda: self.rollback_localmodel(item, self.info(item["id"]).get("prev") or {}))
+
+    def update_localmodel_now(self, item):
         path = self.local_path(item)
         if not path:
             raise Fail("not installed by Studio")
@@ -470,6 +489,90 @@ class Updates:
                 "detail": "As of the last apt update on " + time.strftime("%Y-%m-%d", time.localtime(stamp)) + "; Studio cannot use sudo, so run the command yourself."}
 
     # ------------------------------------------------------------------ updating
+    # ------------------------------------------------------------- model checks
+    def models_of(self, item):
+        hook = self.hooks.get("models_of")
+        try:
+            return list(hook(item)) if hook else []
+        except Exception:
+            return []
+
+    def check_model(self, item):
+        """The model an update of this item is checked with: the one chosen on the page, else its first model."""
+        chosen = self.state["settings"]["check_models"].get(item["id"])
+        models = self.models_of(item)
+        return chosen if chosen in models else (models[0] if models else None)
+
+    def run_model_check(self, model):
+        """{"model", "at", "tests": {id: {"status", "title", "seconds"}}, "error"} from the hook; error when it could not run."""
+        self.log(f"Checking {model} with tests {CHECK_TESTS}")
+        try:
+            out = self.hooks["model_check"](model, CHECK_TESTS, self.log)
+        except Exception as e:
+            out = {"tests": {}, "error": str(e)}
+        out = {"model": model, "at": time.time(), "tests": out.get("tests") or {}, "error": out.get("error") or ""}
+        passed = sum(1 for t in out["tests"].values() if t.get("status") in CHECK_OK)
+        self.log(f"Check of {model}: " + (out["error"] or f"{passed} of {len(out['tests'])} passed"))
+        return out
+
+    @staticmethod
+    def broken(before, after):
+        """What the update broke: tests that passed before and not after, or a model that answered before and not after."""
+        if after.get("error") and not before.get("error"):
+            return [f"the model no longer runs the tests ({after['error']})"]
+        out = []
+        for tid, was in (before.get("tests") or {}).items():
+            now = (after.get("tests") or {}).get(tid)
+            if was.get("status") in CHECK_OK and (now or {}).get("status") not in CHECK_OK:
+                out.append(f"test {tid} ({was.get('title', '')}) {was['status']} → {(now or {}).get('status', 'missing')}")
+        return out
+
+    def with_model_check(self, item, update, rollback):
+        """Runs `update` between two model checks; rolls back with `rollback` and raises when the second breaks the first."""
+        model = self.check_model(item) if (item.get("model_check") and self.state["settings"].get("model_checks")
+                                           and self.hooks.get("model_check")) else None
+        if not model:
+            return update()
+        before = self.run_model_check(model)
+        message = update()
+        after = self.run_model_check(model)
+        broken = [] if before.get("error") else self.broken(before, after)
+        self.info(item["id"])["model_check"] = {"model": model, "before": before, "after": after, "broken": broken}
+        if broken:
+            self.log("The update broke: " + "; ".join(broken) + "; rolling back")
+            try:
+                rollback()
+            except Exception as e:
+                raise Fail(f"the new version broke {model} ({'; '.join(broken)}) and rolling back failed: {e}")
+            self.info(item["id"]).pop("prev", None)
+            raise Fail(f"the new version broke {model} ({'; '.join(broken)}), so the earlier one was put back")
+        passed = sum(1 for t in after["tests"].values() if t.get("status") in CHECK_OK)
+        note = (f" The check could not run before the update ({before['error']}); after it {passed} of {len(after['tests'])} passed."
+                if before.get("error") else f" {model} passed {passed} of {len(after['tests'])} check tests after it, as before.")
+        return message + note
+
+    def start_check(self, model):
+        """Checks a model in the background, like an update job (one job at a time)."""
+        with self.lock:
+            if self.job and not self.job.get("done"):
+                raise Fail(f"{self.job['name']} is busy; wait for it")
+            if not self.hooks.get("model_check"):
+                raise Fail("model checks are not available here")
+            self.job = {"id": "model-check", "name": f"Model check: {model}", "action": "check", "started": time.time(), "log": [],
+                        "done": False, "ok": None, "auto": False}
+        threading.Thread(target=self.run_check_job, args=(model,), daemon=True).start()
+        return self.job
+
+    def run_check_job(self, model):
+        out = self.run_model_check(model)
+        passed = sum(1 for t in out["tests"].values() if t.get("status") in CHECK_OK)
+        ok = not out["error"] and passed == len(out["tests"]) and passed > 0
+        with self.lock:
+            self.state["model_checks"] = (self.state["model_checks"] + [out])[-30:]
+            self.save()
+        self.job.update(done=True, ok=ok, ended=time.time(),
+                        message=out["error"] or f"{model}: {passed} of {len(out['tests'])} check tests passed")
+
     def start(self, iid, action="update", auto=False):
         """Runs an update or a rollback in the background; one at a time."""
         with self.lock:
@@ -839,6 +942,10 @@ class Updates:
         return {"current": have, "latest": item["newest"], "available": have != item["newest"]}
 
     def update_fake(self, item):
+        return self.with_model_check(item, lambda: self.update_fake_now(item),
+                                     lambda: self.rollback_fake(item, self.info(item["id"]).get("prev") or {}))
+
+    def update_fake_now(self, item):
         time.sleep(0.5)
         self.info(item["id"])["prev"] = {"version": self.info(item["id"]).get("fake_version", item["version"])}
         self.info(item["id"])["fake_version"] = item["newest"]

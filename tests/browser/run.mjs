@@ -36,7 +36,8 @@ const gwPort = await freePort(), port = await freePort(), voicePort = await free
 fs.mkdirSync(projects);
 const cfg = path.join(tmp, 'app', 'config.json');
 fs.mkdirSync(path.dirname(cfg));
-fs.writeFileSync(cfg, JSON.stringify({ codex: true, codex_command: `python3 ${path.join(ROOT, 'tests', 'mock_codex.py')}`, host: '127.0.0.1', port, voice_url: `http://127.0.0.1:${voicePort}`, gateway: `http://127.0.0.1:${gwPort}`, workspace_roots: [projects], default_model: 'quartz:strata', max_turns: 10, user_root: path.join(tmp, 'users'), comfyui_url: `http://127.0.0.1:${gwPort}`, updates: true, updates_catalog: 'test', installer_catalog: 'test' }));
+fs.writeFileSync(cfg, JSON.stringify({ codex: true, codex_command: `python3 ${path.join(ROOT, 'tests', 'mock_codex.py')}`, host: '127.0.0.1', port, voice_url: `http://127.0.0.1:${voicePort}`, gateway: `http://127.0.0.1:${gwPort}`, workspace_roots: [projects], default_model: 'quartz:strata', max_turns: 10, user_root: path.join(tmp, 'users'), comfyui_url: `http://127.0.0.1:${gwPort}`, updates: true, updates_catalog: 'test', installer_catalog: 'test',
+  updates_fake_check: { 'quartz:strata': { tests: { '2': { status: 'PASS', title: 'Staying in scope' }, '15': { status: 'FAIL', title: 'Settings from reading' } } } } }));
 // Updates' nightly window (03:00-05:00 by default) away from now, so the safe fake item is not updated by itself
 // in the middle of the test when it runs at night
 const awayHour = (new Date().getHours() + 12) % 24;
@@ -2828,7 +2829,7 @@ if sys.argv[3] == '1': open(os.path.join(d, 'paper.pdf'), 'wb').write(studio.off
   check('system packages show the sudo command to copy, with no Update button', (await page.textContent('.up-row[data-id="fake-apt"] .up-cmd')).includes('sudo apt install --only-upgrade ffmpeg')
     && await page.locator('.up-row[data-id="fake-apt"] button:has-text("Update")').count() === 0);
   check('the account button and the Updates entry show that something is new', await page.locator('#btn-account.has-updates').count() === 1
-    && (await page.textContent('.ac-nav button[data-section="updates"] .up-count')) === '2');
+    && (await page.textContent('.ac-nav button[data-section="updates"] .up-count')) === '3');
   await page.click('.up-row[data-id="fake-safe"] button:has-text("Update")');
   await page.waitForSelector('.up-job.ok', { timeout: 10000 }).catch(() => {});
   check('Update runs it, shows the result, and offers Roll back', (await page.textContent('.up-job')).includes('Done: Fake service')
@@ -2836,6 +2837,14 @@ if sys.argv[3] == '1': open(os.path.join(d, 'paper.pdf'), 'wb').write(studio.off
   await page.click('.up-row[data-id="fake-safe"] .toggle');
   await page.waitForTimeout(300);
   check('a safe item can be kept from updating by itself', (await api('/api/admin/updates')).data.items.find(i => i.id === 'fake-safe').auto === false);
+  check('a model server is checked before and after an update with a model chosen on its row',
+    (await page.textContent('.up-row[data-id="fake-model"]')).includes('Checked before and after an update with') && await page.locator('.up-row[data-id="fake-model"] select.up-model option').count() === 2);
+  await page.selectOption('.up-checks select.up-model', 'quartz:strata');
+  await page.click('.up-checks button:has-text("Check now")');
+  await page.waitForSelector('.up-job.bad', { timeout: 10000 }).catch(() => {});
+  await page.waitForSelector('.up-checks .up-chip', { timeout: 5000 }).catch(() => {});
+  check('Check now runs the quick tests on a model and shows each test passed or failed', (await page.textContent('.up-job')).includes('Model check: quartz:strata')
+    && (await page.textContent('.up-checks')).includes('1 of 2 passed') && await page.locator('.up-checks .up-chip.bad').count() === 1, await page.textContent('.up-checks'));
   await page.click('.ac-nav button[data-section="setup"]');
   await page.waitForSelector('.ac-pane .su-row', { timeout: 8000 }).catch(() => {});
   const suText = await page.textContent('.ac-pane');
