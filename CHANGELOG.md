@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- **A local model leaves the card to pictures, videos, songs, readings and sounds.** On a machine without the Ollama
+  Manager nothing made room on the graphics card: Inkling 2 Mini at 256K holds nearly all of a 24 GB card, and ComfyUI
+  needs 12 GB. Before such a tool call Studio now stops the model server it started (unless another chat uses a local
+  model), and the model's next step starts it again, about 20 seconds for Inkling. Config `local_free_card`.
 - **Fixed**: pressing Larger, Smaller or Fit on a PDF or Office document while it was still opening threw an error; the buttons now wait for the pages.
 - **About gives the version** (from a new `VERSION` file, 0.4.0) and names PolyStrata among the model servers.
 - **Inkling 2 Mini in Tools & setup**, at 128K or 256K of context: the best model of the December benchmark, whole on a

@@ -20,6 +20,7 @@ TOOLS = [
     {"name": "slow", "description": "Waits.", "inputSchema": {"type": "object", "properties": {"seconds": {"type": "number"}}}},
     {"name": "count", "description": "Counts to three, sending progress notifications when asked.", "inputSchema": {"type": "object", "properties": {}}},
     {"name": "picture", "description": "Returns a picture.", "inputSchema": {"type": "object"}},
+    {"name": "generate_image", "description": "Plays ComfyUI's picture tool (only its name matters).", "inputSchema": {"type": "object"}},
     {"name": "pinged", "description": "Whether the client answered a ping.", "inputSchema": {"type": "object"}},
     {"name": "env", "description": "Reads an environment variable.", "inputSchema": {"type": "object", "properties": {"name": {"type": "string"}}}},
 ]
@@ -49,6 +50,8 @@ def call(name, args):
     if name == "picture":
         png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
         return {"content": [{"type": "image", "data": png, "mimeType": "image/png"}, {"type": "text", "text": "a red square"}]}
+    if name == "generate_image":
+        return {"content": [{"type": "text", "text": "made a picture"}]}
     if name == "pinged":
         return {"content": [{"type": "text", "text": "yes" if STATE["pinged"] else "no"}]}
     if name == "env":

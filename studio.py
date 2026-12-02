@@ -141,6 +141,7 @@ DEFAULT_CONFIG = {
     "comfyui_swap_file": "",      # the comfyui MCP server's COMFYUI_SWAP_FILE, so the dashboard can say when Strata is unloaded
     "codex": False,               # admins may pick OpenAI's Codex (through `codex app-server` and their ChatGPT login) as the chat's agent
     "codex_command": "codex",     # the Codex CLI; the tests point it at tests/mock_codex.py
+    "local_free_card": True,      # stop the local model server Studio started before a picture, video, song, reading or sound
     "codex_free_card": True,      # unload an idle Strata before a Codex chat's first picture, voice, sound or Blender call
 }
 
@@ -3055,6 +3056,21 @@ def strata_ensure(run):
                 run.emit("status", text=f"Switching Strata from {st.get('model')} to {run.model}…")
             strata_stop()
         strata_start(run.model, run)
+
+
+def local_free_card(run, tool):
+    """Before a picture, video, song, reading or sound, stops the model server Studio started for this run, so the tool
+    has the whole card; strata_ensure starts it again for the model's next step (about 20 s for Inkling 2 Mini). Without
+    the Ollama Manager nothing else makes that room: on a fresh machine Inkling 256K holds nearly all of a 24 GB card,
+    and ComfyUI needs 12 GB (2026-12-02). Not while another run uses a local model. Config local_free_card."""
+    if not APP.cfg.get("local_free_card", True) or not strata_dir() or run.model not in strata_profiles():
+        return
+    with STRATA_PROC["lock"]:
+        if not strata_running_pid() or any(r is not run and is_strata_model(r.model) for r in APP.active.values()):
+            return
+        run.emit("status", text=f"Unloading {run.model} so {tool} has the whole graphics card; it loads again for the next step…")
+        strata_stop()
+    guard_event(run, "recovered", "local_free_card", "unloaded", lapse=False, tool=tool)
 
 
 def local_stop():
@@ -9953,6 +9969,7 @@ def tool_mcp(run, name, args):
             run.emit("open_browser")             # the user's window opens the Browser tab the first time a run uses it
     if entry["tool"] in CACHE_SWAP_TOOLS:
         cache_save(run, "before " + entry["tool"])       # the tool may unload Strata to make room on the card
+        local_free_card(run, entry["tool"])
     if entry["server"] in ENGINE_SERVERS:
         run.engines_used = True                          # released before the model's next turn (release_engines)
     client = APP.mcp.current(entry["server"], entry["client"])

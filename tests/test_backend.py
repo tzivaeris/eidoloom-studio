@@ -6096,8 +6096,26 @@ def test_strata_started(tmp):
         s3 = started()
         check("the next start leaves room for the tools: --vram-reserve-mib 9216", len(s3) == 3
               and s3[2]["args"][s3[2]["args"].index("--vram-reserve-mib") + 1] == "9216", s3[-1:])
+        # A picture, video, song, reading or sound stops the model server first, so the tool has the whole card, and the
+        # model's next step starts it again (2026-12-02: a fresh machine has no Manager to make that room).
+        mock = [sys.executable, os.path.join(ROOT, "tests", "mock_mcp.py")]
+        admin.post("/api/admin/mcp", {"servers": [{"name": "comfyui", "command": mock[0], "args": mock[1:], "approval": "with_commands"}]})
+        wait_until(lambda: all(x.get("state") == "ready" for x in admin.get("/api/admin/mcp")[1]["servers"]), 20)
+        before = started()
+        _, events = run_agent(admin, ws, sid2, "use mcp mcp__comfyui__generate_image {}", model="swift-1.5-iq3_xxs-128k", auto_commands=True)
+        after = started()
+        unloads = [e for e in events if e.get("type") == "status" and (e.get("text") or "").startswith("Unloading swift-1.5-iq3_xxs-128k")]
+        check("a picture call stops the model server Studio started, and the model's next step starts it again",
+              len(unloads) == 1 and not alive(before[-1]["pid"]) and len(after) == len(before) + 1 and after[-1]["model"] == "swift-1.5-iq3_xxs-128k"
+              and any(e.get("type") == "tool_result" and "made a picture" in (e.get("output") or "") for e in events)
+              and events[-1].get("type") == "done", [len(unloads), len(before), len(after), [e.get("type") for e in events][-4:]])
+        _, events = run_agent(admin, ws, sid2, "use mcp mcp__comfyui__echo {\"text\": \"x\"}", model="swift-1.5-iq3_xxs-128k", auto_commands=True)
+        check("a call that does not use the card leaves the model loaded", len(started()) == len(after) and alive(after[-1]["pid"])
+              and not any((e.get("text") or "").startswith("Unloading") for e in events if e.get("type") == "status"))
+        admin.post("/api/admin/mcp", {"servers": []})
         c = admin.post("/api/card/strata_idle", {"minutes": 5})[1]
         check("the idle time is Studio's own here", c.get("strata_idle") == 5 and json.load(open(config))["strata_idle_minutes"] == 5, c)
+        prev = started()
         gone = servers.pop()
         gone.kill()                        # Studio ends without stopping its Strata (no systemd to end both)
         gone.wait(10)
@@ -6108,7 +6126,7 @@ def test_strata_started(tmp):
         _, events = run_agent(admin, ws, sid, "Please list the files", model="swift-1.5-iq3_xxs", auto_commands=True)
         s4 = started()
         check("a new Studio takes that server back as its own: it switches it instead of calling it another program's",
-              len(s4) == 4 and s4[3]["model"] == "swift-1.5-iq3_xxs" and not alive(s3[2]["pid"])
+              len(s4) == len(prev) + 1 and s4[-1]["model"] == "swift-1.5-iq3_xxs" and not alive(prev[-1]["pid"])
               and not any(e.get("type") == "error" for e in events), [s4[-1:], [e.get("message") for e in events if e.get("type") == "error"]])
     finally:
         for proc in servers:
