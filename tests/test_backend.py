@@ -5893,6 +5893,8 @@ def test_previews(c, projects, st_port):
     check("only Studio can embed it", "frame-ancestors 'self'" in policy and not r.getheader("X-Frame-Options"), r.getheader("X-Frame-Options"))
     check("the rest of Studio still refuses to be embedded", c.get("/")[2].getheader("X-Frame-Options") == "DENY")
     check("relative files load too", fetch(f"/preview/{token}/site/css/a.css")[0] == 200)
+    check("a previewed page may fetch its own modules and files from its opaque origin, without credentials (a three.js page stayed at 0%)",
+          r.getheader("Access-Control-Allow-Origin") == "null" and r.getheader("Access-Control-Allow-Credentials") is None, r.getheaders())
     check("a folder serves its index", fetch(f"/preview/{token}/site/")[1] == b"<h1>hi</h1>")
     svg = fetch(f"/preview/{token}/logo.svg")
     check("an SVG opened directly is sandboxed too", svg[0] == 200 and "sandbox" in (svg[2].getheader("Content-Security-Policy") or ""))

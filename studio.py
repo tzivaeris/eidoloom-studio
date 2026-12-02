@@ -1569,6 +1569,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.send_header("Cache-Control", "no-store")
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("Referrer-Policy", "no-referrer")
+        # A previewed page runs at an opaque ("null") origin, so its module scripts and fetches of its own files are
+        # cross-origin requests the browser refuses without this (2026-12-02: Lantern Isle's three.js page stayed at 0%
+        # in the preview while the Live tab, which sends it, worked). No credentials: the token is the key.
+        self.send_header("Access-Control-Allow-Origin", "null")
         # Browsers' PDF viewers cannot run in a sandbox, and a file served as a PDF runs no page scripts.
         self.send_header("Content-Security-Policy", "frame-ancestors 'self'" if ctype == "application/pdf" else PREVIEW_POLICY)
         # Not self.end_headers: that adds X-Frame-Options: DENY, and a preview has to show in Studio's frame.
