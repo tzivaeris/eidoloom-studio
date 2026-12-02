@@ -5455,6 +5455,13 @@ def test_video_mcp(tmp):
         missing = str(exc)
     check('clips and sounds given as "path" render, and a sound with no file says "sound 1 has no src"',
           not failed and 'sound 1 has no "src"' in missing, (failed, missing))
+    lopsided = os.path.join(root, "lopsided.mp4")
+    subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", a, "-f", "lavfi", "-i", "sine=frequency=330:duration=4", "-c:v", "libx264",
+                    "-pix_fmt", "yuv420p", "-c:a", "aac", lopsided], check=True)
+    seen = vm.probe(lopsided)
+    check("probe_media gives the picture's and the sound's lengths and warns when the picture stops early (Inkling's 10.5 s trailer with 35 s of music)",
+          seen.get("video_seconds", 9) < 1.5 and seen.get("audio_seconds", 0) > 3.5 and "picture stops" in seen.get("warning", "")
+          and "warning" not in vm.probe(a), seen)
     clip, still, tone = os.path.join(root, "clip.mp4"), os.path.join(root, "still.png"), os.path.join(root, "tone.mp3")
     run = lambda *argv: subprocess.run(["ffmpeg", "-y", "-loglevel", "error", *argv], check=True)
     run("-f", "lavfi", "-i", "testsrc=size=640x360:rate=30:duration=3", "-f", "lavfi", "-i", "sine=frequency=440:duration=3",

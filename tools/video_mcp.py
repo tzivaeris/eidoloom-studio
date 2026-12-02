@@ -137,9 +137,20 @@ def probe(path):
         fps = round(int(num) / int(den), 3) if int(den) else None
     duration = float(data.get("format", {}).get("duration") or 0)
     still = bool(video) and (path.lower().endswith(IMAGE_EXT) or (video.get("codec_name") in ("png", "mjpeg", "webp", "bmp") and duration < 0.1))
-    return {"duration": round(duration, 3), "width": video and video.get("width"), "height": video and video.get("height"),
+    info = {"duration": round(duration, 3), "width": video and video.get("width"), "height": video and video.get("height"),
             "fps": fps, "audio": bool(audio), "picture": still, "video_codec": video and video.get("codec_name"),
             "audio_codec": audio and audio.get("codec_name")}
+    # The file's length is its longest stream's. Inkling's trailer (2026-12-02) was "35 s": 10.5 s of picture and
+    # 35 s of music, a still last frame for the rest, and it took the 35 for the trailer's length.
+    lengths = {kind: float(s["duration"]) for kind, s in (("video", video), ("audio", audio))
+               if s and not still and s.get("duration") not in (None, "N/A")}
+    if len(lengths) == 2:
+        info["video_seconds"], info["audio_seconds"] = round(lengths["video"], 3), round(lengths["audio"], 3)
+        if abs(lengths["video"] - lengths["audio"]) > 1:
+            info["warning"] = (f"the picture lasts {lengths['video']:.1f} s and the sound {lengths['audio']:.1f} s; "
+                               f"the file's length is the longer one, so the {'picture stops' if lengths['video'] < lengths['audio'] else 'sound stops'} "
+                               f"{abs(lengths['video'] - lengths['audio']):.1f} s before the end")
+    return info
 
 
 def num(obj, key, default, lo, hi):
