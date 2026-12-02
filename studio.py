@@ -2486,13 +2486,22 @@ def admin_user_delete(req):
 # Config, models, workspaces
 # ---------------------------------------------------------------------------
 
+def studio_version():
+    """The release this Studio is (VERSION beside studio.py, "0.4.0"), shown in About; "" when the file is missing."""
+    try:
+        with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "VERSION"), encoding="utf-8") as fh:
+            return fh.read().strip()[:20]
+    except OSError:
+        return ""
+
+
 @route("GET", "/api/config")
 def api_config(req):
     cfg, user = APP.cfg, req.current_user
     out = {"workspace_roots": APP.roots_for(user), "default_model": cfg["default_model"],
            "max_turns": cfg["max_turns"], "command_timeout_s": cfg["command_timeout_s"],
            "sandbox_required": bool(cfg.get("sandbox_required")), "gateway_ok": get_models()[1],
-           "public_url": cfg.get("public_url") or "", "user": APP.auth.public_user(user)}
+           "public_url": cfg.get("public_url") or "", "user": APP.auth.public_user(user), "version": studio_version()}
     if user["role"] == "admin":
         out.update(host=cfg["host"], port=cfg["port"], gateway=cfg["gateway"], codex=bool(cfg.get("codex")), updates=bool(cfg.get("updates")))
     return out

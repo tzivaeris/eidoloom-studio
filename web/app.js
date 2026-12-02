@@ -782,10 +782,12 @@ $('#btn-about').onclick = () => {
         el('span', { class: 'brand-name' }, 'Eidoloom ', el('small', { text: 'Studio' }))),
       el('p', { text: 'Eidoloom Studio is an AI agent harness with a code editor around it, in your browser. The harness is what turns a model into an agent: the loop that plans and calls tools, the tools themselves, approvals and undo, and a check after every edit. Around it are a file explorer, an editor, terminals and the agent\'s chat.' }),
       el('p', { text: 'The name joins eidolon (εἴδωλον, an image or likeness) and loom: a place where code, pictures, voices and video are woven together.' }),
-      el('p', { text: 'The model is yours and interchangeable: Ollama, llama.cpp, vLLM, LM Studio or Strata, on your own machine. The agent reads and edits your files and runs commands, and asks for your approval first unless you turn on the auto options. Each folder can run in its own sandbox.' }),
+      el('p', { text: 'The model is yours and interchangeable: Ollama, llama.cpp, vLLM, LM Studio, Strata or PolyStrata, on your own machine. The agent reads and edits your files and runs commands, and asks for your approval first unless you turn on the auto options. Each folder can run in its own sandbox.' }),
       el('div', { class: 'dlg-sub', text: 'Made by' }),
       el('p', { text: 'John Chatzopoulos' }),
       el('p', { class: 'muted', text: 'November 2026' }),
+      S.config?.version ? el('div', { class: 'dlg-sub', text: 'Version' }) : '',
+      S.config?.version ? el('p', { class: 'about-version', text: S.config.version }) : '',
       el('div', { class: 'dlg-sub', text: 'Licence' }),
       el('p', { class: 'muted about-licence' }, 'Copyright © 2026 John Chatzopoulos. Eidoloom Studio is free software under the ',
         el('a', { href: 'https://www.gnu.org/licenses/agpl-3.0.html', target: '_blank', rel: 'noopener', text: 'GNU Affero General Public License, version 3' }),
@@ -3195,6 +3197,7 @@ function loadPdfjs() {
 async function showPdf(t, pane, seq, src, fileUrl) {
   const doc = PREVIEW_DOC.test(t.path), sheet = PREVIEW_SHEET.test(t.path);
   const st = t.pdf || (t.pdf = { zoom: 'fit', page: 1 });
+  let ready = false;      // the zoom buttons wait for the pages: a click while a document converted threw (zoom not yet defined)
   const info = el('span', { class: 'pdf-info', text: doc ? 'Opening the document…' : 'Opening…' });
   const pageBox = el('input', { class: 'dlg-input pdf-page', type: 'number', min: '1', value: '1', 'aria-label': 'Page' });
   const zoomText = el('span', { class: 'pdf-zoom-text' });
@@ -3203,8 +3206,8 @@ async function showPdf(t, pane, seq, src, fileUrl) {
   const bar = el('div', { class: 'preview-bar pdf-bar' }, el('span', { class: 'preview-path', text: t.path }),
     sheet ? el('button', { class: 'btn sm', title: 'Show the workbook as sheets of cells', onclick: () => { t.docMode = 'sheets'; showPreview(t); } }, 'Sheets') : null,
     el('span', { class: 'pdf-nav' }, btn('chevron-left', 'Previous page', () => go(st.page - 1)), pageBox, info, btn('chevron-right', 'Next page', () => go(st.page + 1))),
-    el('span', { class: 'pdf-nav' }, btn('minus', 'Smaller', () => zoom(cur() / 1.2)), zoomText, btn('plus', 'Larger', () => zoom(cur() * 1.2)),
-      el('button', { class: 'btn sm', title: 'Fit the page width', onclick: () => zoom('fit') }, 'Fit')),
+    el('span', { class: 'pdf-nav' }, btn('minus', 'Smaller', () => ready && zoom(cur() / 1.2)), zoomText, btn('plus', 'Larger', () => ready && zoom(cur() * 1.2)),
+      el('button', { class: 'btn sm', title: 'Fit the page width', onclick: () => ready && zoom('fit') }, 'Fit')),
     el('button', { class: 'link-btn card-link', text: 'Reload', onclick: () => { t.pdf = null; showPreview(t); } }),
     el('a', { class: 'card-link', href: doc ? src : fileUrl, target: '_blank', rel: 'noopener noreferrer', text: 'Open in new tab' }), downloadBtn(t.path));
   pane.replaceChildren(bar, scroller);
@@ -3280,6 +3283,7 @@ async function showPdf(t, pane, seq, src, fileUrl) {
     else if ((e.key === '+' || e.key === '=') && !e.ctrlKey) zoom(cur() * 1.2); else if (e.key === '-' && !e.ctrlKey) zoom(cur() / 1.2);
   });
   if (window.ResizeObserver) { let w = scroller.clientWidth; new ResizeObserver(() => { if (st.zoom === 'fit' && Math.abs(scroller.clientWidth - w) > 8) { w = scroller.clientWidth; zoom('fit'); } }).observe(scroller); }
+  ready = true;
   info.textContent = `of ${n}`;
   pane.dataset.pages = String(n);
   size();

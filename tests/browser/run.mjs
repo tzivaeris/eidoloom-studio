@@ -172,6 +172,9 @@ try {
   const about = await page.locator('.dialog').innerText();
   check('About names the app and its maker', about.includes('Eidoloom Studio') && about.includes('John Chatzopoulos') && about.includes('November 2026'), about);
   check('About shows the licence notice the AGPL asks for, and no company', about.includes('GNU Affero General Public License') && about.includes('no warranty') && !/\bCent(?:er|re)s?\b/.test(about), about);
+  const version = fs.readFileSync(path.join(ROOT, 'VERSION'), 'utf8').trim();
+  check('About gives the version from the VERSION file and names PolyStrata among the model servers',
+    /version/i.test(about) && about.includes(version) && about.includes('PolyStrata'), about);
   await page.keyboard.press('Escape');
   check('Escape closes it', await page.locator('.dialog').count() === 0);
 

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **Fixed**: pressing Larger, Smaller or Fit on a PDF or Office document while it was still opening threw an error; the buttons now wait for the pages.
+- **About gives the version** (from a new `VERSION` file, 0.4.0) and names PolyStrata among the model servers.
 - **Inkling 2 Mini in Tools & setup**, at 128K or 256K of context: the best model of the December benchmark, whole on a
   24 GB card. PolyStrata's setup offers it up to 128K; for 256K Studio runs that setup and writes a copy of the profile
   with the context widened (or only the copy, when the 128K one is already there). Studio now fetches PolyStrata
