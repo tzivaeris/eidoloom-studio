@@ -1302,7 +1302,9 @@ def test_mcp(tmp, gw_port):
         app_port = free_port()
         fake_app = os.path.join(tmp, "fake_app.py")
         with open(fake_app, "w") as f:
-            f.write("import socket, sys, time\ntime.sleep(1.5)\nsrv = socket.create_server(('127.0.0.1', int(sys.argv[1])))\nwhile True: time.sleep(1)\n")
+            f.write("import os, signal, socket, sys, time\ntime.sleep(1.5)\nsrv = socket.create_server(('127.0.0.1', int(sys.argv[1])))\n"
+                    f"while True:\n    time.sleep(0.2)\n    if os.path.exists({os.path.join(tmp, 'fake_app.crash')!r}):\n"
+                    f"        os.remove({os.path.join(tmp, 'fake_app.crash')!r}); print('Writing: /tmp/scene.crash.txt', flush=True); os.kill(os.getpid(), signal.SIGSEGV)\n")
         fields = ("name", "transport", "enabled", "approval", "users", "description", "command", "args", "env", "url", "headers", "timeout_s")
         current = [{k: v for k, v in sv.items() if k in fields and v is not None} for sv in c.get("/api/admin/mcp")[1]["servers"]]
         with_app = [{**sv, "app_command": f"{sys.executable} {fake_app} {app_port}", "app_port": app_port} if sv["name"] == "mock" else sv for sv in current]
@@ -1316,6 +1318,16 @@ def test_mcp(tmp, gw_port):
         check("Studio can stop a program it started", c.post("/api/admin/mcp/app", {"name": "mock", "action": "stop"})[0] == 200 and app()["running"] is False)
         check("stopping it twice says so", c.post("/api/admin/mcp/app", {"name": "mock", "action": "stop"})[0] == 409)
         check("and start it from the panel", c.post("/api/admin/mcp/app", {"name": "mock", "action": "start"})[1].get("running") is True and app()["running"])
+        # The program crashes (Blender on a broken mesh, 2026-12-02): the next call starts it again and tells the model so, once.
+        open(os.path.join(tmp, "fake_app.crash"), "w").close()
+        wait_until(lambda: not app()["running"], 10)
+        asked, results, events = agent('use mcp mcp__mock__echo {"text": "after crash"}', auto_commands=True)
+        out = results[0]["output"] if results else ""
+        check("after the program crashed, the next call starts it again and tells the model it crashed, with its crash report",
+              results and results[0]["ok"] and out.startswith("Studio note:") and "crashed (signal 11)" in out and "/tmp/scene.crash.txt" in out
+              and "empty scene" in out and any(e["type"] == "guard_triggered" and e.get("case") == "app_crashed" for e in events), out[:400])
+        asked, results, events = agent('use mcp mcp__mock__echo {"text": "again"}', auto_commands=True)
+        check("and only once", results and "Studio note:" not in results[0]["output"], results[:1])
         check("a server with no program has none to start", c.post("/api/admin/mcp/app", {"name": "web", "action": "start"})[0] == 404)
         c.post("/api/admin/mcp/app", {"name": "mock", "action": "stop"})
         check("its window is shown or hidden, nothing else", c.post("/api/admin/mcp", {"servers": [{**sv, "app_window": "maybe"} if sv["name"] == "mock" else sv for sv in with_app]})[0] == 400)

@@ -9495,6 +9495,7 @@ class McpManager:
         self.servers = read_json(self.path, {}).get("servers", [])
         self.clients = {}
         self.apps = {}          # programs Studio started for servers (app_command)
+        self.crash_told = set()  # servers whose program's crash the model was told of (app_crash_note)
         self.screens = {}       # the invisible screens (Xvfb) they draw on, when their window is hidden
         self.app_errors = {}
 
@@ -9654,6 +9655,7 @@ class McpManager:
                     proc = subprocess.Popen(shlex.split(os.path.expanduser(spec["app_command"])), env=env, stdin=subprocess.DEVNULL,
                                             stdout=log, stderr=subprocess.STDOUT, start_new_session=True, cwd=os.path.expanduser("~"))
                 self.apps[spec["name"]] = proc
+                self.crash_told.discard(spec["name"])
         deadline = time.time() + wait
         while time.time() < deadline and not stop():
             if self.app_running(spec):
@@ -9666,6 +9668,37 @@ class McpManager:
             self.app_errors[spec["name"]] = f"nothing answered on port {spec['app_port']} in time; see {self.app_log(spec['name'])}"
             return False
         return True
+
+    def app_crash_note(self, name):
+        """A note for the model when the program Studio started for this server has ended by itself since the last call (a
+        crash), once: the program Studio starts again holds an empty scene. On 2026-12-02 Blender crashed each time Inkling
+        opened its world.blend (a mesh whose faces named vertices it did not have), Studio started it again silently, and
+        the model looked at Blender's default cube nine times without knowing. None when nothing ended."""
+        with self.lock:
+            proc = self.apps.get(name)
+            if proc is None or proc.poll() is None or name in self.crash_told:
+                return None
+            self.crash_told.add(name)
+            code = proc.returncode
+        crash = None
+        try:
+            with open(self.app_log(name), "rb") as fh:
+                fh.seek(max(0, os.path.getsize(self.app_log(name)) - 65536))
+                tail = fh.read().decode("utf-8", "replace").rsplit("Studio starts", 1)[-1]
+            found = re.findall(r"Writing: (\S+\.crash\.txt)", tail)
+            crash = found[-1] if found else None
+        except OSError:
+            pass
+        spec = self.spec(name) or {}
+        program = os.path.basename(shlex.split(spec.get("app_command") or name)[0])
+        how = f"it crashed (signal {-code})" if isinstance(code, int) and code < 0 else f"it exited with code {code}"
+        note = (f"Studio note: {program} had stopped by itself ({how}{'; its crash report is ' + crash if crash else ''}), so Studio "
+                f"started it again: it now holds an empty scene, and whatever was open in it is gone. Open your file again if you need it. "
+                f"If {program} stops again when that file opens, the file itself is what crashes it")
+        if "blender" in program.lower():
+            note += (": check it in headless Blender first (blender -b FILE --python-expr ...), for example "
+                     "each mesh's validate(verbose=True), which repairs faces that name vertices the mesh does not have")
+        return note + "."
 
     def stop_app(self, name):
         """Ends the program only if Studio started it; one someone opened by hand is left alone. Its invisible screen goes too."""
@@ -10051,7 +10084,11 @@ def tool_mcp(run, name, args):
         if decision != "accept":
             return False, "Tool call skipped", "The user rejected this tool call." + (f" Note: {note}" if note else "")
     spec = APP.mcp.spec(entry["server"]) or {}
+    crashed = None
     if spec.get("app_command") and not APP.mcp.app_running(spec):
+        crashed = APP.mcp.app_crash_note(entry["server"])
+        if crashed:
+            guard_event(run, "triggered", "mcp", "app_crashed", lapse=False, server=entry["server"])
         program = os.path.basename(shlex.split(spec["app_command"])[0])
         run.emit("status", text=f"Starting {program} for the {entry['server']} tools…")
         if not APP.mcp.start_app(spec, stop=lambda: run.stop):
@@ -10092,7 +10129,13 @@ def tool_mcp(run, name, args):
     try:
         result = client.call(entry["tool"], args, lambda: run.stop, on_progress=progress)
     except McpError as exc:
-        return False, f"{entry['server']}: {exc}"[:120], f"Error from MCP server {entry['server']}: {exc}"
+        late = None
+        if spec.get("app_command"):
+            time.sleep(0.5)                              # a program that crashed during the call: seen as ended
+            late = APP.mcp.app_crash_note(entry["server"])
+            if late:
+                guard_event(run, "triggered", "mcp", "app_crashed", lapse=False, server=entry["server"])
+        return False, f"{entry['server']}: {exc}"[:120], f"Error from MCP server {entry['server']}: {exc}" + (f"\n\n{late}" if late else "")
     finally:
         watching.set()
         if entry["server"] == "browser" and getattr(APP, "browser", None):
@@ -10100,6 +10143,8 @@ def tool_mcp(run, name, args):
     shown, kept = keep_tool_pictures(run, entry, result)
     text = mcp_result_text(result, shown=shown, kept=kept if tool_enabled("save_picture") else ())
     failed = result.get("isError") is True
+    if crashed:
+        text = crashed + "\n\n" + text
     return not failed, f"{entry['server']} · {entry['tool']}" + (" failed" if failed else ""), text
 
 

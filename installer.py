@@ -404,7 +404,7 @@ LOCAL_CHOICES = {
         # PolyStrata's setup offers its engine up to 128K, so the 256K choice runs the 128K setup and then writes a copy
         # of that profile with the context widened (`widen`), as the benchmark's was made.
         {"id": "inkling-ud-q4_k_xl", "kv": "q8_0", "family": "inkling", "model": "UD-Q4_K_XL", "context": 131072, "download_gb": 17.6, "ram_gb": 8, "vram_gb": 24,
-         "label": "Inkling 2 Mini UD-Q4_K_XL, 128K", "about": "whole on a 24 GB card, 74-91 tokens/s, reads pictures; experimental in PolyStrata"},
+         "label": "Inkling 2 Mini UD-Q4_K_XL, 128K", "about": "whole on a 24 GB card, 74-91 tokens/s; reads pictures on NVIDIA cards and Macs, not on AMD; experimental in PolyStrata"},
         {"id": "inkling-ud-q4_k_xl-256k", "kv": "q8_0", "family": "inkling", "model": "UD-Q4_K_XL", "context": 131072, "widen": 262144, "base": "inkling-ud-q4_k_xl",
          "download_gb": 17.6, "ram_gb": 8, "vram_gb": 24, "label": "Inkling 2 Mini UD-Q4_K_XL, 256K",
          "about": "the best of Studio's benchmark (35 of 40 passed, none failed, in half Swift 1.5's time); the same model with 256K of context"},
