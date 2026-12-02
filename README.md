@@ -162,6 +162,23 @@ sound's waveform.
   <img src="docs/screenshots/media.png" width="49%" alt="The Media view: every picture, sound and video in the project">
 </p>
 
+### More projects
+
+Each picture is a real chat in Studio with a local model, Swift 1.5 on Strata, open beside the project it made.
+
+<p>
+  <img src="docs/screenshots/lantern-isle.png" width="49%" alt="Lantern Isle: an island built in Blender, running as a three.js page in Studio's Live tab, beside the agent's summary">
+  <img src="docs/screenshots/reading-corner.png" width="49%" alt="A reading corner at dusk that the agent built in Blender, one script per part, open beside the chat">
+</p>
+<p>
+  <img src="docs/screenshots/reading-club.png" width="49%" alt="A reading club's site redesigned: the header picture made with ComfyUI, and the agent's own review of its design">
+  <img src="docs/screenshots/spelling-app.png" width="49%" alt="A Greek spelling-practice app running in Studio's Live tab, beside the agent's report on its tests">
+</p>
+
+Lantern Isle is an island built in Blender and shown as a three.js page with orbit and walk modes, plus a 31-second
+trailer from a Blender fly-through and two Wan 2.2 clips. Beside it: a reading corner at dusk in Blender, a reading
+club's site with a header picture from ComfyUI, and a Greek spelling-practice app with its tests, open in the Live tab.
+
 ## Optional tools
 
 Studio works without any of these. Account & settings → Tools & setup checks what the machine has, installs each one
