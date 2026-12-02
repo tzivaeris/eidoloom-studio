@@ -6079,11 +6079,35 @@ def test_strata_started(tmp):
                    "log": os.path.join(strata, f"strata-{stem}.log"), "vision": {"mmproj": "x"}}, open(os.path.join(strata, f"strata-{stem}.json"), "w"))
         open(os.path.join(strata, f"strata-{stem}.log"), "w").write("[strata] almost ready ... (an old load)\n")
     port, strata_port = free_port(), free_port()
+    comfy_state = {"held": 0, "frees": 0}
+
+    class FakeComfy(http.server.BaseHTTPRequestHandler):        # holds 12 GB after a picture until asked to free it
+        def log_message(self, *a):
+            pass
+
+        def answer(self, obj):
+            data = json.dumps(obj).encode()
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+        def do_GET(self):
+            self.answer({"devices": [{"torch_vram_total": comfy_state["held"]}]} if self.path == "/system_stats" else {"queue_running": [], "queue_pending": []})
+
+        def do_POST(self):
+            self.rfile.read(int(self.headers.get("Content-Length") or 0))
+            if self.path == "/free":
+                comfy_state.update(held=0, frees=comfy_state["frees"] + 1)
+            self.answer({})
+    comfy = http.server.ThreadingHTTPServer(("127.0.0.1", 0), FakeComfy)
+    threading.Thread(target=comfy.serve_forever, daemon=True).start()
     config = os.path.join(folder, "app", "studio.config.json")
     os.makedirs(os.path.dirname(config))
     json.dump({"host": "127.0.0.1", "port": port, "gateway": f"http://127.0.0.1:{strata_port}", "workspace_roots": [projects],
                "user_root": os.path.join(projects, "users"), "max_turns": 10, "command_timeout_s": 20, "strata_dir": strata,
-               "session_cache_dir": os.path.join(folder, "sessions"), "test_card_mib": [24560, 2000]}, open(config, "w"))
+               "session_cache_dir": os.path.join(folder, "sessions"), "test_card_mib": [24560, 2000],
+               "comfyui_url": f"http://127.0.0.1:{comfy.server_address[1]}"}, open(config, "w"))
     servers = []
 
     def started():
@@ -6168,6 +6192,11 @@ def test_strata_started(tmp):
         _, events = run_agent(admin, ws, sid2, "use mcp mcp__comfyui__generate_image {}", model="swift-1.5-iq3_xxs-128k", auto_commands=True)
         check("with that room kept, the next picture does not unload the model",
               started()[-1]["pid"] == a2["pid"] and not any((e.get("text") or "").startswith("Unloading") for e in events if e.get("type") == "status"))
+        comfy_state.update(held=12 * 2 ** 30, frees=0)          # ComfyUI keeps its picture model: more than the 9 GB kept
+        _, events = run_agent(admin, ws, sid2, "use mcp mcp__comfyui__generate_image {}", model="swift-1.5-iq3_xxs-128k", auto_commands=True)
+        check("after a picture, ComfyUI is asked to free the card before the model's next turn, so the model gets its memory back",
+              comfy_state["frees"] >= 1 and comfy_state["held"] == 0
+              and any((e.get("text") or "").startswith("Freed the tools' memory") for e in events if e.get("type") == "status"), comfy_state)
         admin.post("/api/admin/mcp", {"servers": []})
         # A model that loaded with few of its experts on the card (other programs held the memory) is loaded again once
         # the card has room, and the chat says so (2026-12-02: Inkling ran at 16 tok/s with 0 of 3072 on the card).

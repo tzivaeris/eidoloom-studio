@@ -10939,6 +10939,13 @@ def release_engines(run):
     run.engines_used = False
     if is_codex(run.model):              # Codex thinks elsewhere: nothing here needs the memory back
         return
+    if APP.cfg.get("local_free_card", True) and strata_dir() and run.model in strata_profiles():
+        # A local model left loaded beside the tools (Tools ready, Auto) gives ComfyUI more than its 9 GB when a picture needs
+        # it, and gets it back only once ComfyUI lets go: on 2026-12-02 Inkling's reply after each picture ran at 19 tok/s
+        # with 11-13% of its experts found on the card, against 44-48 before and after.
+        if free_tool_memory(wait_s=20, min_held=COMFY_HELD_LIMIT):
+            run.emit("status", text=f"Freed the tools' memory so {run.model} has the graphics card again…")
+            guard_event(run, "recovered", "local_free_card", "tools_freed", lapse=False)
     urls = tool_engine_urls()
     loaded = []
     for url in urls:
