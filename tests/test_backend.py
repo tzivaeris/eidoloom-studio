@@ -7080,6 +7080,14 @@ def test_repeat_and_stray(c, projects, gw_port):
               "«Πέρνασα»" in sm.spelling_reason(srun, one) and sm.spelling_near("Πέρνασα") == "πέρασα", sm.spelling_reason(srun, one))
         check("spelling: a single unknown word with no word near it sends it back as well (the Greek review set)",
               "«Γκριζοπράσινα»" in sm.spelling_reason(srun, one.replace("Πέρνασα", "Γκριζοπράσινα")))
+        # a send-back quotes the words it found wrong; they stay wrong on the second look (ornith122, test 6, 2026-12-03)
+        nrun = types.SimpleNamespace(session={"messages": [
+            {"role": "user", "content": "Γράψε κάτι για τη ζυγαριά μου."},
+            {"role": "user", "content": "Studio note: your last reply has Greek words that look misspelled («Πέρνασα», «κατάστασεις»): correct them."}]},
+            emit=lambda *a, **k: None)
+        check("spelling: words quoted in Studio's own send-back note are not taken as the user's own",
+              "«Πέρνασα»" in sm.spelling_reason(nrun, text) and sm.studio_note(nrun.session["messages"][1])
+              and not sm.studio_note(nrun.session["messages"][0]) and "πέρνασα" not in sm.chat_words(nrun), sm.spelling_reason(nrun, text))
         check("spelling: a text with no unknown word is not sent back", sm.spelling_reason(srun, one.replace("Πέρνασα", "Πέρασα")) == "",
               sm.spelling_reason(srun, one.replace("Πέρνασα", "Πέρασα")))
         caps = one.replace("Πέρνασα", "Πέρασα") + " ΣΗΜΑΝΤΙΚΟ: ΕΙΝΑΙ ΕΤΟΙΜΟ, η ΕΛΣΤΑΤ το είδε, ΠΕΡΝΑΣΑ."

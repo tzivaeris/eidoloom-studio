@@ -11785,7 +11785,7 @@ def chat_words(run):
     for m in run.session["messages"]:
         if m.get("role") == "tool" and m.get("tool_call_id") in finishes:
             continue
-        if m.get("role") != "assistant":
+        if m.get("role") != "assistant" and not studio_note(m):
             for t in message_texts(m):
                 words.update(w.lower() for w in re.findall(rf"[{LATINISH}]+", t))
     return words
@@ -12101,11 +12101,19 @@ def spelling_known(word, accepted=()):
                for p in SPELLING_PREFIXES)
 
 
+def studio_note(message):
+    """Whether a chat message is one of Studio's own notes (a send-back quotes the words it found wrong, so counting them
+    as the user's own made the second look accept them: ornith122 kept «μετρήσα» through the send-back, test 6,
+    2026-12-03)."""
+    content = message.get("content")
+    return message.get("role") == "user" and isinstance(content, str) and content.startswith(LOOP_NOTES)
+
+
 def spelling_accepted(run):
     """Greek words of the chat but the model's own replies, and the glossary's words that are right, in lower case."""
     words = set()
     for m in run.session["messages"]:
-        if m.get("role") not in ("assistant", "tool"):
+        if m.get("role") not in ("assistant", "tool") and not studio_note(m):
             for t in message_texts(m):
                 words.update(w.lower() for w in GREEK_WORD_RE.findall(t))
     try:
