@@ -18,6 +18,7 @@ import re
 import shutil
 import subprocess
 import sys
+import threading
 import time
 import urllib.error
 import urllib.parse
@@ -74,7 +75,7 @@ SPECS["wan-14b"] = {"unet": "wan2.2_i2v_high_noise_14B_fp8_scaled.safetensors", 
 # 8 steps with the distilled model's own sigmas, cfg 1, sound made with the picture, 24 frames a second.
 SPECS["ltx"] = {"ckpt": "ltx-2.3-22b-distilled-fp8.safetensors", "text_encoder": "gemma_3_12B_it_fp8_scaled.safetensors",
                 "sampler": "euler_ancestral_cfg_pp", "sigmas": "1.0, 0.99375, 0.9875, 0.98125, 0.975, 0.909375, 0.725, 0.421875, 0.0",
-                "swap": True, "video": True, "fps": 24}
+                "swap": True, "video": True, "fps": 24, "need_ram_gb": 50, "restart_after": True}
 VIDEO_MODELS = ("wan-14b", "wan-5b", "ltx")
 LTX_NEGATIVE = "blurry, low quality, still frame, frozen, watermark, text, subtitles, distorted, deformed"
 # ACE-Step 1.5 (StepFun/ACE-Step, MIT) as in ComfyUI's audio_ace_step_1_5 templates: songs with lyrics in 50 languages
@@ -484,8 +485,10 @@ def video_workflow_ltx(args, why):
         "18": {"class_type": "SamplerCustomAdvanced", "inputs": {"noise": ["14", 0], "guider": ["17", 0], "sampler": ["15", 0],
                                                                  "sigmas": ["16", 0], "latent_image": ["13", 0]}},
         "19": {"class_type": "LTXVSeparateAVLatent", "inputs": {"av_latent": ["18", 0]}},
-        "20": {"class_type": "VAEDecodeTiled", "inputs": {"samples": ["19", 0], "vae": ["1", 2], "tile_size": 512, "overlap": 64,
-                                                           "temporal_size": 64, "temporal_overlap": 8}},
+        # Small tiles, as for Wan: 512-pixel tiles of 64 frames asked for 3 GB more than the card had left beside the
+        # 22B model (2026-12-02), after the clip itself was made.
+        "20": {"class_type": "VAEDecodeTiled", "inputs": {"samples": ["19", 0], "vae": ["1", 2], "tile_size": 256, "overlap": 64,
+                                                           "temporal_size": 32, "temporal_overlap": 8}},
         "21": {"class_type": "LTXVAudioVAEDecode", "inputs": {"samples": ["19", 1], "audio_vae": ["3", 0]}},
         "22": {"class_type": "CreateVideo", "inputs": {"images": ["20", 0], "fps": float(fps), "audio": ["21", 0]}},
         "23": {"class_type": "SaveVideo", "inputs": {"video": ["22", 0], "filename_prefix": "video/studio", "format": "mp4", "codec": "h264"}},
@@ -849,8 +852,73 @@ def release_card(wait_s=20):
             return
 
 
-def swap_end():
-    release_card()
+# LTX-2.3 on a 62 GB machine (2026-12-02): ComfyUI held 49 GB of RAM while it worked, the desktop froze for 20 s with
+# swap full, and asking it to free the card afterwards moved the model back into RAM, past what was left, so the kernel
+# killed it. So such a model needs that much free once Strata is unloaded, a watchdog stops it before the machine runs
+# out, and ComfyUI is restarted afterwards, which gives all of it back at once.
+RAM_FLOOR_GB = float(os.environ.get("COMFYUI_RAM_FLOOR_GB", "3"))
+COMFYUI_SERVICE = os.environ.get("COMFYUI_SERVICE", "")       # the user service to restart; set by Tools & setup
+RESTART_CMD = os.environ.get("COMFYUI_RESTART_CMD", "")
+LOW_RAM = {"hit": False}
+
+
+def ram_free_gb():
+    try:
+        with open("/proc/meminfo", encoding="utf-8") as fh:
+            for line in fh:
+                if line.startswith("MemAvailable:"):
+                    return int(line.split()[1]) / 2 ** 20
+    except OSError:
+        pass
+    return None
+
+
+def need_ram(model):
+    """GB of free memory a model needs, from its spec or COMFYUI_NEED_RAM_GB_<MODEL> (tests and other machines)."""
+    given = os.environ.get("COMFYUI_NEED_RAM_GB_" + re.sub(r"\W", "_", model.upper()))
+    return float(given) if given else SPECS[model].get("need_ram_gb")
+
+
+def ram_watch(stop):
+    """Interrupts ComfyUI if the machine's free memory falls under RAM_FLOOR_GB while a big model works."""
+    while not stop.wait(2):
+        free = ram_free_gb()
+        if free is not None and free < RAM_FLOOR_GB:
+            LOW_RAM["hit"] = True
+            try:
+                comfy("/queue", {"clear": True}, raw=True)
+                comfy("/interrupt", {}, raw=True)
+            except Failure:
+                pass
+            print(f"comfyui: stopped the job: only {free:.1f} GB of memory left", file=sys.stderr, flush=True)
+            return
+
+
+def restart_comfy(wait_s=120):
+    """Restarts ComfyUI's service and waits until it answers again; False when it cannot (no service known)."""
+    cmd = RESTART_CMD or (f"systemctl --user restart {COMFYUI_SERVICE}" if COMFYUI_SERVICE and shutil.which("systemctl") else "")
+    if not cmd:
+        return False
+    try:
+        subprocess.run(cmd, shell=True, check=True, timeout=60, capture_output=True)
+    except (subprocess.SubprocessError, OSError) as exc:
+        print(f"comfyui: could not restart ComfyUI ({exc})", file=sys.stderr, flush=True)
+        return False
+    deadline = time.time() + wait_s
+    time.sleep(2)
+    while time.time() < deadline:
+        try:
+            comfy("/system_stats")
+            return True
+        except Failure:
+            time.sleep(2)
+    print("comfyui: ComfyUI did not answer after its restart", file=sys.stderr, flush=True)
+    return True
+
+
+def swap_end(restart=False):
+    if not (restart and restart_comfy()):
+        release_card()
     write_swap(False)
 
 
@@ -859,12 +927,33 @@ def render(graphs, wait_s=None):
     swap = any(SPECS[model]["swap"] for model, _, _ in graphs) or no_room_beside()
     unloaded = swap_begin() if swap else False
     content, started, unfinished = [], time.time(), False
+    big = [model for model, _, _ in graphs if need_ram(model)]
+    restart = swap and any(SPECS[model].get("restart_after") for model, _, _ in graphs)
+    stop_watch, LOW_RAM["hit"] = threading.Event(), False
+    if big:
+        need, free = max(need_ram(m) for m in big), ram_free_gb()
+        if free is not None and free < need:
+            if swap:
+                swap_end()
+            raise Failure(f"{big[0]} needs about {need:.0f} GB of free memory while it works, and this machine has {free:.0f} GB free "
+                          f"even with the chat model unloaded, so it did not start (it would freeze the computer). Close other "
+                          f"programs, or use another model (wan-14b for a clip from a picture).")
+        threading.Thread(target=ram_watch, args=(stop_watch,), daemon=True).start()
     try:
         jobs = [comfy("/prompt", {"prompt": graph, "client_id": CLIENT_ID})["prompt_id"] for _, graph, _ in graphs]
         deadline = started + (wait_s or (SWAP_WAIT_S if swap else WAIT_S))
         for index, (job, (_, _, settings)) in enumerate(zip(jobs, graphs)):
             begun = time.time()
-            part = collect(job, max(1, deadline - time.time()))
+            try:
+                part = collect(job, max(1, deadline - time.time()))
+            except Failure:
+                if not LOW_RAM["hit"]:
+                    raise
+                part = None
+            if LOW_RAM["hit"]:
+                content.append({"type": "text", "text": f"Stopped: the computer had less than {RAM_FLOOR_GB:g} GB of memory left, so the job "
+                                                        "was stopped before it froze the machine. Close other programs or use another model."})
+                break
             if part is None:
                 if swap:            # Strata must not load again while ComfyUI still fills the card
                     comfy("/queue", {"clear": True}, raw=True)
@@ -878,8 +967,9 @@ def render(graphs, wait_s=None):
             label = f"Picture {index + 1} of {len(jobs)}: " if len(jobs) > 1 else ""
             content += part + [{"type": "text", "text": f"{label}{settings}; made in {time.time() - begun:.0f} s (job {job})."}]
     finally:
+        stop_watch.set()
         if swap:
-            swap_end()
+            swap_end(restart)
     if swap:
         note = (f"Strata was unloaded to make room on the graphics card and loads again with the next chat request (about a minute). "
                 if unloaded else "") + f"The whole batch took {time.time() - started:.0f} s."

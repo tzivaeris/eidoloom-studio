@@ -1357,7 +1357,7 @@ def test_mcp(tmp, gw_port):
         before = len(c_get_json(gw_port, "/_mock/requests")["requests"])
         blind = run_agent(c, ws, blind_session, 'use mcp mcp__mock__picture {}', model="qwen2.5-coder:3b", on_approval=lambda ev: ("accept", ""))[1]
         out = next(e for e in blind if e["type"] == "tool_result" and e["name"] == "mcp__mock__picture")["output"]
-        called = sum(len(json.dumps(e.get("args") or {})) for e in blind if e["type"] == "tool_call") 
+        called = sum(len(json.dumps(e.get("args") or {})) for e in blind if e["type"] == "tool_call")
         check("the speed gauge counts the text of tool calls too (a model writing Blender code showed 9 tok/s at 70-87)",
               (c.get("/api/model/status")[1].get("stream_chars") or 0) - chars >= 2, (chars, called))
         check("a model that cannot see gets only the description, while the chat still shows the picture",
@@ -4973,6 +4973,8 @@ def test_comfyui_mcp():
                                  capture_output=True, text=True, timeout=60, env={**os.environ, "COMFYUI_URL": url, "STRATA_MANAGER_URL": url, "COMFYUI_WAIT_S": "1",
                                                                                   "COMFYUI_SETTINGS": settings, "COMFYUI_SWAP_FILE": swap_file,
                                                                                   "COMFYUI_BUSY_WAIT_S": "1", "COMFYUI_OUTPUT_DIR": music_out,
+                                                                                  # this machine's own free memory must not decide the test
+                                                                                  "COMFYUI_NEED_RAM_GB_LTX": os.environ.get("COMFYUI_NEED_RAM_GB_LTX", "0"),
                                                                                   "COMFYUI_FILE_ROOTS": os.environ.get("COMFYUI_FILE_ROOTS") or music_out + ":" + music_project}).stdout
         finally:
             server.shutdown()
@@ -5143,6 +5145,23 @@ def test_comfyui_mcp():
     check("ltx from a picture: resized to the clip's size and laid into the first frame, 3 s as 73 frames",
           li["9"]["inputs"]["resize_type.width"] == 960 and li["9"]["inputs"]["resize_type.height"] == 544 and li["11"]["inputs"]["latent"] == ["7", 0]
           and li["13"]["inputs"]["video_latent"] == ["11", 0] and li["7"]["inputs"]["length"] == 73, li.get("11"))
+    # The memory guard (2026-12-02: LTX held 49 GB of a 62 GB machine, froze the desktop for 20 s and was killed while it
+    # gave the card back): too little free memory refuses before anything is queued; afterwards ComfyUI is restarted.
+    os.environ["COMFYUI_NEED_RAM_GB_LTX"] = "100000"
+    try:
+        refused = swap_run(("generate_video", {"prompt": "x", "model": "ltx"}))
+    finally:
+        os.environ.pop("COMFYUI_NEED_RAM_GB_LTX", None)
+    check("ltx without enough free memory does not start and says why", refused[0]["isError"] and "GB of free memory" in refused[0]["content"][0]["text"]
+          and not seen["graphs"] and seen["stopped"] == 1, refused[0])
+    flag = os.path.join(tempfile.mkdtemp(), "comfy-restarted")
+    os.environ["COMFYUI_RESTART_CMD"] = f"touch {flag}"
+    try:
+        again = swap_run(("generate_video", {"prompt": "waves", "model": "ltx", "seconds": 2}),)
+        wan_restart = os.path.exists(flag)
+    finally:
+        os.environ.pop("COMFYUI_RESTART_CMD", None)
+    check("after an ltx clip ComfyUI is restarted instead of asked to free the card", not again[0].get("isError") and wan_restart, again[0])
     seen["ltx"] = False
 
 
