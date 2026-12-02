@@ -89,6 +89,15 @@ class Failure(Exception):
     pass
 
 
+def source_of(item, what):
+    """A clip's or sound's file: "src", or "path"/"file", which models write too (Inkling's trailer failed twice on
+    "None is not a full path" for sounds given as "path")."""
+    for key in ("src", "path", "file"):
+        if isinstance(item.get(key), str) and item[key].strip():
+            return item[key]
+    raise Failure(f'{what} has no "src": give the full path of its file as "src"')
+
+
 def allowed(path, must_exist=True, roots=None, bases=()):
     """The real path, if it lies inside the allowed folders (ROOTS, or roots when Studio renders for one project).
     A relative path counts from the first of bases (folders, nearest first) where that file exists."""
@@ -280,7 +289,7 @@ def build(timeline, output, preview, work, roots=None):
             dur = num(clip, "duration", 4, 0.1, MAX_SECONDS)
             inputs += ["-f", "lavfi", "-t", f"{dur:.3f}", "-i", f"color=c={color(clip['color'], '#000000')}:s={w}x{h}:r={fps}"]
         else:
-            path = allowed(clip.get("src"), roots=roots, bases=bases)
+            path = allowed(source_of(clip, f"clip {i + 1}"), roots=roots, bases=bases)
             info = probe(path)
             if info["picture"]:
                 dur = num(clip, "duration", 4, 0.1, MAX_SECONDS)
@@ -341,7 +350,7 @@ def build(timeline, output, preview, work, roots=None):
             raise Failure("each title needs text")
         start = start_within(title, length, f"title {n + 1} ({title['text'].strip()[:40]!r})", overlaps)
         end = min(length, start + num(title, "duration", 3, 0.2, MAX_SECONDS))
-        size = max(8, round(num(title, "size", full_height * 0.06, 8, 400) * scale))
+        size = max(8, round(num(title, "size" if "size" in title else "font_size", full_height * 0.06, 8, 400) * scale))
         position = title.get("position", "bottom")
         y = {"top": "h*0.08", "center": "(h-text_h)/2", "bottom": "h-text_h-h*0.08"}.get(position)
         if y is None:
@@ -363,7 +372,7 @@ def build(timeline, output, preview, work, roots=None):
     for m, item in enumerate(music):
         if not isinstance(item, dict):
             raise Failure("each audio item must be an object")
-        path = allowed(item.get("src"), roots=roots, bases=bases)
+        path = allowed(source_of(item, f"sound {m + 1}"), roots=roots, bases=bases)
         info = probe(path)
         if not info["audio"]:
             raise Failure(f"{path} has no sound")

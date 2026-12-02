@@ -5442,6 +5442,19 @@ def test_video_mcp(tmp):
     for kind in vm.TRANSITIONS:
         try_render({"width": 320, "height": 180, "fps": 12, "clips": [{"src": a}, {"src": b, "transition": {"type": kind, "duration": 0.4}}]}, "tr-" + kind)
     check(f"every one of the {len(vm.EFFECTS)} effects and {len(vm.TRANSITIONS)} transitions renders", not failed and len(vm.EFFECTS) >= 26 and len(vm.TRANSITIONS) >= 58, failed[:4])
+    # Inkling's trailer (2026-12-02) gave its sounds as "path" and got "None is not a full path" twice.
+    snd = os.path.join(root, "beep.mp3")
+    subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "sine=frequency=330:duration=1", "-y", snd], check=True)
+    failed.clear()
+    try_render({"width": 320, "height": 180, "fps": 12, "clips": [{"path": a}], "audio": [{"path": snd}],
+                "titles": [{"text": "Isle", "font_size": 20}]}, "path-alias")
+    try:
+        vm.build({"clips": [{"src": a}], "audio": [{"volume": 0.5}]}, os.path.join(root, "x.mp4"), True, root, roots=[root])
+        missing = ""
+    except vm.Failure as exc:
+        missing = str(exc)
+    check('clips and sounds given as "path" render, and a sound with no file says "sound 1 has no src"',
+          not failed and 'sound 1 has no "src"' in missing, (failed, missing))
     clip, still, tone = os.path.join(root, "clip.mp4"), os.path.join(root, "still.png"), os.path.join(root, "tone.mp3")
     run = lambda *argv: subprocess.run(["ffmpeg", "-y", "-loglevel", "error", *argv], check=True)
     run("-f", "lavfi", "-i", "testsrc=size=640x360:rate=30:duration=3", "-f", "lavfi", "-i", "sine=frequency=440:duration=3",
