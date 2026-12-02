@@ -121,6 +121,7 @@ DEFAULT_CONFIG = {
     "handoff_max_mb": 2048,       # passing a chat to someone copies its folder; larger folders are refused
     "timeskip_max_mb": 2048,      # Time-skip copies the folder; larger folders are refused                # scheduled agent runs and /loop, run by the server while nobody watches        # /goal: how many times a run is sent back to its goal before it stops to ask
     "turn_guard": True,           # a run going in circles (failing calls, plans rewritten, the same call again) gets a note, then stops
+    "page_check": True,           # after the agent changes a page (.html/.js/.css) a local server serves, Studio opens it and reports its errors
     "progress_check": True,       # a run circling the same few tools with nothing made, or with a program's work never saved, gets a note
     "full_thinking": True,
     "no_planning_guard": True,
@@ -2063,6 +2064,35 @@ def live_ports_here(ws):
             if link.startswith("socket:[") and link[8:-1] in inodes:
                 ports.add(inodes[link[8:-1]])
     return sorted(ports - own)
+
+
+def live_server_roots(ws):
+    """{port: folder it serves from}: the working folder of each of the folder's own servers on the host (python -m
+    http.server serves its working folder); in a sandbox or on a person's computer, the project's top folder."""
+    if ws.get("helper") or sandboxed(ws):
+        return {p: ws["path"] for p in live_ports(ws)}
+    ports = set(live_ports_here(ws))
+    roots, inodes = {}, {}
+    for name in ("/proc/net/tcp", "/proc/net/tcp6"):
+        try:
+            with open(name, encoding="ascii", errors="replace") as fh:
+                inodes.update(parse_listening(fh.read()))
+        except OSError:
+            continue
+    for pid in os.listdir("/proc"):
+        if not pid.isdigit() or int(pid) == os.getpid():
+            continue
+        try:
+            cwd = os.readlink(f"/proc/{pid}/cwd")
+            if not within(cwd, ws["path"]):
+                continue
+            for fd in os.listdir(f"/proc/{pid}/fd"):
+                link = os.readlink(f"/proc/{pid}/fd/{fd}")
+                if link.startswith("socket:[") and inodes.get(link[8:-1]) in ports:
+                    roots.setdefault(inodes[link[8:-1]], cwd)
+        except OSError:
+            continue
+    return roots
 
 
 class _StreamSock:
@@ -6997,6 +7027,8 @@ class Run:
             APP.stream_at = time.time()
         if type_ == "file_changed":
             self.files_made = getattr(self, "files_made", 0) + 1     # progress for progress_check
+            if isinstance(data.get("path"), str) and data["path"].lower().endswith(PAGE_FILES):
+                self.__dict__.setdefault("web_edited", set()).add(data["path"])     # page_check opens the page after this turn
         if self.timeskip and type_ == "file_changed":
             data["copy"] = True               # made in the copy: its undo points belong to the copy
         with self.cond:
@@ -8077,12 +8109,14 @@ def tool_view_page(run, args):
              errors=page_errors(seen), failed=len(seen.get("failed") or []), shot=shot_id if has_shot else None, rendered=seen.get("rendered", True))
     lines = [f"Page http://localhost:{port}{seen.get('url') or path} at {width} pixels wide: HTTP {seen.get('status') or 'no answer'}, title {seen.get('title')!r}"]
     if not seen.get("rendered", True):
-        lines.append("Chromium is not available, so this is the page's HTML as text; its scripts did not run.")
+        lines.append(NOT_RENDERED)
     for note in seen.get("notes") or []:
         lines.append("Note: " + note)
     for label, key in (("Steps", "actions"), ("JavaScript errors and warnings", "console"), ("Failed requests", "failed"), ("Blocked (outside this server)", "blocked")):
         items = seen.get(key) or []
-        if items or key == "console":
+        if key == "console" and not seen.get("rendered", True):
+            lines.append(f"{label}: not known: the scripts did not run")     # never "none" (2026-12-02: read as "the page works")
+        elif items or key == "console":
             lines.append(f"{label}: " + ("none" if not items else "\n  " + "\n  ".join(items)))
     lines.append("Visible text:\n" + (seen.get("text") or "(empty)"))
     if has_shot and getattr(run, "vision", False) and getattr(run, "session", None):
@@ -8098,7 +8132,16 @@ def tool_view_page(run, args):
     status = seen.get("status") or 0
     errors, warnings = page_errors(seen), len(seen.get("console") or []) - page_errors(seen)
     counts = ", ".join(f"{n} {word}{'' if n == 1 else 's'}" for n, word in ((errors, "error"), (warnings, "warning")) if n)
+    if not seen.get("rendered", True):
+        return 200 <= status < 400, f"HTTP {status or 'no answer'}, HTML only: not checked", "\n".join(lines)
     return 200 <= status < 400, f"HTTP {status or 'no answer'}" + (f", {counts}" if counts else ""), "\n".join(lines)
+
+
+NOT_RENDERED = ("NOT CHECKED: Chromium (Playwright) is not installed here, so this is only the page's HTML as text. Its scripts did "
+                "not run, so errors in them (a failed import, a missing file, a crash) cannot be seen, and the page may well be "
+                "broken. Do not report the page as working on this basis. An admin installs Chromium in Account & settings → "
+                "Tools & setup → Page checks; until then, test the scripts another way (for example node --check, or a small test "
+                "with Node) and tell the user the page was not opened in a browser.")
 
 
 def page_errors(seen):
@@ -8135,12 +8178,20 @@ def agent_browser_cdp(run):
     return cdp
 
 
+def node_binary():
+    """The Node.js Studio runs its page checks with: Studio's own (~/.local/opt/node, which Tools & setup installs when the
+    system's is older than 20, as Ubuntu 24.04's is) before the system's."""
+    own = os.path.expanduser("~/.local/opt/node/bin/node")
+    return own if os.path.isfile(own) and os.access(own, os.X_OK) else shutil.which("node")
+
+
 def render_page(url, actions, shot, width=1280, full_page=False, cdp=None):
     """What Chromium shows at url, or None when Node or Playwright is missing. With cdp, in the agent's own Chromium."""
-    if not shutil.which("node") or not os.path.isfile(VIEW_PAGE_SCRIPT):
+    node = node_binary()
+    if not node or not os.path.isfile(VIEW_PAGE_SCRIPT):
         return None
     try:
-        result = subprocess.run(["node", VIEW_PAGE_SCRIPT, json.dumps({"url": url, "actions": actions, "shot": shot, "width": width, "full_page": full_page,
+        result = subprocess.run([node, VIEW_PAGE_SCRIPT, json.dumps({"url": url, "actions": actions, "shot": shot, "width": width, "full_page": full_page,
                                                                        **({"cdp": cdp} if cdp else {})})],
                                 capture_output=True, text=True, timeout=90)
     except subprocess.TimeoutExpired:
@@ -9968,10 +10019,10 @@ class BrowserView:
             if self.proc and self.proc.poll() is None and self.cdp == session["cdp"]:
                 return
             self.stop_viewer()
-            if not shutil.which("node"):
+            if not node_binary():
                 raise ApiError(500, "Node is not installed, so Studio cannot show the browser")
             self.cdp, self.error, self.shape = session["cdp"], "", None
-            self.proc = subprocess.Popen(["node", os.path.join(os.path.dirname(VIEW_PAGE_SCRIPT), "browser_view.mjs"), session["cdp"]], stdin=subprocess.PIPE,
+            self.proc = subprocess.Popen([node_binary(), os.path.join(os.path.dirname(VIEW_PAGE_SCRIPT), "browser_view.mjs"), session["cdp"]], stdin=subprocess.PIPE,
                                          stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, bufsize=1)
             threading.Thread(target=self.read, args=(self.proc,), daemon=True).start()
 
@@ -12615,6 +12666,80 @@ def turn_guard(run, results, history):
     return None
 
 
+PAGE_FILES = (".html", ".htm", ".js", ".mjs", ".css")
+PAGE_CHECKS_MAX = 12      # pages page_check opens in one run
+
+
+def page_check(run):
+    """After a turn that changed a page's files: when one of the folder's own servers serves them, Studio opens the page in
+    the hidden Chromium and, if it has console errors, failed requests or an HTTP error, tells the model in the turn's
+    note. On 2026-12-02 Inkling wrote a three.js site that stuck at 0% loading ("Failed to resolve module specifier
+    \"three\"") and went on to the next step without opening it, although the goal said to check it with view_page."""
+    edited = run.__dict__.pop("web_edited", None)
+    if not edited or not APP.cfg.get("page_check", True) or not APP.cfg.get("live_view", True) or run.__dict__.get("page_checks", 0) >= PAGE_CHECKS_MAX:
+        return None
+    try:
+        roots = live_server_roots(run.ws)
+    except ApiError:
+        return None
+    if not roots:
+        return None
+    pages = []
+    for rel in sorted(edited):
+        full = os.path.join(run.ws["path"], rel)
+        if rel.lower().endswith((".html", ".htm")):
+            candidates = [full]
+        else:                                         # a script or style: the page beside it, or one folder up
+            here = os.path.dirname(full)
+            candidates = [os.path.join(here, "index.html"), os.path.join(os.path.dirname(here), "index.html")]
+        for page in candidates:
+            for port, root in sorted(roots.items()):
+                if os.path.isfile(page) and within(page, root) and (port, page) not in pages:
+                    pages.append((port, page))
+                    break
+            if pages and pages[-1][1] == page:
+                break
+    notes = []
+    for port, page in pages[:2]:
+        root = roots[port]
+        path = "/" + os.path.relpath(page, root).replace(os.sep, "/")
+        run.page_checks = run.__dict__.get("page_checks", 0) + 1
+        run.emit("status", text=f"Opening {path} on port {port} to check it…")
+        token = make_live_token(run.ws, run.owner, port)
+        shots = os.path.join(APP.data_dir, "live_shots", run.owner or "_")
+        os.makedirs(shots, exist_ok=True)
+        shot = os.path.join(shots, f"check-{secrets.token_hex(6)}.png")
+        seen = render_page(f"http://127.0.0.1:{APP.cfg['port']}/live/{token}{path}", [], shot)
+        try:
+            os.remove(shot)                           # Studio's own check keeps no picture
+        except OSError:
+            pass
+        if seen is None:                              # no Chromium here: said once a run, never taken as a pass
+            if run.__dict__.get("page_check_blind"):
+                return None
+            run.page_check_blind = True
+            guard_event(run, "triggered", "page_check", "no_chromium", page=path)
+            return ("Studio note: you changed " + path + ", which a server in this project serves, but Studio cannot open it to "
+                    "check it here: Chromium (Playwright) is not installed, and view_page can only read its HTML. Errors in its "
+                    "scripts cannot be seen that way, so do not assume the page works; test the scripts another way and tell "
+                    "the user the page was not opened in a browser.")
+        status = seen.get("status") or 0
+        errors = [line for line in seen.get("console") or [] if not line.startswith("warning:")]
+        failed = seen.get("failed") or []
+        if 200 <= status < 400 and not errors and not failed:
+            guard_event(run, "triggered", "page_check", "page_ok", lapse=False, page=path)
+            continue
+        guard_event(run, "triggered", "page_check", "page_errors", page=path, errors=len(errors), failed=len(failed))
+        lines = [f"Studio opened {path} (http://localhost:{port}{path}) after your change: HTTP {status or 'no answer'}"]
+        if errors:
+            lines.append(f"{len(errors)} console error{'s' if len(errors) != 1 else ''}:\n  " + "\n  ".join(e[:300] for e in errors[:6]))
+        if failed:
+            lines.append(f"{len(failed)} failed request{'s' if len(failed) != 1 else ''}:\n  " + "\n  ".join(f[:200] for f in failed[:6]))
+        lines.append("Fix these and check the page again with view_page before you go on.")
+        notes.append("Studio note: " + "\n".join(lines))
+    return "\n\n".join(notes) or None
+
+
 LOOP_WINDOW = 30          # progress_check looks at this many of the latest tool calls
 LOOP_KINDS = 3            # ... made with at most this many different tools
 LOOP_NOTE_MAX = 3         # at most this many loop notes a run
@@ -12892,6 +13017,10 @@ def agent_loop(run):
             outcomes.append((ok, summ, name))
             run.emit("tool_result", id=tc["id"], name=name, ok=ok, summary=summ, output=out[-12000:] if name == "run" else out[:4000])
             history.append({"role": "tool", "tool_call_id": tc["id"], "content": out})
+        if not finished:
+            checked = page_check(run)
+            if checked:
+                aside = (aside + "\n\n" + checked) if aside else checked
         if run.pending_pictures:      # after every tool result, so the model's calls and their answers stay together
             tools = ", ".join(dict.fromkeys(name for name, _ in run.pending_pictures))
             history.append({"role": "user", "content": f"Studio note: the pictures returned by {tools} are attached.",

@@ -4089,6 +4089,18 @@ def test_installer(c):
     script = inst.sudo_script(["video", "searxng", "blender", "comfyui"])
     check("on a bare machine the script installs ffmpeg, Docker, Node, Xvfb, joins the docker group and turns on lingering",
           all(w in script for w in ("apt-get install -y", " ffmpeg", "docker.io", "nodejs", "xvfb", "python3-venv", 'usermod -aG docker "$ME"', "enable-linger")), script)
+    # Ubuntu 24.04's Node.js is 18 and Playwright needs 20 (2026-12-02, a fresh container): the script fetches Node.js's
+    # own LTS, checked against nodejs.org's checksum, for the install-deps step; with Node 22 it runs npx as before.
+    bare = installer.Installer(tempfile.mkdtemp(), tempfile.mkdtemp(), inst.hooks)       # a Studio folder with no Playwright yet
+    bare.machine = dict(inst.machine, node_major=18, programs={"node": True, "npx": True, "npm": True})
+    bare.sudo_needed = lambda step, m: step == "playwright-deps"      # as on a machine without Chromium's libraries
+    old_node = bare.sudo_script(["playwright"])
+    bare.machine.update(node_major=22)
+    new_node = bare.sudo_script(["playwright"])
+    check("with Node.js 18 the script takes Node.js's own pinned LTS, checked, for Chromium's libraries; with 22 it uses the system's",
+          installer.NODE_SHA256["x64"] in old_node and "sha256sum -c" in old_node and f"node-v{installer.NODE_VERSION}-linux-x64.tar.xz" in old_node
+          and "npx -y playwright@" in old_node and "sha256sum" not in new_node and "npx -y playwright@" in new_node, old_node[-700:])
+    inst.machine.update(node_major=0, programs={})
     st = inst.status(inst.items["comfyui"], inst.machine)
     check("a graphics engine without an AMD card is listed as not fitting", st["status"] == "no" and "AMD" in st["why"], st)
     check("and the script asks nothing for it", "render,video" not in inst.sudo_script(["comfyui"]))
@@ -5206,6 +5218,46 @@ def test_progress_check():
         check("old pictures leave the model's copy of the chat 8 at a time, the newest 4 stay, and the note says so",
               took == 8 and len(kept) == 4 and again == 0 and "no longer attaches these pictures" in pics[0]["content"]
               and sm.trim_old_pictures(pics, 0, 8) == 0, (took, len(kept), again))
+        # After a turn that changed a page, Studio opens it when one of the folder's servers serves it, and reports errors
+        # (2026-12-02: a three.js site stuck at 0% on 'Failed to resolve module specifier "three"').
+        site = tempfile.mkdtemp()
+        os.makedirs(os.path.join(site, "web"))
+        open(os.path.join(site, "web", "index.html"), "w").write("<script type=module src=main.js></script>")
+        open(os.path.join(site, "web", "main.js"), "w").write("import * as THREE from 'three';")
+        saved_fns = (sm.live_server_roots, sm.render_page, sm.make_live_token)
+        opened = []
+        answers = {"console": ['Uncaught TypeError: Failed to resolve module specifier "three". Relative references must start with either "/", "./", or "../".'], "failed": []}
+        try:
+            sm.live_server_roots = lambda ws: {8080: site}
+            sm.make_live_token = lambda ws, owner, port: "tok"
+            sm.render_page = lambda url, actions, shot, *a, **k: opened.append(url) or {"status": 200, **answers}
+            sm.APP.cfg.update(page_check=True, live_view=True, port=18790)
+            sm.APP.data_dir = tempfile.mkdtemp()
+            pg = types.SimpleNamespace(ws={"path": site}, owner="ann", emit=lambda kind, **k: None)
+            pg.web_edited = {"web/main.js"}
+            note = sm.page_check(pg)
+            check("after a turn that changed a page's script, Studio opens the page its server serves and names the console error",
+                  opened == ["http://127.0.0.1:18790/live/tok/web/index.html"] and note and "Studio opened /web/index.html" in note
+                  and "Failed to resolve module specifier" in note and "check the page again with view_page" in note, (opened, note))
+            answers["console"] = ["warning: WebGL slow"]
+            pg.web_edited = {"web/index.html"}
+            check("a page that loads cleanly adds nothing", sm.page_check(pg) is None and len(opened) == 2)
+            check("a turn that changed no page opens nothing", sm.page_check(pg) is None and len(opened) == 2)
+            sm.live_server_roots = lambda ws: {}
+            pg.web_edited = {"web/main.js"}
+            check("with no server running, nothing is opened", sm.page_check(pg) is None and len(opened) == 2)
+            sm.live_server_roots = lambda ws: {8080: site}
+            sm.render_page = lambda url, actions, shot, *a, **k: None          # no Chromium on this machine
+            pg.web_edited = {"web/main.js"}
+            blind = sm.page_check(pg)
+            pg.web_edited = {"web/main.js"}
+            check("without Chromium the model is told once that the page could not be checked, never that it works",
+                  blind and "cannot open it to check it" in blind and "do not assume the page works" in blind and sm.page_check(pg) is None, blind)
+            sm.APP.cfg["page_check"] = False
+            pg.web_edited = {"web/main.js"}
+            check("config page_check turns it off", sm.page_check(pg) is None and len(opened) == 2)
+        finally:
+            sm.live_server_roots, sm.render_page, sm.make_live_token = saved_fns
         sm.APP.cfg["progress_check"] = False
         run4 = types.SimpleNamespace(turns=0, mcp_tools=run.mcp_tools, emit=lambda kind, **k: None)
         off = [sm.progress_check(run4, code, {"code": "x"}, False) for _ in range(40)]

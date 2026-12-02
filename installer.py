@@ -176,6 +176,23 @@ OPTIONAL_SUDO = {"apparmor"}   # Chromium runs without its own sandbox when this
 GREEK_DIC = "/usr/share/hunspell/el_GR.dic"
 GREEK_SPELLING = os.path.expanduser("~/.local/opt/greek/spelling.sqlite")     # studio.py reads the same (GREEK_SPELLING)
 PLAYWRIGHT = "1.65.1"           # tests/browser/package.json pins the same
+# Node.js for Playwright when the system's is older than 20 (Ubuntu 24.04's apt gives 18; Playwright 1.65 refuses it,
+# 2026-12-02): the official LTS tarball, pinned with nodejs.org's SHASUMS256, unpacked into ~/.local/opt/node.
+NODE_VERSION = "22.23.4"
+NODE_SHA256 = {"x64": "1805bcd35e6815559bd2eb97db438d3fdb0eb3a5e6a977b7c1badca76337e9ce",
+               "arm64": "6287aa46b6c375d816e63ae66d024fbbfd70404825aabdfdf898a970871d2f4b"}
+NODE_MIN = 20
+OWN_NODE = os.path.join(OPT, "node")
+
+
+def node_arch():
+    return {"x86_64": "x64", "aarch64": "arm64", "arm64": "arm64"}.get(os.uname().machine, "")
+
+
+def node_tarball():
+    arch = node_arch()
+    name = f"node-v{NODE_VERSION}-linux-{arch}"
+    return name, f"https://nodejs.org/dist/v{NODE_VERSION}/{name}.tar.xz", NODE_SHA256.get(arch, "")
 
 
 def blender_release():
@@ -784,7 +801,14 @@ class Installer:
         if "docker-start" in extra:
             lines += ["systemctl enable --now docker"]
         if "playwright-deps" in extra:
-            lines += ["# The libraries Chromium needs", f"npx -y playwright@{PLAYWRIGHT} install-deps chromium"]
+            name, url, sha = node_tarball()
+            if (m.get("node_major") or 0) >= NODE_MIN or not sha:
+                lines += ["# The libraries Chromium needs", f"npx -y playwright@{PLAYWRIGHT} install-deps chromium"]
+            else:                     # the system's Node is too old for Playwright: its own LTS, checked, for this one step
+                lines += [f"# The libraries Chromium needs (with Node.js {NODE_VERSION}: this system's Node.js is older than {NODE_MIN})",
+                          'T="$(mktemp -d)"', f'curl -fsSL -o "$T/node.tar.xz" {url}', f'echo "{sha}  $T/node.tar.xz" | sha256sum -c -',
+                          'tar -xJf "$T/node.tar.xz" -C "$T"', f'PATH="$T/{name}/bin:$PATH" npx -y playwright@{PLAYWRIGHT} install-deps chromium',
+                          'rm -rf "$T"']
         if "apparmor" in extra:
             lines += ["# Optional: lets the agent's Chromium use its own sandbox (Ubuntu 23.10+ blocks it otherwise; it then runs without one)",
                       "cat > /etc/apparmor.d/studio-chromium <<'EOF'", APPARMOR_PROFILE.rstrip(), "EOF", "apparmor_parser -r /etc/apparmor.d/studio-chromium"]
@@ -1121,11 +1145,41 @@ class Installer:
         if not os.path.exists(os.path.join(HOME, ".codex", "auth.json")):
             self.log("   sign in once in a terminal on this machine: codex login --device-auth")
 
+    def own_node(self):
+        """The bin folder of a Node.js Playwright accepts: none needed when the system's is new enough, else Studio's own
+        (downloaded once into ~/.local/opt/node and checked against nodejs.org's checksum)."""
+        found = shutil.which("node")
+        if found:
+            m = re.match(r"v(\d+)", run_text([found, "--version"])[1])
+            if m and int(m.group(1)) >= NODE_MIN:
+                return None
+        bin_dir = os.path.join(OWN_NODE, "bin")
+        if os.path.isfile(os.path.join(bin_dir, "node")):
+            return bin_dir
+        name, url, sha = node_tarball()
+        if not sha:
+            raise Fail(f"this machine's Node.js is older than {NODE_MIN} and Studio has no Node.js for {os.uname().machine}: install Node.js {NODE_MIN} or newer")
+        os.makedirs(OPT, exist_ok=True)
+        archive = os.path.join(OPT, name + ".tar.xz")
+        self.log(f"   this machine's Node.js is older than {NODE_MIN}: downloading Node.js {NODE_VERSION} for Studio")
+        self.download(url, archive)
+        if self.sha256(archive) != sha:
+            os.remove(archive)
+            raise Fail("the Node.js download does not match nodejs.org's checksum")
+        self.sh(["tar", "-xJf", archive, "-C", OPT], timeout=600)
+        os.remove(archive)
+        if os.path.islink(OWN_NODE) or os.path.exists(OWN_NODE):
+            os.remove(OWN_NODE)
+        os.symlink(os.path.join(OPT, name), OWN_NODE)
+        return bin_dir
+
     def install_playwright(self, item):
         folder = os.path.join(self.root, "tests", "browser")
+        bin_dir = self.own_node()
+        env = {"PATH": bin_dir + os.pathsep + os.environ.get("PATH", "")} if bin_dir else None
         if not os.path.exists(os.path.join(folder, "node_modules", "playwright", "package.json")):
-            self.sh(["npm", "ci" if os.path.exists(os.path.join(folder, "package-lock.json")) else "install", "--no-audit", "--no-fund"], cwd=folder, timeout=900)
-        self.sh(["npx", "playwright", "install", "chromium"], cwd=folder, timeout=1800)
+            self.sh(["npm", "ci" if os.path.exists(os.path.join(folder, "package-lock.json")) else "install", "--no-audit", "--no-fund"], cwd=folder, env=env, timeout=900)
+        self.sh(["npx", "playwright", "install", "chromium"], cwd=folder, env=env, timeout=1800)
         chrome = glob.glob(os.path.join(HOME, ".cache", "ms-playwright", "chromium-*", "chrome-linux*", "chrome"))
         if chrome and "not found" in run_text(["ldd", max(chrome)])[1]:
             raise Fail("Chromium is missing system libraries: run the setup script (it has the playwright install-deps line), then install again")
