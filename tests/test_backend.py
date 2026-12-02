@@ -1360,6 +1360,23 @@ def test_mcp(tmp, gw_port):
               "not shown to you" in out and any(e["type"] == "tool_picture" for e in blind)
               and not any(r["image_parts"] for r in c_get_json(gw_port, "/_mock/requests")["requests"][before:]), out)
         check("either way the result names the picture's id for save_picture", re.search(r'Studio kept it as picture "[0-9a-f]{16}\.png"', out), out)
+        # describe_picture: a model that cannot see asks a gateway model that can (2026-12-02: Inkling on AMD read renders as ASCII art).
+        check("the result offers describe_picture to a model that cannot see", "describe_picture can describe to you" in out, out)
+        blind_reqs = c_get_json(gw_port, "/_mock/requests")["requests"][before:]
+        check("describe_picture is among a blind model's tools", any("describe_picture" in r["tool_names"] for r in blind_reqs), [r["tool_names"][-3:] for r in blind_reqs][:1])
+        pid = re.search(r'Studio kept it as picture "([0-9a-f]{16}\.png)"', out).group(1)
+        before = len(c_get_json(gw_port, "/_mock/requests")["requests"])
+        described = run_agent(c, ws, blind_session, 'use mcp describe_picture {"picture": "%s", "question": "Is anything covering it?"}' % pid,
+                              model="qwen2.5-coder:3b", on_approval=lambda ev: ("accept", ""))[1]
+        dres = next((e for e in described if e["type"] == "tool_result" and e["name"] == "describe_picture"), {})
+        reader_req = [r for r in c_get_json(gw_port, "/_mock/requests")["requests"][before:] if r["model"] == "llama3.2:3b"]
+        check("it sends the picture and the question to the smallest gateway model that sees, and returns its words",
+              dres.get("ok") and "llama3.2:3b describes" in dres.get("output", "") and "Asked: Is anything covering it?" in dres.get("output", "")
+              and reader_req and reader_req[0]["image_parts"] and not reader_req[0]["tools"], (dres, len(reader_req)))
+        seeing = c_get_json(gw_port, "/_mock/requests")["requests"]
+        _, _ = run_agent(c, ws, c.post("/api/agent/sessions", {"ws": ws})[1]["id"], "Please list the files", on_approval=lambda ev: ("accept", ""))
+        later = c_get_json(gw_port, "/_mock/requests")["requests"][len(seeing):]
+        check("a model that sees does not get describe_picture", later and not any("describe_picture" in r["tool_names"] for r in later), [r["model"] for r in later][:2])
         many = types.SimpleNamespace(session={"id": session}, vision=False, emit=lambda *a, **k: None, pending_pictures=[])
         picture = {"type": "image", "mimeType": "image/png", "data": base64.b64encode(open(os.path.join(ROOT, "tests", "mock_mcp.py"), "rb").read()[:64]).decode()}
         saved_app, sm.APP = getattr(sm, "APP", None), types.SimpleNamespace(data_dir=os.path.join(folder, "pictures-data"))
@@ -5161,6 +5178,23 @@ def test_engine_release():
             urls = sm.tool_engine_urls()
             check("the voice, sound and music engines are found from the tool servers when tool_engines is not set",
                   urls == ["http://127.0.0.1:8189", "http://127.0.0.1:8190", "http://127.0.0.1:8191"], urls)
+            # Few experts on the card because of the room kept for the tools is what was chosen: nothing is said then.
+            placed, keep = sm.strata_placement, dict(sm.STRATA_PROC)
+            try:
+                said = []
+                fake_run = types.SimpleNamespace(model="m", emit=lambda kind, **k: said.append(k.get("text", "")) if kind == "status" else None)
+                sm.strata_placement = lambda: (1393, 3072)
+                sm.STRATA_PROC.update(placement=None, reserve_started=9216, starved_restarts=0)
+                sm.APP.cfg = {"test_card_mib": [24560, 15000]}             # 9.3 GB free: the tools' 9 GB, as kept
+                quiet = sm.strata_starved(fake_run)
+                sm.STRATA_PROC.update(placement=None)
+                sm.APP.cfg = {"test_card_mib": [24560, 21000]}             # 3.5 GB free: something else holds the rest
+                loud = sm.strata_starved(fake_run)
+                check("few experts on the card because of the tools' reserve say nothing; held by other programs, the chat is told",
+                      quiet is False and loud is False and len(said) == 1 and said[0].startswith("Only 1393 of 3072"), said)
+            finally:
+                sm.strata_placement = placed
+                sm.STRATA_PROC.clear(); sm.STRATA_PROC.update(keep)
         finally:
             sm.CLEANUP_WAIT_S, sm.COMFY_RESTART_S = waits
             comfy.shutdown()

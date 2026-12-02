@@ -308,7 +308,12 @@ async function api(method, url, body, opts = {}) {
   try { r = await fetch(url, init); } catch (e) { throw new ApiError(0, { error: 'Network error: ' + e.message }); }
   let data = null;
   const txt = await r.text();
-  try { data = txt ? JSON.parse(txt) : {}; } catch { data = { error: txt.slice(0, 200) || ('HTTP ' + r.status) }; }
+  try { data = txt ? JSON.parse(txt) : {}; } catch {
+    // Not Studio's own answer: a proxy or tunnel's error page (Cloudflare's HTML while Studio restarts) is never shown raw.
+    const page = /^\s*</.test(txt) || /html/i.test(r.headers.get('Content-Type') || '');
+    data = { error: page ? `Studio did not answer (HTTP ${r.status}${r.status >= 500 ? '; it may be restarting, try again in a moment' : ''})`
+      : (txt.slice(0, 200) || ('HTTP ' + r.status)) };
+  }
   if (r.status === 401 && !opts.noAuthRedirect) onUnauthorized();
   noteBuild(r.headers.get('X-Studio-Build'));
   if (!r.ok) throw new ApiError(r.status, data);
@@ -6730,10 +6735,10 @@ function shortArgs(name, args) {
   else s = JSON.stringify(args);
   return String(s).replace(/\s+/g, ' ').slice(0, 160);
 }
-const TOOL_ICO = { ask_user: 'help', list_files: 'folder', read_file: 'file', search: 'search', write_file: 'edit', replace_in_file: 'edit', delete_file: 'trash', run: 'terminal', finish: 'flag', save_skill: 'skill', use_skill: 'skill', plan: 'list', view_page: 'globe', open_preview: 'globe', write_document: 'sheet' };
+const TOOL_ICO = { ask_user: 'help', list_files: 'folder', read_file: 'file', search: 'search', write_file: 'edit', replace_in_file: 'edit', delete_file: 'trash', run: 'terminal', finish: 'flag', save_skill: 'skill', use_skill: 'skill', plan: 'list', view_page: 'globe', open_preview: 'globe', write_document: 'sheet', describe_picture: 'image', save_picture: 'image' };
 // Tools whose own card says what is going on, so the status line keeps the plan's step instead.
 const QUIET_TOOLS = new Set(['ask_user', 'finish', 'plan']);
-const TOOL_LABEL = { ask_user: 'Question', list_files: 'List files', read_file: 'Read', search: 'Search', write_file: 'Write', replace_in_file: 'Edit', delete_file: 'Delete', run: 'Run command', finish: 'Finish', save_skill: 'Save skill', use_skill: 'Use skill', plan: 'Plan', view_page: 'View page', open_preview: 'Open preview', write_document: 'Document' };
+const TOOL_LABEL = { ask_user: 'Question', list_files: 'List files', read_file: 'Read', search: 'Search', write_file: 'Write', replace_in_file: 'Edit', delete_file: 'Delete', run: 'Run command', finish: 'Finish', save_skill: 'Save skill', use_skill: 'Use skill', plan: 'Plan', view_page: 'View page', open_preview: 'Open preview', write_document: 'Document', describe_picture: 'Describe picture', save_picture: 'Save picture' };
 function userToolLabel(name) { const m = /^user__(.+)$/.exec(name || ''); return m ? 'Your tool · ' + m[1] : null; }
 // Each tool server's look in the chat: an icon and a colour token (per theme in app.css), by its name, then by words in
 // it, else a colour picked from its name so every server keeps its own.
@@ -9291,5 +9296,5 @@ async function start() {
 }
 start();
 // The browser tests drive a few internals directly, only when they set this flag in their own profile.
-try { if (localStorage.getItem('studio.test') === '1') window.__studio = { handleEvent, setRunning, renderStatus, roomBadge, planCard, planShow, planCount, A, TM }; } catch { /* storage blocked */ }
+try { if (localStorage.getItem('studio.test') === '1') window.__studio = { handleEvent, setRunning, renderStatus, roomBadge, planCard, planShow, planCount, A, TM, GET }; } catch { /* storage blocked */ }
 })();

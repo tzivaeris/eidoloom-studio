@@ -113,6 +113,7 @@ DEFAULT_CONFIG = {
     "repeat_check": True,         # an edit that repeats one the user rejected in this run is not shown again; the model is told to ask or change course          # docstrings the user asked for are checked after Python edits; a run that changed files checks the user's earlier requests once before it ends
     "ask_tool": True,             # ask_user: the agent asks the user questions with choices, answered on a card
     "document_tool": True,        # write_document: the agent makes Word (.docx) and Excel (.xlsx) files
+    "picture_reader": "auto",     # describe_picture for models that cannot see: "auto" (the smallest gateway model that can), a model name, or "" (off)
     "goal_max_rounds": 20,
     "tasks": True,
     "user_tools": True,           # the user's own simple tools: instructions, or a command with the model's input in STUDIO_INPUT
@@ -3107,6 +3108,9 @@ def strata_starved(run):
     card = card_vram()
     room = (card[0] - card[1]) / 2 ** 20 - (STRATA_PROC.get("reserve_started") or 0) if card else 0
     retry = room >= STARVED_ROOM_MIB and (STRATA_PROC.get("starved_restarts") or 0) < STARVED_RESTARTS
+    reserve = STRATA_PROC.get("reserve_started") or 0
+    if not retry and card and reserve and (card[0] - card[1]) / 2 ** 20 >= reserve * 0.8:
+        return False                     # the room kept for the tools (Tools ready, Auto) is what holds the rest, as chosen
     if run:
         run.emit("status", text=(f"Only {on} of {total} of {run.model}'s experts fit on the graphics card when it loaded (other programs held "
                                  "the memory); loading it again now that the card has room…") if retry else
@@ -7150,6 +7154,13 @@ TOOLS.append({"name": "save_picture", "description": "Save a picture that a tool
               "properties": {"picture": {"type": "string", "description": 'The id from the tool result, such as "3fa21c0b9d4e5f67.png"'},
                              "path": {"type": "string", "description": "File path relative to the project root, ending in the picture's type, such as assets/header.png"}},
               "required": ["picture", "path"]})
+TOOLS.append({"name": "describe_picture", "description": "You cannot see pictures, so another model that can describes one for you: a picture a tool "
+              "returned (by the id its result names) or a picture file in the project. Ask what you need to check, such as whether "
+              "the sea is visible or something covers the view. Its answer can miss details; check what matters another way too.",
+              "properties": {"picture": {"type": "string", "description": 'The id from a tool result, such as "3fa21c0b9d4e5f67.png"; or give path instead'},
+                             "path": {"type": "string", "description": "A picture file in the project (png, jpg, webp, gif), relative to the project root"},
+                             "question": {"type": "string", "description": "What to look for, in a sentence; empty asks for a full description"}},
+              "required": []})
 SKILL_KINDS = ("workflow", "debugging", "testing", "refactoring", "setup", "tooling", "language", "other")
 TOOLS.append({"name": "save_skill", "description": "Save a way of working you will want again in other tasks and projects. The same name replaces the earlier version.",
               "properties": {"name": {"type": "string", "description": "Short and specific, such as 'Fix a flaky Go test'"},
@@ -7699,6 +7710,89 @@ def tool_save_picture(run, args):
     run.changed = True
     run.emit("file_changed", path=rel, checkpoint=cid, action="picture", change=change)
     return True, f"Saved {rel}", f"Saved the picture as {rel} ({max(1, size // 1024)} KB)." + (" The earlier file is in the trash." if replacing else "")
+
+
+READER_PROMPT = ("You describe pictures for another AI model that cannot see them. Say exactly what is visible: the objects and where "
+                 "they are (left, right, top, bottom, near, far), their colours and sizes, the light, any text, and anything that looks "
+                 "wrong, broken, cut off, empty or covering something else. Answer the question first if there is one. Plain sentences; "
+                 "do not guess what the picture is meant to be.")
+
+
+def picture_reader(run):
+    """The model that reads pictures for a run whose model cannot (config picture_reader): a gateway model with vision,
+    never the run's own, a local profile Studio starts (that would mean switching the local server) or Codex; "auto"
+    takes the smallest. Added on 2026-12-02: Inkling on an AMD card sees no pictures (PolyStrata's picture reader runs on
+    CUDA and Metal only) and judged its Blender renders from 96x54 ASCII art. None when there is none."""
+    choice = APP.cfg.get("picture_reader", DEFAULT_CONFIG["picture_reader"])
+    if not choice:
+        return None
+    try:
+        models = get_models()[0]
+    except Exception:                    # a gateway that does not answer: no reader now
+        return None
+    local = strata_profiles() if strata_dir() else {}
+    able = [m for m in models if m.get("vision") is True and m["name"] != run.model and m["name"] not in local and not is_codex(m["name"])]
+    if choice != "auto":
+        return choice if any(m["name"] == choice for m in able) else None
+    able.sort(key=lambda m: (m.get("size") is None, m.get("size") or 0))
+    return able[0]["name"] if able else None
+
+
+def read_picture(reader, data, mime, question):
+    """One request to the reader model with the picture; its answer as text. Raises ApiError when it fails."""
+    payload = {"model": reader, "stream": False, "max_tokens": 900, "temperature": 0.2,
+               "messages": [{"role": "system", "content": READER_PROMPT},
+                            {"role": "user", "content": [{"type": "text", "text": question or "Describe this picture."},
+                                                         {"type": "image_url", "image_url": {"url": f"data:{mime};base64,{base64.b64encode(data).decode()}"}}]}]}
+    with gateway_for(reader):
+        conn, prefix = gateway_connect(300)
+        try:
+            conn.request("POST", prefix + "/v1/chat/completions", json.dumps(payload).encode(), studio_gateway_headers())
+            resp = conn.getresponse()
+            body = resp.read()
+        except (OSError, http.client.HTTPException) as exc:
+            raise ApiError(502, f"{reader} did not answer: {exc}")
+        finally:
+            conn.close()
+    if resp.status != 200:
+        raise ApiError(502, f"{reader} answered {resp.status}: {body[:200].decode('utf-8', 'replace')}")
+    try:
+        text = json.loads(body)["choices"][0]["message"]["content"]
+    except (ValueError, KeyError, IndexError, TypeError):
+        raise ApiError(502, f"{reader} gave no answer")
+    if not isinstance(text, str) or not text.strip():
+        raise ApiError(502, f"{reader} gave an empty answer")
+    return text.strip()
+
+
+def tool_describe_picture(run, args):
+    picture, rel = str(args.get("picture") or "").strip(), args.get("path")
+    question = args.get("question") if isinstance(args.get("question"), str) else ""
+    if picture:
+        source = os.path.join(attachments_dir(run.session["id"]), picture)
+        if not PICTURE_ID.fullmatch(picture) or not os.path.isfile(source):
+            raise ApiError(404, f"no picture {picture!r} in this chat; use the id a tool result gave, or path for a file in the project")
+        name, ext = picture, picture.rsplit(".", 1)[1]
+    elif isinstance(rel, str) and rel.strip():
+        source = resolve(run.ws, rel)
+        name, ext = rel_posix(source, run.ws["path"]), os.path.splitext(source)[1].lower().lstrip(".").replace("jpeg", "jpg")
+        if ext not in IMAGE_TYPES.values() or not os.path.isfile(source):
+            raise ApiError(400, f"{name} is not a png, jpg, webp or gif picture in the project")
+    else:
+        raise ApiError(400, "give picture (an id a tool result named) or path (a picture file in the project)")
+    if os.path.getsize(source) > MAX_IMAGE_BYTES:
+        raise ApiError(400, f"{name} is over {MAX_IMAGE_BYTES // 2 ** 20} MB; make a smaller copy first (ffmpeg -i in.png -vf scale=1280:-1 small.png)")
+    reader = picture_reader(run)
+    if not reader:
+        return False, "No picture reader here", ("No model here can read pictures for you: none of the gateway's models can see, or config "
+                                                  "picture_reader is off. Check pictures another way: measure colours or brightness in parts of "
+                                                  "the image with a script, compare with a reference, or ask the user to look.")
+    with open(source, "rb") as fh:
+        data = fh.read()
+    run.emit("status", text=f"Asking {reader} to describe {name}…")
+    text = read_picture(reader, data, next(m for m, e in IMAGE_TYPES.items() if e == ext), question)
+    return True, f"Described by {reader}", (f"{reader} describes {name}:\n{text}\n\n(Another model's description: it can miss details or be "
+                                            "wrong, so check what matters another way too.)")
 
 
 def tool_write_document(run, args):
@@ -8933,7 +9027,7 @@ TOOL_FUNCS = {"list_files": tool_list_files, "read_file": tool_read_file, "searc
               "write_file": tool_write_file, "replace_in_file": tool_replace_in_file, "run": tool_run,
               "delete_file": tool_delete_file, "save_skill": tool_save_skill, "use_skill": tool_use_skill, "plan": tool_plan,
               "view_page": tool_view_page, "open_preview": tool_open_preview, "save_picture": tool_save_picture,
-              "ask_user": tool_ask_user, "write_document": tool_write_document}
+              "ask_user": tool_ask_user, "write_document": tool_write_document, "describe_picture": tool_describe_picture}
 
 
 def tool_enabled(name):
@@ -8949,6 +9043,8 @@ def tool_enabled(name):
         return APP.cfg.get("document_tool", DEFAULT_CONFIG["document_tool"])
     if name == "save_picture":
         return APP.cfg["mcp"]                      # its pictures come from MCP tools
+    if name == "describe_picture":
+        return bool(APP.cfg.get("picture_reader", DEFAULT_CONFIG["picture_reader"]))
     return APP.cfg["skills"] if name in ("save_skill", "use_skill") else True
 
 
@@ -9764,7 +9860,7 @@ def mcp_tool_name(server, tool):
     return name if len(name) <= 64 else name[:55] + "_" + hashlib.sha1(name.encode()).hexdigest()[:8]
 
 
-def mcp_result_text(result, shown=False, kept=()):
+def mcp_result_text(result, shown=False, kept=(), describe=False):
     """The model sees text here. Pictures are described; with shown, they follow in the next message for models with vision.
     kept: the ids Studio saved them under, in order, for save_picture."""
     parts, kept = [], list(kept)
@@ -9779,7 +9875,8 @@ def mcp_result_text(result, shown=False, kept=()):
             picture = kept.pop(0) if keeps else None
             parts.append(f"[{kind} returned: {item.get('mimeType') or 'unknown type'}, about {max(1, size // 1024)} KB, "
                          + ("attached to the next message for you to look at" if seen else "not shown to you")
-                         + (f'; Studio kept it as picture "{picture}", which save_picture can put in the project]' if picture else "]"))
+                         + (f'; Studio kept it as picture "{picture}", which save_picture can put in the project'
+                            + (" and describe_picture can describe to you" if describe and not seen else "") + "]" if picture else "]"))
         elif kind == "resource":
             resource = item.get("resource") or {}
             parts.append(str(resource.get("text")) if "text" in resource else f"[resource {resource.get('uri', '')}: {resource.get('mimeType') or 'binary'}]")
@@ -10141,7 +10238,8 @@ def tool_mcp(run, name, args):
         if entry["server"] == "browser" and getattr(APP, "browser", None):
             APP.browser.agent_at = time.time()
     shown, kept = keep_tool_pictures(run, entry, result)
-    text = mcp_result_text(result, shown=shown, kept=kept if tool_enabled("save_picture") else ())
+    text = mcp_result_text(result, shown=shown, kept=kept if tool_enabled("save_picture") else (),
+                           describe=tool_enabled("describe_picture") and not getattr(run, "vision", False))
     failed = result.get("isError") is True
     if crashed:
         text = crashed + "\n\n" + text
@@ -10615,7 +10713,9 @@ def model_context(model):
 
 
 def tool_list(run):
-    return ([t for t in TOOL_SCHEMAS if tool_enabled(t["function"]["name"])] + [e["schema"] for e in run.mcp_tools.values()]
+    return ([t for t in TOOL_SCHEMAS if tool_enabled(t["function"]["name"])
+             and not (t["function"]["name"] == "describe_picture" and getattr(run, "vision", False))]   # a model that sees has no need
+            + [e["schema"] for e in run.mcp_tools.values()]
             + [e["schema"] for e in run.user_tools.values()]) if run.tools_enabled else []
 
 
@@ -12385,7 +12485,7 @@ NOT_GERUNDS = {"Nothing", "Everything", "Something", "Anything", "During", "Stri
 ANSWER_NOTE = ("Studio note: you only read files, and your finish summary only says what you did (\"{summary}\"), so the user "
                "never sees the answer itself. Call finish again with the full answer in the summary: everything the user asked "
                "for, as you would write it to them. If that one line is the whole answer, send it again as it is.")
-READING_TOOLS = {"list_files", "read_file", "search", "finish", "plan", "use_skill"}
+READING_TOOLS = {"list_files", "read_file", "search", "finish", "plan", "use_skill", "describe_picture"}
 TEST_RUN_RE = re.compile(r"^(?:python3?\s+-m\s+(?:unittest|pytest)|pytest|npm\s+(?:run\s+)?test|go\s+test|cargo\s+test|make\s+(?:test|check))\b")
 ANSWER_SHORT = 300          # a finish summary up to this long, with no reply text this long in the run, may have left the answer out
 

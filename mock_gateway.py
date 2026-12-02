@@ -148,6 +148,9 @@ def plan(req):
         return "", "Summary: the user asked to rename Sample to Demo in README.md; it is done and echo ok ran. Nothing is left to do.", None
     if "repeat" in req.get("model", "") and req.get("tools"):
         return "Same again.", "Listing.", ("list_files", {"path": "."})
+    if not req.get("tools") and str(messages[0].get("content", "")).startswith("You describe pictures") and isinstance(messages[-1].get("content"), list):
+        asked = messages[-1]["content"][0].get("text", "")
+        return "", f"Asked: {asked} A red pixel on a transparent background; nothing covers it.", None    # Studio's picture reader
     if not req.get("tools") or ("hello" in user_text.lower() and tools_seen == 0):
         return "The user greets me.", "Hello! I am the mock model. How can I help?", None
     if "truncated call" in user_text.lower():
@@ -652,7 +655,7 @@ class Handler(BaseHTTPRequestHandler):
             return
         if self.path == "/api/show":
             name = req.get("model", "")
-            caps = ["completion"] if "llama3.2" in name else ["completion", "tools"]
+            caps = ["completion", "vision"] if "llama3.2" in name else ["completion", "tools"]     # llama3.2 plays a small model that sees
             ctx = re.search(r"ctx(\d+)k", name)
             self.send_json({"capabilities": caps, **({"parameters": f"num_ctx {int(ctx.group(1)) * 1024}\ntemperature 0.7"} if ctx else {})})
         elif self.path == "/_mock/bias":

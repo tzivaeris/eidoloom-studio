@@ -582,6 +582,13 @@ try {
   await page.evaluate(() => localStorage.setItem('studio.test', '1'));
   await page.reload(); await page.waitForSelector('#app:not(.hidden)');
   await page.waitForTimeout(2000);     // the open chat finishes loading first, or it resets the run state under the checks
+  // A tunnel's own error page while Studio restarts (Cloudflare's HTML, 2026-12-02) is never shown raw.
+  await page.route(/\/api\/test-proxy-error/, route => route.fulfill({ status: 502, contentType: 'text/html', body: '<!DOCTYPE html><html class="no-js ie6 oldie"><body>Bad gateway</body></html>' }));
+  const errorsBefore = errors.length;
+  const proxyMsg = await page.evaluate(() => window.__studio.GET('/api/test-proxy-error').then(() => 'ok', e => e.message));
+  await page.waitForTimeout(300); errors.splice(errorsBefore);     // the 502 this check asks for is not a page error
+  check("a proxy's HTML error page shows as a short message that Studio did not answer, never as raw HTML",
+    proxyMsg.startsWith('Studio did not answer (HTTP 502') && !proxyMsg.includes('<'), proxyMsg);
   const prog = await page.evaluate(async () => {
     const { handleEvent, setRunning, renderStatus, roomBadge, planCard, planShow, planCount, A } = window.__studio;
     const out = {}, wait = ms => new Promise(r => setTimeout(r, ms));
