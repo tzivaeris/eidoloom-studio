@@ -268,11 +268,15 @@ new versions and updates them through their own setup (the earlier engine is kep
 | Qwen3.6-35B-A3B UD-Q4_K_M | PolyStrata | 22.7 GB, ~10 GB of RAM | speed: 110–200 tokens/s on a 24 GB card |
 | Ornith 1.5 122B UD-IQ3_XXS | PolyStrata | 49.5 GB, ~37 GB of RAM | following a long chat's rules, Greek; 25–47 tokens/s |
 | Swift 1.5 IQ3_XXS | Strata | 75.8 GB, ~60 GB of RAM | the model Studio's own benchmark used; about 60 tokens/s |
+| Inkling 2 Mini UD-Q4_K_XL | PolyStrata (its own setup) | 17.6 GB, whole on a 24 GB card | the best benchmark result: 35 of 40 passed, none failed, in 3 of 3 runs, in half Swift's time; 74–91 tokens/s |
 
-PolyStrata's own setup installs more models than Studio's list, such as Inkling 2 Mini (`setup.sh --family inkling`):
-on a 24 GB card its UD-Q4_K_XL file runs whole on the card with a 256K context at 74–91 tokens/s, and in Studio's 40
-agent tests it passed as many as Swift 1.5 in about half the time. It tends to change files with scripts rather than
-edit tools; Studio puts such changes back and shows them as edit cards (see the changelog).
+Inkling 2 Mini is not yet in Studio's list: install it with PolyStrata's own setup (`setup.sh --family inkling`),
+which marks it experimental and offers up to 128K of context. On a 24 GB card its UD-Q4_K_XL file runs whole on the card,
+and with a 256K profile (a copy of the 128K profile with each `131072` changed to `262144` and a name of its own) it was the strongest model in Studio's December
+benchmark: 35 of the 40 agent tests passed by the checks, 5 for review, none failed, in each of three runs, about 28
+minutes for all 40 against 52 for Swift 1.5 (details in [BENCHMARK.md](docs/BENCHMARK.md#four-models-on-the-december-code)).
+It tends to change files with scripts rather than edit tools; Studio puts such changes back and shows them as edit
+cards, so you still approve each one.
 
 PolyStrata's own engine does not take `logit_bias` on AMD cards, so for its models Studio removes stray Chinese or
 Cyrillic characters after they are written instead of preventing them; Strata's engine prevents them.
