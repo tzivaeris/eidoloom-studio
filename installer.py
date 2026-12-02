@@ -1142,7 +1142,7 @@ class Installer:
         os.makedirs(addons, exist_ok=True)
         shutil.copyfile(bundled[0], os.path.join(addons, "blender_mcp.py"))
         enable = ("import addon_utils, bpy; addon_utils.enable('blender_mcp', default_set=True, persistent=True); "
-                  "bpy.ops.wm.save_userpref(); print('STUDIO-ADDON', addon_utils.check('blender_mcp'))")
+                  "bpy.context.preferences.system.gpu_backend = 'OPENGL'; bpy.ops.wm.save_userpref(); print('STUDIO-ADDON', addon_utils.check('blender_mcp'))")
         out = self.sh([binary, "-b", "--python-expr", enable], timeout=180)[1]
         if "STUDIO-ADDON (True, True)" not in out:
             raise Fail("Blender did not turn on the MCP add-on: " + out[-200:])
