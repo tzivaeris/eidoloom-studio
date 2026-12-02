@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- **Inkling 2 Mini in Tools & setup**, at 128K or 256K of context: the best model of the December benchmark, whole on a
+  24 GB card. PolyStrata's setup offers it up to 128K; for 256K Studio runs that setup and writes a copy of the profile
+  with the context widened (or only the copy, when the 128K one is already there). Studio now fetches PolyStrata
+  v0.2.20-poly.8, the version Inkling was measured on.
+
 ## 0.4.0 (2026-12-02)
 
 - **Four checks from the December benchmark of Qwen3.6 and Qwen3.8 with 128K of context.** A short reply that sets out a

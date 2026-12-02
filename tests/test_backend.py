@@ -4123,6 +4123,38 @@ def test_installer(c):
     except installer.Fail as e:
         again = "all installed" in str(e)
     check("with both models installed there is nothing left to add", again)
+    # Inkling 2 Mini at 128K or 256K (2026-12-02): the 256K choice runs the 128K setup, then copies the profile widened.
+    fit = {c["id"]: c for c in inst.choices(poly, inst.machine)}
+    check("Inkling 2 Mini needs a 24 GB card and says so on a 16 GB one",
+          not fit["inkling-ud-q4_k_xl"]["fits"] and "24 GB" in fit["inkling-ud-q4_k_xl"]["why"] and not fit["inkling-ud-q4_k_xl-256k"]["fits"], fit)
+    big = dict(inst.machine["gpus"][0], vram_gb=24.0)
+    saved_gpus = inst.machine["gpus"], inst.machine["gpu"]
+    inst.machine.update(gpus=[big], gpu=big)
+    with open(os.path.join(home, "setup.sh"), "w") as fh:
+        fh.write("#!/bin/sh\necho \"$@\" > args.txt\n"
+                 "echo '{\"model_name\": \"inkling-2-mini-ud-q4_k_xl\", \"display_name\": \"Inkling 2 Mini UD-Q4_K_XL\", "
+                 "\"log\": \"x.log\", \"args\": [\"--max-context\", \"131072\", \"--kv\", \"q8_0\"], "
+                 "\"args_written\": [\"--max-context\", \"131072\"]}' > terminal/strata-inkling-ud-q4_k_xl.json\n"
+                 "echo '{\"schema_version\": 1, \"event\": \"done\", \"exit_code\": 0}'\n")
+    inst.job = {"options": {"polystrata": "inkling-ud-q4_k_xl-256k"}, "log": [], "progress": None}
+    inst.install_local(poly)
+    args = open(os.path.join(home, "args.txt")).read()
+    wide = json.load(open(os.path.join(home, "terminal", "strata-inkling-ud-q4_k_xl-256k.json")))
+    fit = {c["id"]: c for c in inst.choices(poly, inst.machine)}
+    check("the 256K choice runs PolyStrata's setup at 128K, then writes a 256K copy of the profile with its own names",
+          "--family inkling --model UD-Q4_K_XL --context 131072" in args and wide["args"] == ["--max-context", "262144", "--kv", "q8_0"]
+          and wide["args_written"] == ["--max-context", "262144"] and wide["model_name"] == "inkling-2-mini-ud-q4_k_xl-256k"
+          and wide["display_name"] == "Inkling 2 Mini UD-Q4_K_XL 256K" and wide["log"].endswith("strata-inkling-ud-q4_k_xl-256k.log")
+          and fit["inkling-ud-q4_k_xl"]["installed"] and fit["inkling-ud-q4_k_xl-256k"]["installed"], (args, wide))
+    os.remove(os.path.join(home, "terminal", "strata-inkling-ud-q4_k_xl-256k.json"))
+    os.remove(os.path.join(home, "args.txt"))
+    fit = {c["id"]: c for c in inst.choices(poly, inst.machine)}
+    check("the 256K profile counts as its own model, not as the 128K one", fit["inkling-ud-q4_k_xl"]["installed"] and not fit["inkling-ud-q4_k_xl-256k"]["installed"], fit)
+    inst.job = {"options": {"polystrata": "inkling-ud-q4_k_xl-256k"}, "log": [], "progress": None}
+    inst.install_local(poly)
+    check("with the 128K one installed, adding 256K only writes the copy, without running the setup again",
+          not os.path.exists(os.path.join(home, "args.txt")) and os.path.exists(os.path.join(home, "terminal", "strata-inkling-ud-q4_k_xl-256k.json")))
+    inst.machine.update(gpus=saved_gpus[0], gpu=saved_gpus[1])
     new_strata = os.path.join(installer.OPT, "Strata")          # Strata from 0.2.16 keeps its server and profiles in terminal/
     os.makedirs(os.path.join(new_strata, "terminal", "serve"))
     open(os.path.join(new_strata, "terminal", "serve", "server.py"), "w").write("")

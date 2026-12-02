@@ -268,15 +268,15 @@ new versions and updates them through their own setup (the earlier engine is kep
 | Qwen3.6-35B-A3B UD-Q4_K_M | PolyStrata | 22.7 GB, ~10 GB of RAM | speed: 110–200 tokens/s on a 24 GB card |
 | Ornith 1.5 122B UD-IQ3_XXS | PolyStrata | 49.5 GB, ~37 GB of RAM | following a long chat's rules, Greek; 25–47 tokens/s |
 | Swift 1.5 IQ3_XXS | Strata | 75.8 GB, ~60 GB of RAM | the model Studio's own benchmark used; about 60 tokens/s |
-| Inkling 2 Mini UD-Q4_K_XL | PolyStrata (its own setup) | 17.6 GB, whole on a 24 GB card | the best benchmark result: 35 of 40 passed, none failed, in 3 of 3 runs, in half Swift's time; 74–91 tokens/s |
+| Inkling 2 Mini UD-Q4_K_XL, 128K or 256K | PolyStrata | 17.6 GB, whole on a 24 GB card | the best benchmark result: 35 of 40 passed, none failed, in 3 of 3 runs, in half Swift's time; 74–91 tokens/s |
 
-Inkling 2 Mini is not yet in Studio's list: install it with PolyStrata's own setup (`setup.sh --family inkling`),
-which marks it experimental and offers up to 128K of context. On a 24 GB card its UD-Q4_K_XL file runs whole on the card,
-and with a 256K profile (a copy of the 128K profile with each `131072` changed to `262144` and a name of its own) it was the strongest model in Studio's December
-benchmark: 35 of the 40 agent tests passed by the checks, 5 for review, none failed, in each of three runs, about 28
-minutes for all 40 against 52 for Swift 1.5 (details in [BENCHMARK.md](docs/BENCHMARK.md#four-models-on-the-december-code)).
-It tends to change files with scripts rather than edit tools; Studio puts such changes back and shows them as edit
-cards, so you still approve each one.
+Inkling 2 Mini comes in two choices. PolyStrata's own setup offers it up to 128K of context (and marks it
+experimental); for **256K** Studio runs that setup and then writes a second profile, a copy of the first with the
+context widened, as the benchmark's was made. At 256K it was the strongest model in Studio's December benchmark: 35 of
+the 40 agent tests passed by the checks, 5 for review, none failed, in each of three runs, about 28 minutes for all 40
+against 52 for Swift 1.5 (details in [BENCHMARK.md](docs/BENCHMARK.md#four-models-on-the-december-code)). It tends to
+change files with scripts rather than edit tools; Studio puts such changes back and shows them as edit cards, so you
+still approve each one.
 
 PolyStrata's own engine does not take `logit_bias` on AMD cards, so for its models Studio removes stray Chinese or
 Cyrillic characters after they are written instead of preventing them; Strata's engine prevents them.

@@ -221,8 +221,9 @@ def catalog(root, data_dir):
     return [
         # ---- local models: a model server and the model the person chooses; Studio starts the server itself
         {"id": "polystrata", "group": "models", "name": "PolyStrata (local models)", "local": "polystrata",
-         "what": "Runs large models on this machine's card and RAM, with 128K of context: Qwen3.6-35B, fast, or Ornith 1.5 122B, "
-                 "the strongest at following rules. Studio starts it when a chat picks one of its models.",
+         "what": "Runs large models on this machine's card and RAM: Qwen3.6-35B, fast, Ornith 1.5 122B, the strongest at following "
+                 "rules, or Inkling 2 Mini, the best in Studio's benchmark, on a 24 GB card at 128K or 256K of context. "
+                 "Studio starts it when a chat picks one of its models.",
          "needs": ["git", "venv", "cc"], "repo": POLYSTRATA, "choices": LOCAL_CHOICES["polystrata"],
          "download": 23200 + 10000, "disk": 23200 + 12000},
         {"id": "strata", "group": "models", "name": "Strata (Swift 1.5)", "local": "strata",
@@ -391,13 +392,22 @@ MANAGER = "http://127.0.0.1:8787"
 # runs; their own setup.sh builds the engine for the card and downloads the model. ram_gb/vram_gb are their setups'
 # own estimates; a choice whose profile exists is installed (the profile is strata-<family>-<size>.json).
 STRATA = ("https://github.com/Niko1221/Strata.git", "c77572806996349b49995e4f98d41b5294d36a21")
-POLYSTRATA = ("https://github.com/simplexai-labs/PolyStrata.git", "42e489d145aaf4430b54f2c58679be27d45faf17")
+POLYSTRATA = ("https://github.com/simplexai-labs/PolyStrata.git", "6864a41cbb95146577f2d53c49c2542239256c46")   # v0.2.20-poly.8, where Inkling 2 Mini was measured
 LOCAL_CHOICES = {
     "polystrata": [
         {"id": "qwen36-ud-q4_k_m", "family": "qwen36", "model": "UD-Q4_K_M", "context": 131072, "download_gb": 22.7, "ram_gb": 10, "vram_gb": 8,
          "label": "Qwen3.6-35B-A3B UD-Q4_K_M", "about": "fast (110-200 tokens/s on a 24 GB card), good Greek; weaker at keeping a long chat's rules"},
         {"id": "ornith122-ud-iq3_xxs", "family": "ornith122", "model": "UD-IQ3_XXS", "context": 131072, "download_gb": 49.5, "ram_gb": 37, "vram_gb": 16,
          "label": "Ornith 1.5 122B UD-IQ3_XXS", "about": "the strongest at following rules and the best Greek; 25-47 tokens/s"},
+        # Inkling 2 Mini (2026-12-02, the user's request): the best result of Studio's December benchmark, at 256K (35 pass,
+        # 5 review, 0 fail in 3 of 3 runs, about 28 minutes for the 40 tests on a 7900 XTX), whole on a 24 GB card.
+        # PolyStrata's setup offers its engine up to 128K, so the 256K choice runs the 128K setup and then writes a copy
+        # of that profile with the context widened (`widen`), as the benchmark's was made.
+        {"id": "inkling-ud-q4_k_xl", "family": "inkling", "model": "UD-Q4_K_XL", "context": 131072, "download_gb": 17.6, "ram_gb": 8, "vram_gb": 24,
+         "label": "Inkling 2 Mini UD-Q4_K_XL, 128K", "about": "whole on a 24 GB card, 74-91 tokens/s, reads pictures; experimental in PolyStrata"},
+        {"id": "inkling-ud-q4_k_xl-256k", "family": "inkling", "model": "UD-Q4_K_XL", "context": 131072, "widen": 262144, "base": "inkling-ud-q4_k_xl",
+         "download_gb": 17.6, "ram_gb": 8, "vram_gb": 24, "label": "Inkling 2 Mini UD-Q4_K_XL, 256K",
+         "about": "the best of Studio's benchmark (35 of 40 passed, none failed, in half Swift 1.5's time); the same model with 256K of context"},
     ],
     "strata": [
         {"id": "swift-iq3_xxs", "family": "swift", "model": "IQ3_XXS", "context": 262144, "download_gb": 75.8, "ram_gb": 60, "vram_gb": 12,
@@ -678,8 +688,10 @@ class Installer:
                 why = f"needs about {c['ram_gb']} GB of RAM; this machine has {m.get('ram_gb', 0):g} GB"
             elif c["download_gb"] + 12 > m.get("disk_free_gb", 0):
                 why = f"needs {c['download_gb'] + 12:.0f} GB free on disk; {m.get('disk_free_gb', 0):g} GB are free"
+            ids = {o["id"] for o in item.get("choices", [])}        # "inkling-ud-q4_k_xl-256k" is its own choice, not the 128K one
             out.append({"id": c["id"], "label": c["label"], "about": c["about"], "download_gb": c["download_gb"], "ram_gb": c["ram_gb"],
-                        "fits": not why, "why": why, "installed": any(s == c["id"] or s.startswith(c["id"] + "-") for s in have)})
+                        "fits": not why, "why": why,
+                        "installed": any(s == c["id"] or (s.startswith(c["id"] + "-") and s not in ids) for s in have)})
         return out
 
     def status(self, item, m):
@@ -913,6 +925,10 @@ class Installer:
             raise Fail(f"{choice['label']} does not fit: {choice['why']}")
         spec = next(c for c in item["choices"] if c["id"] == choice["id"])
         folder = self.local_folder(item)
+        if spec.get("base") and spec["base"] in self.local_models(item):
+            self.widen_profile(item, spec)            # the 128K one is here: the 256K one is a copy of its profile
+            self.point_studio(item, folder, choice)
+            return
         self.git_at(item["repo"], folder)
         get = self.hooks.get("config_get")
         port = int((get("local_port") if get else 0) or LOCAL_PORT)
@@ -922,13 +938,46 @@ class Installer:
             argv += ["--output", "jsonl"]     # PolyStrata, and Strata from 0.2.16: its steps and downloads as JSON lines
         self.log(f"   {choice['label']}: its setup builds the engine for this card and downloads {spec['download_gb']:g} GB")
         self.run_setup(argv, folder)
+        if spec.get("base"):
+            if spec["base"] not in self.local_models(item):
+                raise Fail(f"its setup finished, but no profile for {spec['base']} was written")
+            self.widen_profile(item, spec)
         if not any(c["id"] == choice["id"] and c["installed"] for c in self.choices(item, m)):
             raise Fail(f"its setup finished, but no profile for {choice['label']} was written")
+        self.point_studio(item, folder, choice)
+
+    def point_studio(self, item, folder, choice):
+        get = self.hooks.get("config_get")
+        port = int((get("local_port") if get else 0) or LOCAL_PORT)
         set_config = self.hooks.get("set_config")
         if set_config:              # the port first: a folder without one would make its server the gateway
             set_config("local_port", port)
             set_config(LOCAL_KEYS[item["local"]], folder)
         self.log(f"   {choice['label']} installed; Studio starts it on port {port} when a chat picks it")
+
+    def widen_profile(self, item, spec):
+        """Writes strata-<id>.json, a copy of the base model's profile with its context widened (every argument equal to
+        the base context becomes the wider one) and its own model name, display name and log."""
+        folder = self.local_folder(item)
+        home = next(h for h in (os.path.join(folder, "terminal"), folder) if os.path.isfile(os.path.join(h, "strata-" + spec["base"] + ".json")))
+        with open(os.path.join(home, "strata-" + spec["base"] + ".json"), encoding="utf-8") as fh:
+            config = json.load(fh)
+        old, new = str(spec["context"]), str(spec["widen"])
+        for key in ("args", "args_written"):
+            if isinstance(config.get(key), list):
+                config[key] = [new if a == old else a for a in config[key]]
+        if new not in (config.get("args") or []):
+            raise Fail(f"the profile of {spec['base']} names no {old}-token context to widen")
+        size = f"{spec['widen'] // 1024}K"
+        config["model_name"] = f"{config.get('model_name', spec['base'])}-{size.lower()}"
+        config["display_name"] = f"{config.get('display_name') or config['model_name']} {size}"
+        if config.get("log"):
+            config["log"] = os.path.join(home, "strata-" + spec["id"] + ".log")
+        target = os.path.join(home, "strata-" + spec["id"] + ".json")
+        with open(target + ".new", "w", encoding="utf-8") as fh:
+            json.dump(config, fh, indent=1)
+        os.replace(target + ".new", target)
+        self.log(f"   wrote {os.path.basename(target)}: {spec['base']} with {size} of context")
 
     def run_setup(self, argv, folder):
         """Runs Strata's or PolyStrata's setup.sh: its steps reach the log, its downloads the progress bar (from --output
