@@ -395,17 +395,17 @@ STRATA = ("https://github.com/Niko1221/Strata.git", "c77572806996349b49995e4f98d
 POLYSTRATA = ("https://github.com/simplexai-labs/PolyStrata.git", "6864a41cbb95146577f2d53c49c2542239256c46")   # v0.2.20-poly.8, where Inkling 2 Mini was measured
 LOCAL_CHOICES = {
     "polystrata": [
-        {"id": "qwen36-ud-q4_k_m", "family": "qwen36", "model": "UD-Q4_K_M", "context": 131072, "download_gb": 22.7, "ram_gb": 10, "vram_gb": 8,
+        {"id": "qwen36-ud-q4_k_m", "kv": "q8_0", "family": "qwen36", "model": "UD-Q4_K_M", "context": 131072, "download_gb": 22.7, "ram_gb": 10, "vram_gb": 8,
          "label": "Qwen3.6-35B-A3B UD-Q4_K_M", "about": "fast (110-200 tokens/s on a 24 GB card), good Greek; weaker at keeping a long chat's rules"},
-        {"id": "ornith122-ud-iq3_xxs", "family": "ornith122", "model": "UD-IQ3_XXS", "context": 131072, "download_gb": 49.5, "ram_gb": 37, "vram_gb": 16,
+        {"id": "ornith122-ud-iq3_xxs", "kv": "q8_0", "family": "ornith122", "model": "UD-IQ3_XXS", "context": 131072, "download_gb": 49.5, "ram_gb": 37, "vram_gb": 16,
          "label": "Ornith 1.5 122B UD-IQ3_XXS", "about": "the strongest at following rules and the best Greek; 25-47 tokens/s"},
         # Inkling 2 Mini (2026-12-02, the user's request): the best result of Studio's December benchmark, at 256K (35 pass,
         # 5 review, 0 fail in 3 of 3 runs, about 28 minutes for the 40 tests on a 7900 XTX), whole on a 24 GB card.
         # PolyStrata's setup offers its engine up to 128K, so the 256K choice runs the 128K setup and then writes a copy
         # of that profile with the context widened (`widen`), as the benchmark's was made.
-        {"id": "inkling-ud-q4_k_xl", "family": "inkling", "model": "UD-Q4_K_XL", "context": 131072, "download_gb": 17.6, "ram_gb": 8, "vram_gb": 24,
+        {"id": "inkling-ud-q4_k_xl", "kv": "q8_0", "family": "inkling", "model": "UD-Q4_K_XL", "context": 131072, "download_gb": 17.6, "ram_gb": 8, "vram_gb": 24,
          "label": "Inkling 2 Mini UD-Q4_K_XL, 128K", "about": "whole on a 24 GB card, 74-91 tokens/s, reads pictures; experimental in PolyStrata"},
-        {"id": "inkling-ud-q4_k_xl-256k", "family": "inkling", "model": "UD-Q4_K_XL", "context": 131072, "widen": 262144, "base": "inkling-ud-q4_k_xl",
+        {"id": "inkling-ud-q4_k_xl-256k", "kv": "q8_0", "family": "inkling", "model": "UD-Q4_K_XL", "context": 131072, "widen": 262144, "base": "inkling-ud-q4_k_xl",
          "download_gb": 17.6, "ram_gb": 8, "vram_gb": 24, "label": "Inkling 2 Mini UD-Q4_K_XL, 256K",
          "about": "the best of Studio's benchmark (35 of 40 passed, none failed, in half Swift 1.5's time); the same model with 256K of context"},
     ],
@@ -934,6 +934,8 @@ class Installer:
         port = int((get("local_port") if get else 0) or LOCAL_PORT)
         argv = [os.path.join(folder, "setup.sh"), "--family", spec["family"], "--model", spec["model"], "--context", str(spec["context"]),
                 "--port", str(port), "--no-start", "--no-browser", "--yes"] + (["--setup"] if self.local_models(item) else [])
+        if spec.get("kv"):
+            argv += ["--kv", spec["kv"]]      # half the attention caches' VRAM; without it Inkling 256K kept 530 of 3072 experts on the card beside the tools' 9 GB
         if '"--output"' in read(os.path.join(folder, "terminal", "setup.py")) + read(os.path.join(folder, "setup.py")):
             argv += ["--output", "jsonl"]     # PolyStrata, and Strata from 0.2.16: its steps and downloads as JSON lines
         self.log(f"   {choice['label']}: its setup builds the engine for this card and downloads {spec['download_gb']:g} GB")
@@ -968,6 +970,8 @@ class Installer:
                 config[key] = [new if a == old else a for a in config[key]]
         if new not in (config.get("args") or []):
             raise Fail(f"the profile of {spec['base']} names no {old}-token context to widen")
+        if spec.get("kv") and "--kv" not in config["args"]:   # a base profile set up before Studio passed --kv
+            config["args"] += ["--kv", spec["kv"]]
         size = f"{spec['widen'] // 1024}K"
         config["model_name"] = f"{config.get('model_name', spec['base'])}-{size.lower()}"
         config["display_name"] = f"{config.get('display_name') or config['model_name']} {size}"

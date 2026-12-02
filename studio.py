@@ -2972,13 +2972,17 @@ def strata_start(model, run=None):
     own = os.path.join(APP.data_dir, "strata", f"strata-{profile['stem']}.json")
     write_json_atomic(own, config, private=True)
     log = open(os.path.join(APP.data_dir, "strata", "server.log"), "ab")
+    try:
+        log_start = os.path.getsize(config["log"]) if config.get("log") else None
+    except OSError:
+        log_start = 0
     if run:
         run.emit("status", text=f"Starting {SERVER_NAMES[profile['kind']]} with {model_label(model, profile_label(model, profile))}…")
     proc = subprocess.Popen([python, os.path.join(folder, "serve", "server.py"), "--engine", "strata", "--config", own,
                              "--host", "127.0.0.1", "--port", str(strata_port()), "--lazy"],
                             cwd=folder, stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True)
     log.close()
-    STRATA_PROC.update(proc=proc, pid=proc.pid, model=model, reserve_started=reserve)
+    STRATA_PROC.update(proc=proc, pid=proc.pid, model=model, reserve_started=reserve, log_start=log_start, placement=None)
     deadline = time.time() + 120
     while time.time() < deadline:
         if proc.poll() is not None:
@@ -3044,6 +3048,77 @@ def strata_stop():
         STRATA_DIRECT.update(loaded=None, loading_since=None)
 
 
+STARVED_SHARE = 0.5        # under this share of its routed experts on the card, a model loaded short of memory
+STARVED_ROOM_MIB = 4096    # ... is loaded again when the card has this much more free than the tools' reserve
+STARVED_RESTARTS = 2       # at most this many reloads in a row that did not fix it
+PLACEMENT_RE = re.compile(r"loaded in [\d.]+ s; (\d+) of (\d+) routed experts in VRAM")
+
+
+def card_vram():
+    """(total, used) bytes of the largest graphics card, from the kernel, or None (config test_card_mib [total, used] for tests)."""
+    fake = (getattr(APP, "cfg", None) or {}).get("test_card_mib")
+    if isinstance(fake, list) and len(fake) == 2:
+        return fake[0] * 2 ** 20, fake[1] * 2 ** 20
+    best = None
+    for dev in glob.glob("/sys/class/drm/card*/device"):
+        try:
+            total = int(open(os.path.join(dev, "mem_info_vram_total")).read())
+            used = int(open(os.path.join(dev, "mem_info_vram_used")).read())
+        except (OSError, ValueError):
+            continue
+        if best is None or total > best[0]:
+            best = (total, used)
+    return best
+
+
+def strata_placement():
+    """(on the card, all) routed experts of the model Studio started, from its engine log since that start (PolyStrata's
+    "loaded in 2.0 s; 0 of 3072 routed experts in VRAM"), or None before it has loaded or for engines that do not say."""
+    profile = strata_profiles().get(STRATA_PROC.get("model") or "") if strata_dir() else None
+    path, offset = (profile or {}).get("config", {}).get("log"), STRATA_PROC.get("log_start")
+    if not path or offset is None:
+        return None
+    try:
+        with open(path, "rb") as fh:
+            fh.seek(offset)
+            text = fh.read(512 * 1024).decode("utf-8", "replace")
+    except OSError:
+        return None
+    found = PLACEMENT_RE.findall(text)
+    return (int(found[-1][0]), int(found[-1][1])) if found else None
+
+
+def strata_starved(run):
+    """Whether the local model Studio started loaded with too few of its experts on the card (other programs held the
+    memory then) while the card now has room for them: then strata_ensure loads it again before the next step. On a
+    fresh machine on 2026-12-02 Inkling 256K loaded beside ComfyUI's picture model with 0 of 3072 experts on the card
+    and wrote 16 tokens a second for half an hour instead of about 55, and nothing said so. Says so in the chat either
+    way, once per start; reloads at most STARVED_RESTARTS times in a row (the count resets when a load is healthy)."""
+    if STRATA_PROC.get("placement") is not None:
+        return False
+    placed = strata_placement()
+    if not placed:
+        return False
+    STRATA_PROC["placement"] = placed
+    on, total = placed
+    if not total or on >= total * STARVED_SHARE:
+        STRATA_PROC["starved_restarts"] = 0
+        return False
+    card = card_vram()
+    room = (card[0] - card[1]) / 2 ** 20 - (STRATA_PROC.get("reserve_started") or 0) if card else 0
+    retry = room >= STARVED_ROOM_MIB and (STRATA_PROC.get("starved_restarts") or 0) < STARVED_RESTARTS
+    if run:
+        run.emit("status", text=(f"Only {on} of {total} of {run.model}'s experts fit on the graphics card when it loaded (other programs held "
+                                 "the memory); loading it again now that the card has room…") if retry else
+                 (f"Only {on} of {total} of {run.model}'s experts are on the graphics card (other programs hold the memory), "
+                  "so it runs slower until it loads again"))
+        guard_event(run, "recovered" if retry else "triggered", "local_model_memory", "reloaded" if retry else "starved",
+                    lapse=False, on_card=on, experts=total)
+    if retry:
+        STRATA_PROC["starved_restarts"] = (STRATA_PROC.get("starved_restarts") or 0) + 1
+    return retry
+
+
 def strata_ensure(run):
     """Before a request to a Strata model when Studio starts Strata: the server runs with that model's profile."""
     if not strata_dir() or run.model not in strata_profiles():
@@ -3051,6 +3126,11 @@ def strata_ensure(run):
     with STRATA_PROC["lock"], gateway_for(run.model):
         st = strata_direct_status(timeout=3)
         if st and st.get("model") == run.model:
+            if not strata_starved(run):
+                return
+            strata_stop()
+            free_tool_memory(wait_s=30, min_held=COMFY_HELD_LIMIT)
+            strata_start(run.model, run)
             return
         mine = bool(strata_running_pid())
         if st and not mine:
@@ -10778,6 +10858,32 @@ def fmt_tokens(n):
 ENGINE_SERVERS = {"voices", "sounds", "comfyui"}     # tool servers whose engines load a model into memory (voices, sounds, music)
 
 
+ENGINE_URL_KEYS = ("VOICE_URL", "SOUND_URL", "MUSIC_URL")
+
+
+def tool_engine_urls():
+    """The voice, sound and music engines on this machine: config tool_engines and voice_url, plus the addresses the tool
+    servers are given (VOICE_URL, SOUND_URL, MUSIC_URL) and HeartMuLa's usual one beside a comfyui server. A fresh
+    machine's Tools & setup set none of tool_engines, so on 2026-12-02 the sound engine kept about 11 GB of the card
+    beside Inkling and the model's server could not start at all ("no VRAM for the expert staging buffer")."""
+    urls = [u for u in (APP.cfg.get("tool_engines") or []) if isinstance(u, str)]
+    if APP.cfg.get("voice_url"):
+        urls.append(APP.cfg["voice_url"])
+    mcp = getattr(APP, "mcp", None)
+    for spec in (getattr(mcp, "servers", None) or []) if mcp else []:
+        env = spec.get("env") if isinstance(spec, dict) else None
+        if isinstance(env, dict):
+            urls += [env[k] for k in ENGINE_URL_KEYS if isinstance(env.get(k), str)]
+        if isinstance(spec, dict) and spec.get("name") == "comfyui" and not (isinstance(env, dict) and env.get("MUSIC_URL")):
+            urls.append("http://127.0.0.1:8191")
+    out = []
+    for u in urls:
+        u = u.rstrip("/")
+        if u.startswith("http://127.0.0.1:") and u not in out:
+            out.append(u)
+    return out
+
+
 def release_engines(run):
     """After a reply whose tool calls used the voice, sound or music engine, those engines unload before the model is asked
     again, so a Strata that has to load does not meet them in memory. Several calls in one reply keep the engine loaded
@@ -10788,9 +10894,7 @@ def release_engines(run):
     run.engines_used = False
     if is_codex(run.model):              # Codex thinks elsewhere: nothing here needs the memory back
         return
-    urls = [u for u in (APP.cfg.get("tool_engines") or []) if isinstance(u, str) and u.startswith("http://127.0.0.1:")]
-    if APP.cfg.get("voice_url") and APP.cfg["voice_url"] not in urls:
-        urls.append(APP.cfg["voice_url"])
+    urls = tool_engine_urls()
     loaded = []
     for url in urls:
         try:
@@ -16581,16 +16685,8 @@ def studio_idle():
 
 def card_vram_used():
     """Bytes in use on the largest graphics card, from the kernel (None when it cannot be read)."""
-    best = None
-    for dev in glob.glob("/sys/class/drm/card*/device"):
-        try:
-            total = int(open(os.path.join(dev, "mem_info_vram_total")).read())
-            used = int(open(os.path.join(dev, "mem_info_vram_used")).read())
-        except (OSError, ValueError):
-            continue
-        if best is None or total > best[0]:
-            best = (total, used)
-    return best[1] if best else None
+    card = card_vram()
+    return card[1] if card else None
 
 
 def ram_available():
@@ -16643,9 +16739,7 @@ def free_tool_memory(wait_s=0, min_held=0):
     machine on 2026-12-02 Inkling 256K started while ComfyUI still held Z-Image, got 0 of 3072 experts on the card
     and wrote 16 tokens a second instead of about 55."""
     steps = []
-    urls = [u for u in (APP.cfg.get("tool_engines") or []) if isinstance(u, str) and u.startswith("http://127.0.0.1:")]
-    if APP.cfg.get("voice_url") and APP.cfg["voice_url"] not in urls:
-        urls.append(APP.cfg["voice_url"])
+    urls = tool_engine_urls()
     for url in urls:
         url = url.rstrip("/")
         try:

@@ -4114,7 +4114,7 @@ def test_installer(c):
     inst.install_local(poly)
     args = open(os.path.join(home, "args.txt")).read()
     check("installing a model runs PolyStrata's own setup for it (no start, jsonl), shows its steps, and points Studio at it, the port first",
-          "--family ornith122 --model UD-IQ3_XXS --context 131072 --port 8097 --no-start --no-browser --yes --setup --output jsonl" in args
+          "--family ornith122 --model UD-IQ3_XXS --context 131072 --port 8097 --no-start --no-browser --yes --setup --kv q8_0 --output jsonl" in args
           and any("downloading Ornith" in l for l in inst.job["log"]) and told == [("local_port", 8097), ("polystrata_dir", home)]
           and {c["id"]: c for c in inst.choices(poly, inst.machine)}["ornith122-ud-iq3_xxs"]["installed"], (args, inst.job["log"], told))
     try:
@@ -4142,7 +4142,7 @@ def test_installer(c):
     wide = json.load(open(os.path.join(home, "terminal", "strata-inkling-ud-q4_k_xl-256k.json")))
     fit = {c["id"]: c for c in inst.choices(poly, inst.machine)}
     check("the 256K choice runs PolyStrata's setup at 128K, then writes a 256K copy of the profile with its own names",
-          "--family inkling --model UD-Q4_K_XL --context 131072" in args and wide["args"] == ["--max-context", "262144", "--kv", "q8_0"]
+          "--family inkling --model UD-Q4_K_XL --context 131072" in args and "--kv q8_0" in args and wide["args"] == ["--max-context", "262144", "--kv", "q8_0"]
           and wide["args_written"] == ["--max-context", "262144"] and wide["model_name"] == "inkling-2-mini-ud-q4_k_xl-256k"
           and wide["display_name"] == "Inkling 2 Mini UD-Q4_K_XL 256K" and wide["log"].endswith("strata-inkling-ud-q4_k_xl-256k.log")
           and fit["inkling-ud-q4_k_xl"]["installed"] and fit["inkling-ud-q4_k_xl-256k"]["installed"], (args, wide))
@@ -4150,10 +4150,15 @@ def test_installer(c):
     os.remove(os.path.join(home, "args.txt"))
     fit = {c["id"]: c for c in inst.choices(poly, inst.machine)}
     check("the 256K profile counts as its own model, not as the 128K one", fit["inkling-ud-q4_k_xl"]["installed"] and not fit["inkling-ud-q4_k_xl-256k"]["installed"], fit)
+    base = os.path.join(home, "terminal", "strata-inkling-ud-q4_k_xl.json")
+    b = json.load(open(base))
+    b["args"] = ["--max-context", "131072"]                       # set up before Studio passed --kv q8_0
+    json.dump(b, open(base, "w"))
     inst.job = {"options": {"polystrata": "inkling-ud-q4_k_xl-256k"}, "log": [], "progress": None}
     inst.install_local(poly)
-    check("with the 128K one installed, adding 256K only writes the copy, without running the setup again",
-          not os.path.exists(os.path.join(home, "args.txt")) and os.path.exists(os.path.join(home, "terminal", "strata-inkling-ud-q4_k_xl-256k.json")))
+    wide = json.load(open(os.path.join(home, "terminal", "strata-inkling-ud-q4_k_xl-256k.json")))
+    check("with the 128K one installed, adding 256K only writes the copy, without running the setup again, with --kv q8_0 even if the base lacks it",
+          not os.path.exists(os.path.join(home, "args.txt")) and wide["args"] == ["--max-context", "262144", "--kv", "q8_0"], wide["args"])
     inst.machine.update(gpus=saved_gpus[0], gpu=saved_gpus[1])
     new_strata = os.path.join(installer.OPT, "Strata")          # Strata from 0.2.16 keeps its server and profiles in terminal/
     os.makedirs(os.path.join(new_strata, "terminal", "serve"))
@@ -5137,6 +5142,13 @@ def test_engine_release():
             comfy_seen["free"] = 0
             steps = sm.free_tool_memory(wait_s=1, min_held=2 * 2 ** 30)
             check("but a ComfyUI holding less than the limit is left alone", comfy_seen["free"] == 0 and not steps, steps)
+            # A fresh machine's Tools & setup sets no tool_engines: the engines come from the tool servers' own settings too.
+            sm.APP.cfg = {"voice_url": "http://127.0.0.1:8189"}
+            sm.APP.mcp = types.SimpleNamespace(servers=[{"name": "sounds", "env": {"SOUND_URL": "http://127.0.0.1:8190/"}},
+                                                        {"name": "comfyui", "env": {}}, {"name": "web", "env": {"SOUND_URL": "http://example.com:1"}}])
+            urls = sm.tool_engine_urls()
+            check("the voice, sound and music engines are found from the tool servers when tool_engines is not set",
+                  urls == ["http://127.0.0.1:8189", "http://127.0.0.1:8190", "http://127.0.0.1:8191"], urls)
         finally:
             sm.CLEANUP_WAIT_S, sm.COMFY_RESTART_S = waits
             comfy.shutdown()
@@ -6046,6 +6058,8 @@ def test_strata_started(tmp):
                  "a, _ = ap.parse_known_args()\ncfg = json.load(open(a.config))\n"
                  f"open({starts!r}, 'a').write(json.dumps({{'model': cfg['model_name'], 'args': cfg['args'], 'lazy': a.lazy, 'pid': os.getpid(), 'cwd': os.getcwd()}}) + '\\n')\n"
                  "os.environ.update(MOCK_STRATA='1', MOCK_STRATA_MODEL=cfg['model_name'], MOCK_STRATA_LOAD_S='1.5', MOCK_STRATA_LOG=cfg.get('log', ''))\n"
+                 f"placed = os.path.join({strata!r}, 'placed')\n"
+                 "os.environ['MOCK_STRATA_PLACED'] = open(placed).read().strip() if os.path.exists(placed) else ''\n"
                  "import runpy\nsys.argv = ['mock_gateway.py', str(a.port)]\n"        # keeps this command line, as Strata's server does
                  f"runpy.run_path({os.path.join(ROOT, 'mock_gateway.py')!r}, run_name='__main__')\n")
     for stem, model, ctx in (("swift-iq3_xxs", "swift-1.5-iq3_xxs", "262144"), ("swift-iq3_xxs-128k", "swift-1.5-iq3_xxs-128k", "131072")):
@@ -6057,7 +6071,7 @@ def test_strata_started(tmp):
     os.makedirs(os.path.dirname(config))
     json.dump({"host": "127.0.0.1", "port": port, "gateway": f"http://127.0.0.1:{strata_port}", "workspace_roots": [projects],
                "user_root": os.path.join(projects, "users"), "max_turns": 10, "command_timeout_s": 20, "strata_dir": strata,
-               "session_cache_dir": os.path.join(folder, "sessions")}, open(config, "w"))
+               "session_cache_dir": os.path.join(folder, "sessions"), "test_card_mib": [24560, 2000]}, open(config, "w"))
     servers = []
 
     def started():
@@ -6143,6 +6157,26 @@ def test_strata_started(tmp):
         check("with that room kept, the next picture does not unload the model",
               started()[-1]["pid"] == a2["pid"] and not any((e.get("text") or "").startswith("Unloading") for e in events if e.get("type") == "status"))
         admin.post("/api/admin/mcp", {"servers": []})
+        # A model that loaded with few of its experts on the card (other programs held the memory) is loaded again once
+        # the card has room, and the chat says so (2026-12-02: Inkling ran at 16 tok/s with 0 of 3072 on the card).
+        open(os.path.join(strata, "placed"), "w").write("0 of 3072")
+        admin.post("/api/card/restart", {})
+        n0 = len(started())
+        _, events = run_agent(admin, ws, sid2, "Please list the files", model="swift-1.5-iq3_xxs-128k", auto_commands=True)
+        texts = [e.get("text") or "" for e in events if e.get("type") == "status"]
+        check("a model that loaded with 0 of its 3072 experts on the card while the card has room is loaded again, and the chat says so",
+              any(t.startswith("Only 0 of 3072") and "loading it again" in t for t in texts) and len(started()) >= n0 + 2
+              and any(e.get("type") == "guard_recovered" and e.get("guard") == "local_model_memory" for e in events)
+              and events[-1].get("type") == "done", [t for t in texts if t.startswith("Only")][:3] + [len(started()) - n0])
+        check("but not more than twice in a row when loading again does not help",
+              sum(1 for t in texts if "loading it again" in t) <= 2, texts)
+        open(os.path.join(strata, "placed"), "w").write("3072 of 3072")
+        admin.post("/api/card/restart", {})
+        _, events = run_agent(admin, ws, sid2, "Please list the files", model="swift-1.5-iq3_xxs-128k", auto_commands=True)
+        _, events2 = run_agent(admin, ws, sid2, "Please list the files", model="swift-1.5-iq3_xxs-128k", auto_commands=True)
+        check("a model with all its experts on the card is left loaded and nothing is said",
+              not any((e.get("text") or "").startswith("Only") for e in events + events2 if e.get("type") == "status"))
+        os.remove(os.path.join(strata, "placed"))
         c = admin.post("/api/card/strata_idle", {"minutes": 5})[1]
         check("the idle time is Studio's own here", c.get("strata_idle") == 5 and json.load(open(config))["strata_idle_minutes"] == 5, c)
         prev = started()

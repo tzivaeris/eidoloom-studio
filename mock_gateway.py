@@ -566,6 +566,10 @@ class Handler(BaseHTTPRequestHandler):
                         with open(log, "a") as fh:
                             fh.write(line + "\n")
                     time.sleep(STRATA_OWN["load_s"] / 3)
+                placed = os.environ.get("MOCK_STRATA_PLACED")   # "0 of 3072": PolyStrata's line on how many experts fit on the card
+                if log and placed:
+                    with open(log, "a") as fh:
+                        fh.write(f"strata-poly: loaded in 1.5 s; {placed} routed experts in VRAM (0.0 GiB), 22 CPU threads\n")
                 STRATA_OWN.update(loaded=True, loads=STRATA_OWN["loads"] + 1)
             STRATA_OWN.update(in_flight=STRATA_OWN["in_flight"] + 1, requests=STRATA_OWN["requests"] + 1)
             try:
