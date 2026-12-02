@@ -1369,9 +1369,11 @@ def test_mcp(tmp, gw_port):
         described = run_agent(c, ws, blind_session, 'use mcp describe_picture {"picture": "%s", "question": "Is anything covering it?"}' % pid,
                               model="qwen2.5-coder:3b", on_approval=lambda ev: ("accept", ""))[1]
         dres = next((e for e in described if e["type"] == "tool_result" and e["name"] == "describe_picture"), {})
-        reader_req = [r for r in c_get_json(gw_port, "/_mock/requests")["requests"][before:] if r["model"] == "llama3.2:3b"]
-        check("it sends the picture and the question to the smallest gateway model that sees, and returns its words",
-              dres.get("ok") and "llama3.2:3b describes" in dres.get("output", "") and "Asked: Is anything covering it?" in dres.get("output", "")
+        reader = dres.get("summary", "").replace("Described by ", "")
+        reader_req = [r for r in c_get_json(gw_port, "/_mock/requests")["requests"][before:] if r["model"] == reader]
+        check("it sends the picture and the question to the smallest general model that sees (one with tools, not llama3.2), and returns its words",
+              dres.get("ok") and reader.startswith("keystone") and f"{reader} describes" in dres.get("output", "")
+              and "Asked: Is anything covering it?" in dres.get("output", "")
               and reader_req and reader_req[0]["image_parts"] and not reader_req[0]["tools"], (dres, len(reader_req)))
         seeing = c_get_json(gw_port, "/_mock/requests")["requests"]
         _, _ = run_agent(c, ws, c.post("/api/agent/sessions", {"ws": ws})[1]["id"], "Please list the files", on_approval=lambda ev: ("accept", ""))

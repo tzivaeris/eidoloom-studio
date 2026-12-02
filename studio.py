@@ -7722,7 +7722,8 @@ def picture_reader(run):
     """The model that reads pictures for a run whose model cannot (config picture_reader): a gateway model with vision,
     never the run's own, a local profile Studio starts (that would mean switching the local server) or Codex; "auto"
     takes the smallest. Added on 2026-12-02: Inkling on an AMD card sees no pictures (PolyStrata's picture reader runs on
-    CUDA and Metal only) and judged its Blender renders from 96x54 ASCII art. None when there is none."""
+    CUDA and Metal only) and judged its Blender renders from 96x54 ASCII art. "auto" takes the smallest general model (one
+    with tools), else the smallest. None when there is none."""
     choice = APP.cfg.get("picture_reader", DEFAULT_CONFIG["picture_reader"])
     if not choice:
         return None
@@ -7734,7 +7735,9 @@ def picture_reader(run):
     able = [m for m in models if m.get("vision") is True and m["name"] != run.model and m["name"] not in local and not is_codex(m["name"])]
     if choice != "auto":
         return choice if any(m["name"] == choice for m in able) else None
-    able.sort(key=lambda m: (m.get("size") is None, m.get("size") or 0))
+    # General models first (those with tools too): on this machine the smallest that sees is medgemma, a medical model,
+    # which put the lighthouse on the wrong side; minicpm-v, qwen3.5 and gemma4 described the same render correctly.
+    able.sort(key=lambda m: (m.get("tools") is not True, m.get("size") is None, m.get("size") or 0))
     return able[0]["name"] if able else None
 
 
