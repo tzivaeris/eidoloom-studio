@@ -5165,6 +5165,32 @@ def test_comfyui_mcp():
     seen["ltx"] = False
 
 
+def test_goal_held_finish():
+    """A finish that says GOAL COMPLETE but is held by a check, then answered with a reply, still ends the goal (2026-12-02:
+    Swift 1.5's island goal was sent into a new round that rebuilt the finished terrain)."""
+    print("goal: a held GOAL COMPLETE finish")
+    import studio as sm
+    saved, saved_save = getattr(sm, "APP", None), sm.save_session
+    try:
+        sm.APP = types.SimpleNamespace(cfg={"goal_max_rounds": 20, "max_turns": 40, "goal_compact_tokens": 0})
+        sm.save_session = lambda session: None
+        def make(claimed):
+            run = types.SimpleNamespace(model="keystone:strata", stop=False, files_made=1, command_made=set(), emit=lambda *a, **k: None,
+                                        session={"goal": {"text": "Build it", "state": "active", "rounds": 0},
+                                                 "messages": [{"role": "assistant", "content": "All checks against the three requests hold."}]})
+            if claimed:
+                run.claimed_done = "GOAL COMPLETE. Built it."
+            return run
+        held = make(True)
+        on = sm.goal_next(held, "answered", "")
+        check("a held GOAL COMPLETE finish answered with a reply ends the goal", not on and held.session["goal"]["state"] == "done", held.session["goal"])
+        plain = make(False)
+        on = sm.goal_next(plain, "answered", "")
+        check("a reply without that finish goes on to the next round", on and plain.session["goal"]["rounds"] == 1, plain.session["goal"])
+    finally:
+        sm.APP, sm.save_session = saved, saved_save
+
+
 def test_progress_check():
     """A run circling the same few tools with nothing made gets a note; so does a program's work never saved (2026-12-02:
     Inkling changed Blender's sky colour and rendered about 40 times, island.blend never saved)."""
@@ -6755,6 +6781,7 @@ def main():
             test_engine_release()
         if not only or "test_progress_check" in only:
             test_progress_check()
+            test_goal_held_finish()
         if not only or "test_video_mcp" in only:
             test_video_mcp(tmp)
         if not only or "test_video_routes" in only:

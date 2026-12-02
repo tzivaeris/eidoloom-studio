@@ -13018,6 +13018,8 @@ def agent_loop(run):
                     if out != raw:      # the summary as the model wrote it stays in the tool call's arguments and here
                         guard_event(run, "recovered", "script_check", "summary_cleaned", where="finish summary", original=raw[:4000])
                     finished, summary = True, out
+                    if GOAL_DONE_RE.match(out or ""):
+                        run.claimed_done = out      # kept if a check holds this finish and the run then ends on a reply
             outcomes.append((ok, summ, name))
             run.emit("tool_result", id=tc["id"], name=name, ok=ok, summary=summ, output=out[-12000:] if name == "run" else out[:4000])
             history.append({"role": "tool", "tool_call_id": tc["id"], "content": out})
@@ -13292,7 +13294,11 @@ def goal_next(run, reason, summary):
         (m.get("content") for m in reversed(run.session["messages"]) if m.get("role") == "assistant" and isinstance(m.get("content"), str)), "")
     blocked = GOAL_BLOCKED_RE.match(last or "")
     codex = is_codex(run.model)
-    if GOAL_DONE_RE.match(last or "") and (reason == "finished" or codex):
+    # A finish that said GOAL COMPLETE but was held by a check (the rules check, leftovers) and answered with a reply such as
+    # "All checks against the three requests hold" still reached the goal (2026-12-02: Swift 1.5's island goal was sent into
+    # a new round that started rebuilding the finished terrain).
+    claimed = reason == "answered" and not blocked and GOAL_DONE_RE.match(getattr(run, "claimed_done", "") or "")
+    if (GOAL_DONE_RE.match(last or "") and (reason == "finished" or codex)) or claimed:
         goal.update(state="done", why="")
     elif blocked:
         goal.update(state="blocked", why=blocked.group(1).strip()[:500] or "The agent needs you.")
