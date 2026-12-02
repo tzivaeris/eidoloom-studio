@@ -1246,7 +1246,7 @@ def test_mcp(tmp, gw_port):
             time.sleep(0.2)
         found = servers()
         check("a program server starts", found["mock"]["state"] == "ready", found["mock"])
-        check("both pages of its tool list are read", len(found["mock"]["tools"]) == 8, [t["name"] for t in found["mock"]["tools"]])
+        check("both pages of its tool list are read", len(found["mock"]["tools"]) == 9, [t["name"] for t in found["mock"]["tools"]])
         check("an HTTP server starts with its header", found["web"]["state"] == "ready", found["web"])
         check("a missing program is reported", found["broken"]["state"] == "error" and found["broken"]["error"], found["broken"])
         check("its stderr reaches the log", any("mock MCP server started" in line for line in found["mock"]["log"]), found["mock"]["log"])
