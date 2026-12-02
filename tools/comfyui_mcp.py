@@ -69,7 +69,14 @@ SPECS["wan-14b"] = {"unet": "wan2.2_i2v_high_noise_14B_fp8_scaled.safetensors", 
                     "lora_low": "wan2.2_i2v_A14b_low_noise_lora_rank64_lightx2v_4step_1022.safetensors",
                     "clip": "umt5_xxl_fp8_e4m3fn_scaled.safetensors", "clip_type": "wan", "vae": "wan_2.1_vae.safetensors",
                     "steps": 4, "cfg": 1.0, "sampler": "euler", "swap": True, "video": True, "fps": 16}
-VIDEO_MODELS = ("wan-14b", "wan-5b")
+# LTX-2.3 22B distilled (Lightricks, LTX-2 Community License: free for people and companies under the licence's revenue
+# limit, a paid licence above it) as in ComfyUI's LTX-2.3 image-to-video blueprint, one stage without the upscaler:
+# 8 steps with the distilled model's own sigmas, cfg 1, sound made with the picture, 24 frames a second.
+SPECS["ltx"] = {"ckpt": "ltx-2.3-22b-distilled-fp8.safetensors", "text_encoder": "gemma_3_12B_it_fp8_scaled.safetensors",
+                "sampler": "euler_ancestral_cfg_pp", "sigmas": "1.0, 0.99375, 0.9875, 0.98125, 0.975, 0.909375, 0.725, 0.421875, 0.0",
+                "swap": True, "video": True, "fps": 24}
+VIDEO_MODELS = ("wan-14b", "wan-5b", "ltx")
+LTX_NEGATIVE = "blurry, low quality, still frame, frozen, watermark, text, subtitles, distorted, deformed"
 # ACE-Step 1.5 (StepFun/ACE-Step, MIT) as in ComfyUI's audio_ace_step_1_5 templates: songs with lyrics in 50 languages
 # (Greek is "el") or instrumentals, 10 s to 10 min. Turbo (2B) fits beside Strata; XL (4B) needs the whole card.
 SPECS["ace-music"] = {"unet": "acestep_v1.5_turbo.safetensors", "clips": ("qwen_0.6b_ace15.safetensors", "qwen_1.7b_ace15.safetensors"),
@@ -135,21 +142,21 @@ TOOLS = [
          **SHARED_PROPS}, "required": ["pictures"]}},
     {"name": "generate_video",
      "description": "Make a short video clip (1-5 seconds) from a text prompt, or bring a picture to life "
-                    "with start_image, with Wan 2.2 in the local ComfyUI. For real motion in a video, make a clip for each shot "
+                    "with start_image, with Wan 2.2 or LTX-2.3 in the local ComfyUI. For real motion in a video, make a clip for each shot "
                     "(a picture first with generate_images, then this with start_image) rather than showing still pictures. It needs the whole graphics card, so it unloads you, "
                     "the chat model, while it works: several minutes. Describe the scene, the motion and the camera in English, "
                     "e.g. \"slow dolly forward through a cozy reading room, lamp light flickering, dust in the light\". The reply "
                     "names the MP4 and shows a few frames; give path to save it into the project, and put it on a video timeline "
                     "with the video tools to edit it.",
      "inputSchema": {"type": "object", "properties": {
-         "model": {"type": "string", "enum": list(VIDEO_MODELS), "description": "Only when the user asks for one. wan-14b (Wan 2.2 14B: much better motion, from a start_image only) is used for a clip from a picture when installed; wan-5b also makes clips from text"},
+         "model": {"type": "string", "enum": list(VIDEO_MODELS), "description": "Only when the user asks for one. wan-14b (Wan 2.2 14B: much better motion, from a start_image only) is used for a clip from a picture when installed; wan-5b also makes clips from text; ltx (LTX-2.3, when installed) makes clips from text or a picture with their own sound, up to 10 s"},
          "prompt": {"type": "string", "description": "What happens in the clip, the motion and the camera"},
          "negative_prompt": {"type": "string", "description": "What to avoid; a good default is used when left out"},
-         "seconds": {"type": "number", "description": "1 to 5; default 5"},
+         "seconds": {"type": "number", "description": "1 to 5 (ltx 1 to 10); default 5"},
          "size": {"type": "string", "enum": list(VIDEO_SIZES), "description": "Default 1280x704 (landscape); 704x1280 is portrait; smaller sizes are faster"},
          "start_image": {"type": "string", "description": "Full path of a picture to start from (picture to video)"},
          "path": {"type": "string", "description": "Full path ending in .mp4 to copy the clip into the project, ready for a video timeline"},
-         "steps": {"type": "integer", "description": "wan-5b 1-50, default 20; wan-14b 2-12, default 4"},
+         "steps": {"type": "integer", "description": "wan-5b 1-50, default 20; wan-14b 2-12, default 4; ltx always 8"},
          "seed": {"type": "integer", "description": "Repeatable result; random when left out"}},
          "required": ["prompt"]}},
     {"name": "generate_music",
@@ -215,11 +222,16 @@ def choices(node, field):
     """The files ComfyUI offers for a loader node's field."""
     info = comfy(f"/object_info/{node}").get(node) or {}
     options = ((info.get("input") or {}).get("required") or {}).get(field) or [[]]
-    return list(options[0]) if isinstance(options[0], list) else []
+    if isinstance(options[0], list):
+        return list(options[0])
+    if options[0] == "COMBO" and len(options) > 1 and isinstance(options[1], dict):     # newer nodes: ["COMBO", {"options": [...]}]
+        return list(options[1].get("options") or [])
+    return []
 
 
 def checkpoints():
-    return choices("CheckpointLoaderSimple", "ckpt_name")
+    """The SDXL-style checkpoints: LTX-2.3's checkpoint sits in the same folder but is a video model."""
+    return [c for c in choices("CheckpointLoaderSimple", "ckpt_name") if not c.lower().startswith("ltx")]
 
 
 def missing(model, cache=None):
@@ -234,6 +246,11 @@ def missing(model, cache=None):
                [f for f in (spec["vae"],) if f not in cache["vae"]]
     if spec.get("checkpoint"):
         return [] if checkpoints() else ["an SDXL checkpoint"]
+    if spec.get("ckpt"):            # LTX-2.3: one checkpoint plus its Gemma text encoder
+        for key, node, field in (("ckpt", "CheckpointLoaderSimple", "ckpt_name"), ("ltx_text", "LTXAVTextEncoderLoader", "text_encoder")):
+            if key not in cache:
+                cache[key] = choices(node, field)
+        return [f for f, key in ((spec["ckpt"], "ckpt"), (spec["text_encoder"], "ltx_text")) if f not in cache[key]]
     cache = cache if cache is not None else {}
     for key, node, field in (("unet", "UNETLoader", "unet_name"), ("clip", "CLIPLoader", "clip_name"), ("vae", "VAELoader", "vae_name")):
         if key not in cache:
@@ -395,6 +412,8 @@ def video_workflow(args):
     model, why = video_choice(args)
     if model == "wan-14b":
         return video_workflow_14b(args, why)
+    if model == "ltx":
+        return video_workflow_ltx(args, why)
     spec = SPECS["wan-video"]
     lacking = missing("wan-video")
     if lacking:
@@ -431,6 +450,57 @@ def video_workflow(args):
         latent["start_image"] = ["56", 0]
         start = ", from " + os.path.basename(args["start_image"])
     return "wan-video", graph, f"wan-5b (Wan 2.2 5B, {why}), {size}, {frames} frames ({frames / VIDEO_FPS:.1f} s), {steps} steps, seed {seed}{start}"
+
+
+def video_workflow_ltx(args, why):
+    """LTX-2.3 distilled: from text or a picture, picture and sound in one pass (8 steps, cfg 1), 8n+1 frames at 24 fps."""
+    spec = SPECS["ltx"]
+    lacking = missing("ltx")
+    if lacking:
+        raise Failure(f"LTX-2.3 is not installed in ComfyUI (missing {', '.join(lacking)}); use model wan-14b or wan-5b")
+    size = args.get("size") or VIDEO_SIZES[0]
+    if size not in VIDEO_SIZES:
+        raise Failure(f"size must be one of {', '.join(VIDEO_SIZES)}")
+    width, height = (int(n) for n in size.split("x"))
+    fps = spec["fps"]
+    seconds = number(args, "seconds", 5, 1, 10, float)
+    frames = int(round(seconds * fps / 8)) * 8 + 1                # LTX takes 8n+1 frames
+    seed = number(args, "seed", random.randrange(2 ** 32), 0, 2 ** 63 - 1)
+    ckpt = spec["ckpt"]
+    graph = {
+        "1": {"class_type": "CheckpointLoaderSimple", "inputs": {"ckpt_name": ckpt}},
+        "2": {"class_type": "LTXAVTextEncoderLoader", "inputs": {"text_encoder": spec["text_encoder"], "ckpt_name": ckpt, "device": "default"}},
+        "3": {"class_type": "LTXVAudioVAELoader", "inputs": {"ckpt_name": ckpt}},
+        "4": {"class_type": "CLIPTextEncode", "inputs": {"text": args["prompt"].strip(), "clip": ["2", 0]}},
+        "5": {"class_type": "CLIPTextEncode", "inputs": {"text": (args.get("negative_prompt") or LTX_NEGATIVE).strip(), "clip": ["2", 0]}},
+        "6": {"class_type": "LTXVConditioning", "inputs": {"positive": ["4", 0], "negative": ["5", 0], "frame_rate": float(fps)}},
+        "7": {"class_type": "EmptyLTXVLatentVideo", "inputs": {"width": width, "height": height, "length": frames, "batch_size": 1}},
+        "12": {"class_type": "LTXVEmptyLatentAudio", "inputs": {"frames_number": frames, "frame_rate": fps, "batch_size": 1, "audio_vae": ["3", 0]}},
+        "13": {"class_type": "LTXVConcatAVLatent", "inputs": {"video_latent": ["7", 0], "audio_latent": ["12", 0]}},
+        "14": {"class_type": "RandomNoise", "inputs": {"noise_seed": seed}},
+        "15": {"class_type": "KSamplerSelect", "inputs": {"sampler_name": spec["sampler"]}},
+        "16": {"class_type": "ManualSigmas", "inputs": {"sigmas": spec["sigmas"]}},
+        "17": {"class_type": "CFGGuider", "inputs": {"model": ["1", 0], "positive": ["6", 0], "negative": ["6", 1], "cfg": 1.0}},
+        "18": {"class_type": "SamplerCustomAdvanced", "inputs": {"noise": ["14", 0], "guider": ["17", 0], "sampler": ["15", 0],
+                                                                 "sigmas": ["16", 0], "latent_image": ["13", 0]}},
+        "19": {"class_type": "LTXVSeparateAVLatent", "inputs": {"av_latent": ["18", 0]}},
+        "20": {"class_type": "VAEDecodeTiled", "inputs": {"samples": ["19", 0], "vae": ["1", 2], "tile_size": 512, "overlap": 64,
+                                                           "temporal_size": 64, "temporal_overlap": 8}},
+        "21": {"class_type": "LTXVAudioVAEDecode", "inputs": {"samples": ["19", 1], "audio_vae": ["3", 0]}},
+        "22": {"class_type": "CreateVideo", "inputs": {"images": ["20", 0], "fps": float(fps), "audio": ["21", 0]}},
+        "23": {"class_type": "SaveVideo", "inputs": {"video": ["22", 0], "filename_prefix": "video/studio", "format": "mp4", "codec": "h264"}},
+    }
+    start = ""
+    if args.get("start_image"):
+        graph["8"] = {"class_type": "LoadImage", "inputs": {"image": upload_image(args["start_image"])}}
+        graph["9"] = {"class_type": "ResizeImageMaskNode", "inputs": {"input": ["8", 0], "resize_type": "scale dimensions", "resize_type.width": width,
+                                                                       "resize_type.height": height, "resize_type.crop": "center", "scale_method": "lanczos"}}
+        graph["10"] = {"class_type": "LTXVPreprocess", "inputs": {"image": ["9", 0], "img_compression": 18}}
+        graph["11"] = {"class_type": "LTXVImgToVideoInplace", "inputs": {"vae": ["1", 2], "image": ["10", 0], "latent": ["7", 0], "strength": 1.0, "bypass": False}}
+        graph["13"]["inputs"]["video_latent"] = ["11", 0]
+        start = ", from " + os.path.basename(args["start_image"])
+    return "ltx", graph, (f"ltx (LTX-2.3 22B distilled, {why}), {size}, {frames} frames ({frames / fps:.1f} s at {fps} fps) with sound, "
+                          f"8 steps, seed {seed}{start}")
 
 
 def video_workflow_14b(args, why):
@@ -897,6 +967,9 @@ def call(name, args):
                      + " (unloads the chat model while it works)")
         lacking = missing("wan-14b", cache)
         lines.append("wan-14b (generate_video, Wan 2.2 14B with LightX2V, from a picture, better motion): "
+                     + ("installed" if not lacking else f"not installed (missing {', '.join(lacking)})") + " (unloads the chat model while it works)")
+        lacking = missing("ltx", cache)
+        lines.append("ltx (generate_video, LTX-2.3 22B distilled, from text or a picture, with sound, up to 10 s): "
                      + ("installed" if not lacking else f"not installed (missing {', '.join(lacking)})") + " (unloads the chat model while it works)")
         chosen = chosen_default()
         lines.append(f"The user's default: {'chosen by style (sdxl for painted and drawn styles)' if chosen == 'auto' else chosen}")

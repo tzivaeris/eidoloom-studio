@@ -4787,7 +4787,10 @@ def test_comfyui_mcp():
         def do_GET(self):
             path = up.urlparse(self.path)
             if path.path == "/object_info/CheckpointLoaderSimple":
-                self.reply({"CheckpointLoaderSimple": {"input": {"required": {"ckpt_name": [["sd_xl_base_1.0.safetensors"]]}}}})
+                self.reply({"CheckpointLoaderSimple": {"input": {"required": {"ckpt_name": [["sd_xl_base_1.0.safetensors"]
+                                                                                           + (["ltx-2.3-22b-distilled-fp8.safetensors"] if seen.get("ltx") else [])]}}}})
+            elif path.path == "/object_info/LTXAVTextEncoderLoader":     # newer nodes list their files as ["COMBO", {"options": [...]}]
+                self.reply({"LTXAVTextEncoderLoader": {"input": {"required": {"text_encoder": ["COMBO", {"options": ["gemma_3_12B_it_fp8_scaled.safetensors"] if seen.get("ltx") else []}]}}}})
             elif path.path == "/object_info/DualCLIPLoader":
                 self.reply({"DualCLIPLoader": {"input": {"required": {"clip_name1": [["qwen_0.6b_ace15.safetensors", "qwen_1.7b_ace15.safetensors", "qwen_4b_ace15.safetensors"] if seen.get("music") else []]}}}})
             elif path.path.startswith("/object_info/") and seen.get("music") and path.path.rsplit("/", 1)[1] in ("UNETLoader", "VAELoader"):
@@ -4855,7 +4858,7 @@ def test_comfyui_mcp():
                 seen["full_at_prompt"].append(json.load(open(seen["swap_file"])).get("full"))
             graph = body["prompt"]
             seen["graphs"].append(graph)
-            if "58" in graph:
+            if any(node.get("class_type") == "SaveVideo" for node in graph.values()):     # Wan 5B, Wan 14B and LTX
                 return self.reply({"prompt_id": "video1"})
             if "107" in graph:
                 return self.reply({"prompt_id": "music1"})
@@ -5115,6 +5118,28 @@ def test_comfyui_mcp():
           and g14["60"]["inputs"]["fps"] == 16 and "wan-14b" in clips[0]["content"][0]["text"] + json.dumps(clips[0]["content"]), g14.get("50"))
     check("a clip from text alone stays on Wan 2.2 5B", g5["55"]["class_type"] == "Wan22ImageToVideoLatent")
     check("asking for wan-14b without a picture says to make the picture first", clips[2]["isError"] and "give start_image" in clips[2]["content"][0]["text"], clips[2])
+    # LTX-2.3 (2026-12-02): only when asked for; from text or a picture, with sound, 8n+1 frames at 24 fps, up to 10 s.
+    missing_ltx = swap_run(("generate_video", {"prompt": "x", "model": "ltx"}))
+    check("asking for ltx before it is installed names what is missing", missing_ltx[0]["isError"] and "ltx-2.3-22b-distilled-fp8" in missing_ltx[0]["content"][0]["text"]
+          and not seen["graphs"], missing_ltx[0])
+    seen["ltx"] = True
+    os.environ["COMFYUI_FILE_ROOTS"] = os.path.dirname(settings)
+    try:
+        clips = swap_run(("generate_video", {"prompt": "a lighthouse beam sweeps over the sea", "model": "ltx", "seconds": 10}),
+                         ("generate_video", {"prompt": "the cat turns its head", "model": "ltx", "start_image": start_png, "size": "960x544", "seconds": 3}))
+    finally:
+        os.environ.pop("COMFYUI_FILE_ROOTS", None)
+    lt, li = seen["graphs"][-2], seen["graphs"][-1]
+    check("ltx from text: LTX-2.3's checkpoint and Gemma encoder, picture and sound together, 241 frames at 24 fps, 8 sigmas, cfg 1",
+          lt["1"]["inputs"]["ckpt_name"] == "ltx-2.3-22b-distilled-fp8.safetensors" and lt["2"]["inputs"]["text_encoder"].startswith("gemma_3_12B")
+          and lt["7"]["inputs"]["length"] == 241 and lt["12"]["inputs"]["frames_number"] == 241 and lt["13"]["inputs"]["video_latent"] == ["7", 0]
+          and len(lt["16"]["inputs"]["sigmas"].split(",")) == 9 and lt["17"]["inputs"]["cfg"] == 1.0
+          and lt["22"]["inputs"]["audio"] == ["21", 0] and lt["22"]["inputs"]["fps"] == 24.0 and "8" not in lt
+          and not clips[0].get("isError"), clips[0])
+    check("ltx from a picture: resized to the clip's size and laid into the first frame, 3 s as 73 frames",
+          li["9"]["inputs"]["resize_type.width"] == 960 and li["9"]["inputs"]["resize_type.height"] == 544 and li["11"]["inputs"]["latent"] == ["7", 0]
+          and li["13"]["inputs"]["video_latent"] == ["11", 0] and li["7"]["inputs"]["length"] == 73, li.get("11"))
+    seen["ltx"] = False
 
 
 def test_progress_check():

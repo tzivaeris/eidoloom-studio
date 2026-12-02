@@ -340,6 +340,10 @@ def catalog(root, data_dir):
          "after": ["wan-video"],
          "what": "Clips from a picture with much better motion: Wan 2.2's two 14B experts with LightX2V's 4-step LoRAs (generate_video picks it for a clip from a picture), using the whole card.",
          "gpu_gb": 20, "files": COMFY_FILES["wan-video-14b"], "download": mb(COMFY_FILES["wan-video-14b"]), "disk": mb(COMFY_FILES["wan-video-14b"])},
+        {"id": "ltx-video", "group": "engines", "name": "Video clips with sound (LTX-2.3)", "engine": True, "extra": True, "after": ["comfyui"],
+         "what": "Clips up to 10 s from text or a picture, with their own sound (generate_video model ltx), using the whole card. "
+                 "LTX-2 Community License: free for people and smaller companies; companies above the licence's revenue limit need a paid licence from Lightricks.",
+         "gpu_gb": 20, "files": COMFY_FILES["ltx-video"], "download": mb(COMFY_FILES["ltx-video"]), "disk": mb(COMFY_FILES["ltx-video"])},
         {"id": "ace-music-xl", "group": "engines", "name": "Music, best quality (ACE-Step 1.5 XL)", "engine": True, "extra": True, "after": ["ace-music"],
          "what": "The 4B music model for quality: best, using the whole card.",
          "gpu_gb": 20, "files": COMFY_FILES["ace-music-xl"], "download": mb(COMFY_FILES["ace-music-xl"]), "disk": mb(COMFY_FILES["ace-music-xl"])},
@@ -393,6 +397,12 @@ COMFY_FILES = {
            634645944, "887c3bdeb74e83859c920438e16ca31f39ab18ce189abc5f0e36f8348c5bbb19", "loras"),
         _f("lightx2v/Wan2.2-Distill-Loras", "57adea585d1d21085e2dfc91ce3c7b646cdd9345", "wan2.2_i2v_A14b_low_noise_lora_rank64_lightx2v_4step_1022.safetensors",
            739472104, "8833bd4fd7c8eabebf0bc8ee5cfaf47f4f310ce116928a02c1adf8941dd4b0f1", "loras")],
+    # LTX-2.3 22B distilled fp8 (Lightricks, LTX-2 Community License) and its Gemma 3 12B text encoder (Comfy-Org's repack), 2026-12-02.
+    "ltx-video": [
+        _f("Lightricks/LTX-2.3-fp8", "91eda216f820e5ecb3d17dc9fe3b7cdaf56b587d", "ltx-2.3-22b-distilled-fp8.safetensors", 29531884062,
+           "d9646b6f2d5c42d337b23671634c43bfeece6989644f51b4a3aa088465ccd3b2", "checkpoints"),
+        _f("Comfy-Org/ltx-2", "ccde4ba417d7900669fd56dd292a883cee11ff37", "split_files/text_encoders/gemma_3_12B_it_fp8_scaled.safetensors", 13205434827,
+           "60216ce97c01c3a8753c2dfd0a89fc76e16fbe446d1a32ef8f1b528ac8bae466", "text_encoders")],
     "ace-music": [
         _f(_ACE, _ACE_REV, "split_files/diffusion_models/acestep_v1.5_turbo.safetensors", 4787825604, "3f6e0797fad420a39bd33979eb6e840e30989e34a3794e843d23b60ec6e422d7", "diffusion_models"),
         _f(_ACE, _ACE_REV, "split_files/text_encoders/qwen_0.6b_ace15.safetensors", 1191588248, "fd4590c82153b8ddb67e15a2e7aaa8afa8b83a858c8a9b82a4831063156aa7a7", "text_encoders"),
