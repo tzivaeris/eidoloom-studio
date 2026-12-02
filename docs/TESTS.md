@@ -15,12 +15,12 @@ This page is the one place for Eidoloom Studio's test counts. Other pages link h
 ## Counts
 
 On a fully equipped machine (Ubuntu 24.04 with an English word list, Docker, LibreOffice and bubblewrap, ffmpeg with rubberband, Blender,
-Xvfb, Node with Playwright, and the computer helper built), on 2026-11-29:
+Xvfb, Node with Playwright, and the computer helper built), on 2026-12-02 (release 0.5.0):
 
 | Suite | Passed | Failed | Skipped |
 | --- | --- | --- | --- |
-| Backend | 1975 | 0 | none |
-| Browser | 707 | 0 | none |
+| Backend | 2073 | 0 | none |
+| Browser | 712 | 0 | none |
 
 ## What the Sandbox keeps a command from
 
