@@ -991,6 +991,11 @@ function panePreferences(box) {
     el('div', { class: 'ac-card' }, el('div', { class: 'dlg-sub', text: 'Notifications' }),
       el('div', { class: 'ac-grid2' }, pick('studio.notify', 'off', alerts, 'When a run ends or waits for you, while you are elsewhere'), pick('studio.roomNotify', 'notify', alerts, 'Waiting room: your turn, private messages, chats passed to you')),
       blocked ? el('small', { class: 'warn-text', text: 'This browser blocks notifications for Studio; allow them in the site settings.' }) : null),
+    el('div', { class: 'ac-card' }, el('div', { class: 'dlg-sub', text: 'Goals' }),
+      el('label', { class: 'dlg-check' },
+        el('input', { type: 'checkbox', id: 'pref-goal-compact', checked: S.prefs.goal_compact !== false ? '' : null, onchange: e => prefSet('goal_compact', e.target.checked) }),
+        el('span', { text: 'Summarize a long goal between rounds' })),
+      el('small', { class: 'muted', text: 'When a goal\u2019s chat grows past about 60K tokens, the model writes a summary of it before its next round and goes on from there: models lose their way in very long chats. Your other windows follow.' })),
     el('div', { class: 'ac-card' }, el('div', { class: 'dlg-sub', text: 'Per chat' }),
       el('small', { class: 'muted', text: 'Reasoning effort and dictation are set for each chat, from the gear above the chat.' })));
 }

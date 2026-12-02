@@ -2765,6 +2765,13 @@ if sys.argv[3] == '1': open(os.path.join(d, 'paper.pdf'), 'wb').write(studio.off
   await page.click('.ac-theme[data-theme-name="light"]');
   check('Preferences switches the theme', await page.evaluate(() => document.documentElement.dataset.theme) === 'light');
   await page.click('.ac-theme[data-theme-name="dark"]');
+  // Goals: summarize a long goal between rounds, on unless turned off, saved as the synced pref goal_compact.
+  const compactOn = await page.locator('#pref-goal-compact').isChecked();
+  await page.click('#pref-goal-compact');
+  await page.waitForTimeout(400);
+  const stored = await page.evaluate(async () => (await (await fetch('/api/prefs', { credentials: 'same-origin' })).json()).prefs.goal_compact);
+  check('Preferences has "Summarize a long goal between rounds", on by default, and turning it off is saved', compactOn && stored === false, String(stored));
+  await page.click('#pref-goal-compact');
   await page.click('.ac-nav button[data-section="users"]');
   await page.waitForSelector('.ac-user');
   const everyone = await page.locator('.ac-user').count();

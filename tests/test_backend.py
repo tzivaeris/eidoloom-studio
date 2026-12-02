@@ -5153,6 +5153,59 @@ def test_progress_check():
         check("60 calls on one plan step, even making files with many tools, get a note naming the step and the next ones; twice at most",
               [i for i, _ in told] == [59, 119] and "\u201cBuild the island\u201d" in told[0][1] and "Render and judge; Export GLB; Website" in told[0][1]
               and "go on to step 3" in told[0][1], [t[1][:160] for t in told][:1])
+        # A long goal is summarized before its next round, unless the person turned goal_compact off (2026-12-02).
+        calls = []
+        real_compact = sm.compact_in_run
+        sm.compact_in_run = lambda run, history, ctx, before, why=None: calls.append((ctx, before, why)) or True
+        try:
+            data = tempfile.mkdtemp()
+            sm.APP.cfg.update(goal_compact_tokens=60000)
+            sm.APP.data_dir = data
+            sm.APP.gateway_kind, sm.APP.strata_models = "strata", set()      # a local Strata-style model: its window from the usage
+            session = {"messages": [{"role": "user", "content": "build it"}],
+                       "events": [{"type": "usage", "prompt_tokens": 185000, "context_tokens": 262144}]}
+            g = types.SimpleNamespace(model="inkling-2-mini-ud-q4_k_xl-256k", owner="ann", session=session, emit=lambda *a, **k: None)
+            first = sm.goal_compact(g)
+            os.makedirs(os.path.join(data, "prefs"))
+            json.dump({"goal_compact": False}, open(sm.prefs_path("ann"), "w"))
+            off = sm.goal_compact(g)
+            os.remove(sm.prefs_path("ann"))
+            session["events"][0]["prompt_tokens"] = 40000
+            small = sm.goal_compact(g)
+            session["events"][0]["prompt_tokens"] = 185000
+            g.model = "codex:gpt-6.1"
+            codex = sm.goal_compact(g)
+            check("a goal's chat past 60K tokens is summarized before its next round, with the model's own context, saying why",
+                  first and len(calls) == 1 and calls[0][0] == 262144 and calls[0][1] == 185000 and "185K tokens" in calls[0][2], calls)
+            check("but not when the person turned it off, not under 60K, and never for Codex", off is False and small is False and codex is False and len(calls) == 1)
+        finally:
+            sm.compact_in_run = real_compact
+        # Trimming in batches keeps the prompt cache (2026-12-02: one more output trimmed each step had the engine read 43K
+        # tokens again on every request).
+        msgs = []
+        for i in range(30):
+            msgs.append({"role": "assistant", "content": "", "tool_calls": [{"id": f"c{i}", "function": {"name": "run", "arguments": "{}"}}]})
+            msgs.append({"role": "tool", "tool_call_id": f"c{i}", "content": "x" * 5000})
+        sm.trim_context(msgs, False, 90000, 6, batch=30000)
+        trimmed = lambda: sum(1 for m in msgs if m["role"] == "tool" and m["content"].startswith("[older output trimmed"))
+        first = trimmed()
+        changed = []
+        for i in range(30, 45):
+            msgs.append({"role": "assistant", "content": "", "tool_calls": [{"id": f"c{i}", "function": {"name": "run", "arguments": "{}"}}]})
+            msgs.append({"role": "tool", "tool_call_id": f"c{i}", "content": "x" * 5000})
+            before = trimmed()
+            sm.trim_context(msgs, False, 90000, 6, batch=30000)
+            changed.append(trimmed() - before)
+        check("past the limit, older tool output is shortened all at once, then again only once 30,000 characters of it wait",
+              first == 24 and changed.count(0) >= 10 and sum(1 for c in changed if c) <= 3 and max(changed) >= 6, (first, changed))
+        pics = [{"role": "user", "content": "Studio note: the pictures returned by blender · look are attached.", "images": [f"{i:016x}.png"]} for i in range(12)]
+        took = sm.trim_old_pictures(pics, 4, 8)
+        kept = [m for m in pics if m.get("images")]
+        pics.append({"role": "user", "content": "Studio note: the pictures returned by blender · look are attached.", "images": ["f" * 16 + ".png"]})
+        again = sm.trim_old_pictures(pics, 4, 8)
+        check("old pictures leave the model's copy of the chat 8 at a time, the newest 4 stay, and the note says so",
+              took == 8 and len(kept) == 4 and again == 0 and "no longer attaches these pictures" in pics[0]["content"]
+              and sm.trim_old_pictures(pics, 0, 8) == 0, (took, len(kept), again))
         sm.APP.cfg["progress_check"] = False
         run4 = types.SimpleNamespace(turns=0, mcp_tools=run.mcp_tools, emit=lambda kind, **k: None)
         off = [sm.progress_check(run4, code, {"code": "x"}, False) for _ in range(40)]

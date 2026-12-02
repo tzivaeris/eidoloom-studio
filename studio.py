@@ -90,6 +90,7 @@ DEFAULT_CONFIG = {
     "rule_reminder_turns": 20,
     "smart_trim": True,
     "context_fit": True,
+    "goal_compact_tokens": 60000,  # a goal round starts from a summary once the chat passes this many tokens, when the user's goal_compact pref allows (0: never)
     "delete_tool": True,
     "skills": True,
     "plan_tool": True,
@@ -126,6 +127,8 @@ DEFAULT_CONFIG = {
     "retry_cut_off": True,
     "text_tool_calls": True,
     "trim_chars": 90000,
+    "trim_batch": 30000,          # older tool output is shortened this many characters at a time, so the prompt cache breaks rarely
+    "keep_pictures": 4,           # tool pictures the model keeps seeing; older ones leave its copy of the chat 8 at a time (0: keep all)
     "verify_on_finish": True,
     "backup_interval_h": 24,
     "backup_keep": 14,
@@ -1705,7 +1708,7 @@ SYNC_ROUTES = {"/api/files/write": "files", "/api/files/create": "files", "/api/
                "/api/agent/session/rewind": "session", "/api/agent/session/settings": "session_list", "/api/agent/goal": "session", "/api/agent/session/branch": "session_list", "/api/workspace/sandbox": "workspace", "/api/skills/delete": "skills", "/api/skills/save": "skills",
                "/api/tools/save": "skills", "/api/tools/delete": "skills", "/api/audio/save": "files", "/api/audio/slices": "files"}
 SYNC_LOG_SIZE = 500
-PREF_RE = re.compile(r"theme|auto_apply|auto_commands|model|models_shown|pc_names|wrap|minimap|last_ws|(session|git_branch):[0-9a-f]{1,40}")
+PREF_RE = re.compile(r"theme|auto_apply|auto_commands|model|models_shown|pc_names|wrap|minimap|goal_compact|last_ws|(session|git_branch):[0-9a-f]{1,40}")
 THEME_NAMES = ("dark", "light", "sepia")
 
 
@@ -1732,7 +1735,7 @@ def prefs_path(username):
 def valid_pref(key, value):
     if key == "theme":
         return value in THEME_NAMES
-    if key in ("auto_apply", "auto_commands", "wrap", "minimap") or key.startswith("git_branch:"):
+    if key in ("auto_apply", "auto_commands", "wrap", "minimap", "goal_compact") or key.startswith("git_branch:"):
         return isinstance(value, bool)
     if key == "models_shown":            # the models the picker shows; [] means all of them
         return isinstance(value, list) and len(value) <= 500 and all(isinstance(v, str) and 0 < len(v) <= 200 for v in value)
@@ -10521,10 +10524,16 @@ def trimmed_summary(name, args, output):
     return head + "]" + ("\n" + body if body else "")
 
 
-def trim_context(messages, smart=False, limit=90000, keep=6):
-    """Shorten older tool outputs once the total grows beyond the limit (keep the last `keep`)."""
+def trim_context(messages, smart=False, limit=90000, keep=6, batch=0):
+    """Shorten older tool outputs once the total grows beyond the limit (keep the last `keep`). With `batch`, only once
+    that many characters of older output wait to be shortened: every change to a message makes the engine read the chat
+    again from there, and trimming one more output each step had Inkling's island goal read 43K tokens again on every
+    request (116 s each, where the prompt cache made it 1 s; 2026-12-02)."""
     idx = [i for i, m in enumerate(messages) if m["role"] == "tool"]
     if sum(len(messages[i]["content"]) for i in idx) <= limit:
+        return
+    waiting = [i for i in (idx[:-keep] if keep else idx) if not messages[i]["content"].startswith("[older output trimmed")]
+    if batch and sum(len(messages[i]["content"]) for i in waiting) < batch:
         return
     calls = {}
     for m in messages:
@@ -10543,6 +10552,27 @@ def trim_context(messages, smart=False, limit=90000, keep=6):
         except ValueError:
             args = {}
         messages[i]["content"] = trimmed_summary(function.get("name"), args if isinstance(args, dict) else {}, content)
+
+
+PICTURES_GONE = " (Studio no longer attaches these pictures, to save room: describe them from what you wrote at the time.)"
+
+
+def trim_old_pictures(messages, keep=4, batch=8):
+    """Pictures attached to older messages leave the model's copy of the chat, `batch` at a time, keeping the newest
+    `keep`: each is about a thousand tokens, and Inkling's island goal carried 65 of them. Taken out in batches, so the
+    engine's prompt cache breaks once per batch, not at every new picture. The chat itself keeps showing them."""
+    if not keep:
+        return 0
+    with_pictures = [i for i, m in enumerate(messages) if m.get("images")]
+    older = with_pictures[:-keep]
+    if len(older) < batch:
+        return 0
+    for i in older:
+        m = messages[i]
+        m.pop("images", None)
+        if isinstance(m.get("content"), str) and PICTURES_GONE not in m["content"]:
+            m["content"] += PICTURES_GONE
+    return len(older)
 
 
 def estimate_tokens(obj):
@@ -10782,10 +10812,10 @@ def fit_context(run, history, ctx=None, fixed=None):
         compact_in_run(run, history, ctx, round(size()))
 
 
-def compact_in_run(run, history, ctx, before):
+def compact_in_run(run, history, ctx, before, why=None):
     """Has the model summarize the chat so far and carries on from it: the latest request of the user and the newest step
     stay word for word. Leaves the chat as it was when no usable summary comes back."""
-    run.emit("status", text=f"This chat nearly fills what {run.model} can hold ({ctx // 1024}K tokens), so it is summarizing the earlier part…")
+    run.emit("status", text=why or f"This chat nearly fills what {run.model} can hold ({ctx // 1024}K tokens), so it is summarizing the earlier part…")
     quiet, run.quiet = run.quiet, True
     try:
         result = call_model(run, [{"role": "system", "content": build_system_prompt(run)}] + history + [{"role": "user", "content": COMPACT_REQUEST}])
@@ -12699,7 +12729,8 @@ def agent_loop(run):
             reminder = earlier_instructions(run)
             if reminder and reminder != (run.session.get("prompt_sections") or {}).get("reminder"):
                 history.append({"role": "user", "content": "Studio note: " + reminder})
-        trim_context(history, APP.cfg["smart_trim"], APP.cfg["trim_chars"])
+        trim_context(history, APP.cfg["smart_trim"], APP.cfg["trim_chars"], batch=APP.cfg.get("trim_batch", 30000))
+        trim_old_pictures(history, APP.cfg.get("keep_pictures", 4))
         fit_context(run, history)
         try:
             result = call_model(run, [{"role": "system", "content": build_system_prompt(run)}] + history)
@@ -13051,6 +13082,31 @@ def goal_codex_spent(goal):
     return ""
 
 
+def goal_compact(run):
+    """Before a goal's next round: once the chat passes config goal_compact_tokens (and the user's goal_compact pref is not
+    off), the model summarizes it and the round starts from the summary, the goal and the newest step; old tool output and
+    pictures go. On 2026-12-02 Inkling's island goal reached 185K tokens with 65 pictures over 375 requests and kept
+    repeating its own earlier calls, where the benchmark's tests had stayed near 4K (43K at most). Not for Codex, which
+    keeps its own history."""
+    limit = APP.cfg.get("goal_compact_tokens", DEFAULT_CONFIG.get("goal_compact_tokens", 0))
+    if not limit or is_codex(run.model) or not run.session.get("messages"):
+        return False
+    owner = getattr(run, "owner", None)
+    prefs = read_json(prefs_path(owner), {}) if isinstance(owner, str) and getattr(APP, "data_dir", None) else {}
+    if prefs.get("goal_compact") is False:
+        return False
+    tokens = last_prompt_tokens(run.session)
+    if not tokens or tokens < limit:
+        return False
+    ctx = model_context(run.model) or next((e.get("context_tokens") for e in reversed(run.session.get("events") or [])
+                                            if e.get("type") == "usage" and e.get("context_tokens")), None) or 131072
+    done = compact_in_run(run, run.session["messages"], ctx, tokens,
+                          why=f"The goal's chat has grown to {tokens // 1000}K tokens, so {run.model} summarizes it before the next round…")
+    if done:
+        guard_event(run, "recovered", "goal_compact", "summarized", lapse=False, before=tokens)
+    return done
+
+
 def goal_next(run, reason, summary):
     """After a run's answer: True when it goes on with its goal, with a note added. Updates the goal's state."""
     goal = run.session.get("goal")
@@ -13086,6 +13142,7 @@ def goal_next(run, reason, summary):
         run.guard_noted = {}
         run.stuck = None
         guard_event(run, "recovered", "turn_guard", "goal_round_after_stuck", lapse=False)
+        goal_compact(run)
         run.emit("goal", **goal_public(goal))
         save_session(run.session)
         return True
@@ -13121,6 +13178,7 @@ def goal_next(run, reason, summary):
                                         f"{goal_reminder(goal)}\nCarry on. When it is fully reached, {goal_end_words(codex)}; "
                                         "if you need the user, reply with BLOCKED: and what you need."})
         run.turns = 0
+        goal_compact(run)
         run.emit("goal", **goal_public(goal))
         save_session(run.session)
         return True
