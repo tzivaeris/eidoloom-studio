@@ -1372,7 +1372,7 @@ def test_mcp(tmp, gw_port):
         reader = dres.get("summary", "").replace("Described by ", "")
         reader_req = [r for r in c_get_json(gw_port, "/_mock/requests")["requests"][before:] if r["model"] == reader]
         check("it sends the picture and the question to the smallest general model that sees (one with tools, not llama3.2), and returns its words",
-              dres.get("ok") and reader.startswith("keystone") and f"{reader} describes" in dres.get("output", "")
+              dres.get("ok") and reader.endswith(":strata") and f"{reader} describes" in dres.get("output", "")
               and "Asked: Is anything covering it?" in dres.get("output", "")
               and reader_req and reader_req[0]["image_parts"] and not reader_req[0]["tools"], (dres, len(reader_req)))
         seeing = c_get_json(gw_port, "/_mock/requests")["requests"]
