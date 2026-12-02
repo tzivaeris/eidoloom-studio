@@ -2,6 +2,46 @@
 
 ## Unreleased
 
+## 0.5.0 (2026-12-02)
+
+- **A local model never runs on the processor unnoticed.** After a model Studio started has loaded, Studio reads how
+  many of its experts reached the graphics card. Under half, with room the tools do not explain, it frees the tools and
+  loads the model again before the next step (twice at most); otherwise the chat says it will run slower. Before
+  starting a model server, idle voice, sound and music engines unload and ComfyUI frees its models; after a picture or
+  another card tool, the card is freed again before the model's next turn. Tools & setup now gives PolyStrata's
+  Qwen3.6, Ornith and Inkling an 8-bit attention cache (`--kv q8_0`), which halves its size at 256K.
+- **Goals keep going, or stop with a reason.** A round that uses up its turns goes on to the next round; one that gets
+  stuck goes on once, told which call it repeated and where its plan stands; stuck again with nothing made, or ended
+  by an error, the goal pauses and says why. A finish that said GOAL COMPLETE but was held by a check, and then
+  answered with a reply, now counts as reaching the goal; it had started a new round that redid finished work.
+- **A progress check** for runs that lose their way: 30 calls of a few tools that make nothing, 20 Blender calls with
+  the work never saved, or 60 calls on one plan step each get a note to decide, save and move on.
+- **Long chats keep the prompt cache.** Older tool output is shortened in batches rather than one more piece each step,
+  older pictures leave the model's copy 8 at a time, and a goal's chat past 60K tokens is summarized before its next
+  round (a switch in Preferences → Goals). A long goal had been re-reading 43K tokens on every request.
+- **Pages are checked.** After the agent changes a page that one of the project's servers serves, Studio opens it in
+  Chromium and tells the agent about console errors and failed requests. Without Chromium, `view_page` now says the
+  page was not checked instead of reporting no errors. Tools & setup brings its own Node.js 22 for Playwright where
+  the system's is older than 20 (Ubuntu 24.04 has 18).
+- **Previewed pages load their own modules and files.** A three.js page stayed at 0% in the file preview while the
+  Live tab showed it; the preview now answers the page's opaque origin as the Live tab does.
+- **Pictures for models that cannot see.** `describe_picture` asks a model that can see (by default the smallest
+  general one on the model server) to describe a picture a tool returned or a file in the project.
+- **Better video.** `generate_video` gains Wan 2.2 14B with LightX2V's 4-step LoRAs for clips from a picture, with
+  real motion where the 5B model's clips looked like slideshows, and LTX-2.3 (`model: ltx`, experimental): clips up to
+  10 s from text or a picture with their own sound. LTX needs about 50 GB of free memory while it works, so Studio
+  checks before it starts, stops it if the machine runs short, and restarts ComfyUI afterwards; on a 64 GB machine with
+  a chat model loaded it will usually say it cannot start. Both are optional items in Tools & setup.
+- **Video tools**: `render_video` takes a clip's or sound's file as `path` too, and `probe_media` gives the picture's
+  and the sound's lengths separately and warns when one stops early (a "35 s" trailer had 10.5 s of picture).
+- **A tool's program that crashed** is no longer restarted silently: the next call tells the model it stopped and was
+  started again with an empty scene, with a hint for Blender files that crash it.
+- **The Browser tab passes on drags** while you hold it, so a 3D view can be turned and a slider moved; it sent the
+  press and the release but nothing between them.
+- **The speed gauge counts tool calls.** A model writing code in its calls showed 9 tok/s while it wrote 70 to 87.
+- **Tools & setup's Blender step** sets OpenGL in Blender's preferences: Vulkan fails on the invisible screen Studio
+  uses.
+- **README**: more pictures of projects made with Studio.
 - **Graphics card → Auto, and Tools ready for PolyStrata.** For the models Studio starts itself, Auto gives the model
   the whole card until a picture, reading or song needs it; the model then reloads keeping 9 GB free while the tools
   are in use, and has the whole card again 30 minutes after the last one. Tools ready now also keeps 9 GB free with
@@ -12,7 +52,7 @@
   needs 12 GB. Before such a tool call Studio now stops the model server it started (unless another chat uses a local
   model), and the model's next step starts it again, about 20 seconds for Inkling. Config `local_free_card`.
 - **Fixed**: pressing Larger, Smaller or Fit on a PDF or Office document while it was still opening threw an error; the buttons now wait for the pages.
-- **About gives the version** (from a new `VERSION` file, 0.4.0) and names PolyStrata among the model servers.
+- **About gives the version** (from a new `VERSION` file) and names PolyStrata among the model servers.
 - **Inkling 2 Mini in Tools & setup**, at 128K or 256K of context: the best model of the December benchmark, whole on a
   24 GB card. PolyStrata's setup offers it up to 128K; for 256K Studio runs that setup and writes a copy of the profile
   with the context widened (or only the copy, when the 128K one is already there). Studio now fetches PolyStrata
