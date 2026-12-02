@@ -2938,9 +2938,21 @@ def strata_reserve_args(args, reserve):
     return args + ["--vram-reserve-mib", str(int(reserve))]
 
 
+AUTO_TOOLS_S = 1800       # Graphics card → Auto: a picture, reading or song this recently starts the model with room for the tools
+
+
 def strata_card_reserve():
-    """The VRAM reserve for the Graphics card choice: Tools ready leaves room for the tools; Strata first, the profile's own."""
-    return int(APP.cfg.get("strata_tools_reserve_mib") or 9216) if read_json(card_path(), {}).get("mode") == "tools" else None
+    """The VRAM reserve for the Graphics card choice: Tools ready leaves room for the tools; Strata first, the profile's own;
+    Auto (when Studio starts the model) leaves room only while the tools are in use: after a card tool unloaded the model,
+    its next start keeps the room, and a start AUTO_TOOLS_S after the last such call has the whole card again (2026-12-02,
+    the user's request: Studio should choose itself how much of the card to keep)."""
+    mode = read_json(card_path(), {}).get("mode")
+    tools = int(APP.cfg.get("strata_tools_reserve_mib") or 9216)
+    if mode == "tools":
+        return tools
+    if mode == "auto":
+        return tools if time.time() - (STRATA_PROC.get("card_tool_at") or 0) < AUTO_TOOLS_S else None
+    return None
 
 
 def strata_start(model, run=None):
@@ -2953,7 +2965,7 @@ def strata_start(model, run=None):
     if not os.path.isfile(python):
         raise ModelError(f"the model server's Python is missing ({python}): install it again in Tools & setup")
     config = dict(profile["config"])
-    reserve = strata_card_reserve() if profile["kind"] == "strata" else None     # PolyStrata's own engine sizes itself
+    reserve = strata_card_reserve()            # PolyStrata's engine takes --vram-reserve-mib too: experts beyond the rest run on the CPU
     config["args"] = strata_reserve_args(config["args"], reserve)
     if isinstance(config.get("user_args"), list):
         config["user_args"] = strata_reserve_args(config["user_args"], reserve)
@@ -3058,6 +3070,9 @@ def strata_ensure(run):
         strata_start(run.model, run)
 
 
+WHOLE_CARD_TOOLS = {"generate_video", "make_sound"}   # Wan (about 20 GB) and the sound engine (about 12 GB) need more than the 9 GB kept
+
+
 def local_free_card(run, tool):
     """Before a picture, video, song, reading or sound, stops the model server Studio started for this run, so the tool
     has the whole card; strata_ensure starts it again for the model's next step (about 20 s for Inkling 2 Mini). Without
@@ -3065,9 +3080,12 @@ def local_free_card(run, tool):
     and ComfyUI needs 12 GB (2026-12-02). Not while another run uses a local model. Config local_free_card."""
     if not APP.cfg.get("local_free_card", True) or not strata_dir() or run.model not in strata_profiles():
         return
+    STRATA_PROC["card_tool_at"] = time.time()       # Auto keeps room for the tools at the next start
     with STRATA_PROC["lock"]:
         if not strata_running_pid() or any(r is not run and is_strata_model(r.model) for r in APP.active.values()):
             return
+        if tool not in WHOLE_CARD_TOOLS and (STRATA_PROC.get("reserve_started") or 0) >= 8192:
+            return                                   # started with room for the tools (Tools ready, or Auto): no swap
         run.emit("status", text=f"Unloading {run.model} so {tool} has the whole graphics card; it loads again for the next step…")
         strata_stop()
     guard_event(run, "recovered", "local_free_card", "unloaded", lapse=False, tool=tool)
@@ -16542,7 +16560,8 @@ def list_backups(data_dir):
 # idle Strata (tools/comfyui_mcp.py no_room_beside, tools/voice_engine.py make_room), which loads again on its next
 # request. The engine's share is fixed when it starts (VRAM can be given back at runtime only on NVIDIA), so a choice
 # waits as `pending` until Strata is not running, or until an admin restarts it.
-CARD_MODES = {"tools": {"mode": "fixed", "pool_mib": 9216}, "strata": {"mode": "off", "pool_mib": 0}}
+CARD_MODES = {"tools": {"mode": "fixed", "pool_mib": 9216}, "strata": {"mode": "off", "pool_mib": 0},
+              "auto": {"mode": "off", "pool_mib": 0}}     # auto: only when Studio starts the model (strata_card_reserve)
 
 
 CLEANUP = {"pending": False, "last": None, "lock": threading.Lock()}
@@ -16917,11 +16936,14 @@ def card_route(req):
 def card_save(req):
     need_card_right(req)
     mode = req.field("mode")
+    if mode == "auto" and not strata_dir():
+        raise ApiError(400, "Auto is for the models Studio starts itself (Tools & setup → Local models)")
     if mode not in CARD_MODES:
-        raise ApiError(400, "mode must be tools or strata")
+        raise ApiError(400, "mode must be tools, strata or auto")
     saved = read_json(card_path(), {})
     saved.update(mode=mode, pending=True)
     write_json_atomic(card_path(), saved)
+    STRATA_PROC["card_tool_at"] = 0              # a new choice starts afresh: Auto begins with the whole card
     try:
         card_apply(restart=False)              # applied now when Strata is not running
     except (OSError, ValueError, http.client.HTTPException):

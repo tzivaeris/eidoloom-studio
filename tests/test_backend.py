@@ -6101,6 +6101,9 @@ def test_strata_started(tmp):
         mock = [sys.executable, os.path.join(ROOT, "tests", "mock_mcp.py")]
         admin.post("/api/admin/mcp", {"servers": [{"name": "comfyui", "command": mock[0], "args": mock[1:], "approval": "with_commands"}]})
         wait_until(lambda: all(x.get("state") == "ready" for x in admin.get("/api/admin/mcp")[1]["servers"]), 20)
+        admin.post("/api/card", {"mode": "strata"})        # the whole card for the model: every picture swaps
+        admin.post("/api/card/restart", {})
+        run_agent(admin, ws, sid2, "Please list the files", model="swift-1.5-iq3_xxs-128k", auto_commands=True)
         before = started()
         _, events = run_agent(admin, ws, sid2, "use mcp mcp__comfyui__generate_image {}", model="swift-1.5-iq3_xxs-128k", auto_commands=True)
         after = started()
@@ -6112,6 +6115,22 @@ def test_strata_started(tmp):
         _, events = run_agent(admin, ws, sid2, "use mcp mcp__comfyui__echo {\"text\": \"x\"}", model="swift-1.5-iq3_xxs-128k", auto_commands=True)
         check("a call that does not use the card leaves the model loaded", len(started()) == len(after) and alive(after[-1]["pid"])
               and not any((e.get("text") or "").startswith("Unloading") for e in events if e.get("type") == "status"))
+        # Graphics card → Auto: the whole card until a picture needs it, then 9 GB kept for the tools at the next start, and no
+        # more unloading while they are in use.
+        c = admin.post("/api/card", {"mode": "auto"})[1]
+        admin.post("/api/card/restart", {})
+        check("Auto is offered when Studio starts the model", c.get("mode") == "auto", c)
+        _, events = run_agent(admin, ws, sid2, "Please list the files", model="swift-1.5-iq3_xxs-128k", auto_commands=True)
+        a1 = started()[-1]
+        _, events = run_agent(admin, ws, sid2, "use mcp mcp__comfyui__generate_image {}", model="swift-1.5-iq3_xxs-128k", auto_commands=True)
+        a2 = started()[-1]
+        unloads = [e for e in events if e.get("type") == "status" and (e.get("text") or "").startswith("Unloading")]
+        reserve = lambda s: s["args"][s["args"].index("--vram-reserve-mib") + 1]
+        check("in Auto the model starts with the whole card, a picture unloads it once, and its next start keeps 9 GB for the tools",
+              reserve(a1) == "700" and len(unloads) == 1 and a2["pid"] != a1["pid"] and reserve(a2) == "9216", [reserve(a1), len(unloads), reserve(a2)])
+        _, events = run_agent(admin, ws, sid2, "use mcp mcp__comfyui__generate_image {}", model="swift-1.5-iq3_xxs-128k", auto_commands=True)
+        check("with that room kept, the next picture does not unload the model",
+              started()[-1]["pid"] == a2["pid"] and not any((e.get("text") or "").startswith("Unloading") for e in events if e.get("type") == "status"))
         admin.post("/api/admin/mcp", {"servers": []})
         c = admin.post("/api/card/strata_idle", {"minutes": 5})[1]
         check("the idle time is Studio's own here", c.get("strata_idle") == 5 and json.load(open(config))["strata_idle_minutes"] == 5, c)

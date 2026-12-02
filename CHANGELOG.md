@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- **Graphics card → Auto, and Tools ready for PolyStrata.** For the models Studio starts itself, Auto gives the model
+  the whole card until a picture, reading or song needs it; the model then reloads keeping 9 GB free while the tools
+  are in use, and has the whole card again 30 minutes after the last one. Tools ready now also keeps 9 GB free with
+  PolyStrata's models (their experts beyond the rest run on the processor). With 9 GB kept, pictures, readings and
+  songs no longer unload the model; Wan video and sound effects, which need more, still do.
 - **A local model leaves the card to pictures, videos, songs, readings and sounds.** On a machine without the Ollama
   Manager nothing made room on the graphics card: Inkling 2 Mini at 256K holds nearly all of a 24 GB card, and ComfyUI
   needs 12 GB. Before such a tool call Studio now stops the model server it started (unless another chat uses a local

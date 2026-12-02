@@ -488,7 +488,8 @@ $('#chat-export').onclick = () => {
    choice waits until Strata is not running, or applies now with Restart Strata now. */
 const CARD_CHOICES = [
   ['strata', 'Strata first', 'Strata gets the whole card and answers faster. A picture or a reading first unloads Strata while it is idle, and Strata loads again on its next request (about 30 to 90 seconds each time).'],
-  ['tools', 'Tools ready', 'Strata keeps 9 GB free for pictures and voices, which start at once. Strata runs with less of the card, so it is slower all the time.']];
+  ['tools', 'Tools ready', 'Strata keeps 9 GB free for pictures and voices, which start at once. Strata runs with less of the card, so it is slower all the time.'],
+  ['auto', 'Auto', 'Studio decides: the model has the whole card until a picture, reading or song needs it; then it reloads keeping 9 GB free while the tools are in use, and has the whole card again 30 minutes after the last one. For the models Studio starts itself.']];
 async function paneCard(box) {
   const body = el('div', { class: 'ac-card' }, skeleton(3));
   box.replaceChildren(acHead('Graphics card', 'How Strata and the picture and voice tools share the graphics card.'), body);
@@ -499,7 +500,7 @@ async function paneCard(box) {
       : !pool ? 'The Strata gateway does not answer, so the current share is unknown.'
       : !pool.running ? 'Strata is not loaded now; it starts with the chosen share.'
       : pool.active_mib >= 8192 ? `Strata is running with ${gb(pool.active_mib)} kept free for tools.` : 'Strata is running with the whole card.';
-    const choices = el('div', { class: 'card-choices', role: 'radiogroup', 'aria-label': 'How the card is shared' }, ...CARD_CHOICES.map(([id, name, text]) =>
+    const choices = el('div', { class: 'card-choices', role: 'radiogroup', 'aria-label': 'How the card is shared' }, ...CARD_CHOICES.filter(([id]) => id !== 'auto' || d.strata_server === 'studio').map(([id, name, text]) =>
       el('button', { class: 'card-choice' + (d.mode === id ? ' on' : ''), role: 'radio', 'aria-checked': String(d.mode === id),
         onclick: async () => { if (d.mode === id) return; try { paint(await POST('/api/card', { mode: id })); } catch (err) { errToast(err, 'Could not save'); } } },
         el('span', { class: 'card-dot' }), el('span', { class: 'card-text' }, el('b', { text: name }), el('small', { text: text })))));
