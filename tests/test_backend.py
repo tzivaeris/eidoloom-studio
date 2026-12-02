@@ -5096,6 +5096,62 @@ def test_comfyui_mcp():
     check("asking for wan-14b without a picture says to make the picture first", clips[2]["isError"] and "give start_image" in clips[2]["content"][0]["text"], clips[2])
 
 
+def test_progress_check():
+    """A run circling the same few tools with nothing made gets a note; so does a program's work never saved (2026-12-02:
+    Inkling changed Blender's sky colour and rendered about 40 times, island.blend never saved)."""
+    print("progress check")
+    import studio as sm
+    saved = getattr(sm, "APP", None)
+    try:
+        blender = {"name": "blender", "app_command": "blender", "app_port": 9876}
+        sm.APP = types.SimpleNamespace(cfg={"progress_check": True}, mcp=types.SimpleNamespace(spec=lambda name: blender if name == "blender" else None))
+        events = []
+        run = types.SimpleNamespace(turns=0, mcp_tools={"mcp__blender__execute_blender_code": {"server": "blender"}, "mcp__blender__look": {"server": "blender"}},
+                                    emit=lambda kind, **k: events.append((kind, k)))
+        code = "mcp__blender__execute_blender_code"
+        notes = []
+        for i in range(60):
+            run.turns += 1
+            name, args = (code, {"code": f"sky = {i}", "progress": "3/8"}) if i % 2 == 0 else ("mcp__blender__look", {"progress": "3/8"})
+            notes.append(sm.progress_check(run, name, args, False))
+        loops = [n for n in notes if n and "same thing again and again" in n]
+        unsaved = [n for n in notes if n and "lives only in blender's memory" in n]
+        check("30 calls of two tools on one plan step that make nothing get a note to decide, save and move on, once per 30 calls",
+              len(loops) == 2 and notes.index(loops[0]) == 29 and "blender execute_blender_code, blender look" in loops[0], [i for i, n in enumerate(notes) if n][:6])
+        check("and 20 Blender calls with nothing saved get a note to save into the project, naming how", unsaved and "bpy.ops.wm.save_as_mainfile" in unsaved[0]
+              and notes.index(unsaved[0]) == 19, [i for i, n in enumerate(notes) if n and "memory" in n])
+        check("both are recorded as guard events", {"loop", "unsaved_app"} <= {k["case"] for kind, k in events if kind == "guard_triggered"},
+              {k["case"] for kind, k in events if kind == "guard_triggered"})
+        run2 = types.SimpleNamespace(turns=0, mcp_tools=run.mcp_tools, emit=lambda kind, **k: None)
+        quiet = []
+        for i in range(60):
+            run2.turns += 1
+            args = {"code": "bpy.ops.wm.save_as_mainfile(filepath='w.blend')" if i % 10 == 9 else f"x = {i}", "progress": f"{i // 10 + 1}/8"}
+            quiet.append(sm.progress_check(run2, code, args, i % 7 == 0))
+        check("a run that moves through its plan, makes files and saves its work gets no note", not any(quiet), [n[:60] for n in quiet if n][:2])
+        run3 = types.SimpleNamespace(turns=0, mcp_tools={}, emit=lambda kind, **k: None)
+        reads = [sm.progress_check(run3, "read_file", {"path": f"f{i}.py"}, False) for i in range(40)]
+        check("reading many files in a row is not a loop", not any(reads))
+        # 60 calls on one step of the plan, even with many different tools, get a note naming the step and what is left.
+        run5 = types.SimpleNamespace(turns=0, mcp_tools={}, emit=lambda kind, **k: None,
+                                     plan=["Concept art", "Build the island", "Render and judge", "Export GLB", "Website"])
+        tools = ["write_file", "run", "read_file", "search", "list_files", "replace_in_file"]
+        steps = []
+        for i in range(130):
+            run5.turns += 1
+            steps.append(sm.progress_check(run5, tools[i % 6], {"path": f"f{i}", "progress": "2/5"}, True))
+        told = [(i, n) for i, n in enumerate(steps) if n and "tool calls on step 2 of 5" in n]
+        check("60 calls on one plan step, even making files with many tools, get a note naming the step and the next ones; twice at most",
+              [i for i, _ in told] == [59, 119] and "\u201cBuild the island\u201d" in told[0][1] and "Render and judge; Export GLB; Website" in told[0][1]
+              and "go on to step 3" in told[0][1], [t[1][:160] for t in told][:1])
+        sm.APP.cfg["progress_check"] = False
+        run4 = types.SimpleNamespace(turns=0, mcp_tools=run.mcp_tools, emit=lambda kind, **k: None)
+        off = [sm.progress_check(run4, code, {"code": "x"}, False) for _ in range(40)]
+        check("config progress_check turns it off", not any(off))
+    finally:
+        sm.APP = saved
+
+
 def test_memory_residents():
     print("what is loaded in VRAM and RAM")
     import studio as sm
@@ -6515,6 +6571,8 @@ def main():
         if not only or "test_memory_residents" in only:
             test_memory_residents()
             test_engine_release()
+        if not only or "test_progress_check" in only:
+            test_progress_check()
         if not only or "test_video_mcp" in only:
             test_video_mcp(tmp)
         if not only or "test_video_routes" in only:

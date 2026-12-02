@@ -120,6 +120,7 @@ DEFAULT_CONFIG = {
     "handoff_max_mb": 2048,       # passing a chat to someone copies its folder; larger folders are refused
     "timeskip_max_mb": 2048,      # Time-skip copies the folder; larger folders are refused                # scheduled agent runs and /loop, run by the server while nobody watches        # /goal: how many times a run is sent back to its goal before it stops to ask
     "turn_guard": True,           # a run going in circles (failing calls, plans rewritten, the same call again) gets a note, then stops
+    "progress_check": True,       # a run circling the same few tools with nothing made, or with a program's work never saved, gets a note
     "full_thinking": True,
     "no_planning_guard": True,
     "retry_cut_off": True,
@@ -6991,6 +6992,8 @@ class Run:
         if type_ in ("token", "thinking"):
             APP.stream_chars += len(data.get("text") or "")
             APP.stream_at = time.time()
+        if type_ == "file_changed":
+            self.files_made = getattr(self, "files_made", 0) + 1     # progress for progress_check
         if self.timeskip and type_ == "file_changed":
             data["copy"] = True               # made in the copy: its undo points belong to the copy
         with self.cond:
@@ -12582,6 +12585,81 @@ def turn_guard(run, results, history):
     return None
 
 
+LOOP_WINDOW = 30          # progress_check looks at this many of the latest tool calls
+LOOP_KINDS = 3            # ... made with at most this many different tools
+LOOP_NOTE_MAX = 3         # at most this many loop notes a run
+APP_SAVE_AT = 20          # calls to a program's tools (Blender) with its work not saved, before a note
+STEP_BUDGET = 60          # tool calls on one step of the plan (its progress "k/n") before a note to finish it and go on
+SAVE_RE = re.compile(r"save_as_mainfile|save_mainfile|wm\.save|\.save\(")
+LOOP_NOTE = ("Studio note: your last {n} tool calls used only {tools}, stayed on the same step of your plan and made or changed "
+             "no file in the project. You seem to be adjusting the same thing again and again. Decide now: keep the best version "
+             "you had, save your work to a file in the project, and go on to the next step of your plan. Do not try more "
+             "variations of the same setting.")
+STEP_NOTE = ("Studio note: you have spent {n} tool calls on step {k} of {total} of your plan{name}, and {left} more step{s} "
+             "remain{rest}. Finish this step now with what you have (good enough is enough here), save it, and go on to step "
+             "{next}. You can come back to polish it at the end if there is time.")
+UNSAVED_NOTE = ("Studio note: you have made {n} calls to {program} since your work there was last saved to a file, so all of it "
+                "lives only in {program}'s memory: if it stops (a crash, a restart), it is lost. Save it into the project now{how}, "
+                "and save again after each step.")
+
+
+def progress_check(run, name, args, made):
+    """After each tool call: notes for a run that circles the same few tools with nothing made, and for a program's work
+    that is never saved. On 2026-12-02 Inkling, building an island in Blender, changed the sky colour and exposure, rendered
+    and looked about 40 times over 40 minutes, with island.blend never saved; turn_guard missed it, since every call
+    differed a little. Progress is a changed or new file in the project, or a new step of the plan (progress "3/8")."""
+    if not APP.cfg.get("progress_check", True):
+        return None
+    step = parse_progress(args.get("progress")) if isinstance(args, dict) else None
+    log = run.__dict__.setdefault("loop_log", [])
+    log.append((name, step[0] if step else None, made))
+    del log[:-LOOP_WINDOW]
+    notes = []
+    window = log[-LOOP_WINDOW:]
+    names = {n for n, _, _ in window}
+    since = run.turns - run.__dict__.get("loop_noted_at", -10 ** 6)
+    if (len(window) >= LOOP_WINDOW and len(names) <= LOOP_KINDS and not names <= READING_TOOLS and not any(m for _, _, m in window)
+            and len({st for _, st, _ in window if st is not None}) <= 1 and run.__dict__.get("loop_notes", 0) < LOOP_NOTE_MAX
+            and since >= LOOP_WINDOW):
+        run.loop_notes = run.__dict__.get("loop_notes", 0) + 1
+        run.loop_noted_at = run.turns
+        log.clear()
+        shown = ", ".join(sorted(n.replace("mcp__", "").replace("__", " ") for n in names))
+        guard_event(run, "triggered", "progress_check", "loop", calls=LOOP_WINDOW, tools=sorted(names))
+        notes.append(LOOP_NOTE.format(n=LOOP_WINDOW, tools=shown))
+    # Calls on one step of the plan, whatever the tools: a step that takes far longer than the others is being polished
+    # forever (the island goal spent 200 turns on step 2 of 8).
+    if step and name != "plan":
+        k, total = step
+        on = run.__dict__.setdefault("step_calls", {})
+        on[k] = on.get(k, 0) + 1
+        told = run.__dict__.setdefault("step_noted", {})
+        if on[k] >= STEP_BUDGET * (told.get(k, 0) + 1) and k < total and told.get(k, 0) < 2:
+            told[k] = told.get(k, 0) + 1
+            plan = getattr(run, "plan", None) or []
+            title = plan[k - 1] if len(plan) >= k else ""
+            rest = "; ".join(plan[k:k + 3]) if len(plan) > k else ""
+            guard_event(run, "triggered", "progress_check", "step_budget", step=k, calls=on[k])
+            notes.append(STEP_NOTE.format(n=on[k], k=k, total=total, name=f" (\u201c{title}\u201d)" if title else "", left=total - k,
+                                          s="" if total - k == 1 else "s", rest=f": {rest}" if rest else "", next=k + 1))
+    entry = (getattr(run, "mcp_tools", None) or {}).get(name)
+    spec = APP.mcp.spec(entry["server"]) if entry and getattr(APP, "mcp", None) else None
+    if spec and spec.get("app_command"):
+        server = entry["server"]
+        unsaved = run.__dict__.setdefault("app_unsaved", {})
+        if SAVE_RE.search(json.dumps(args or {})):
+            unsaved[server] = 0
+        else:
+            unsaved[server] = unsaved.get(server, 0) + 1
+            if unsaved[server] >= APP_SAVE_AT:
+                unsaved[server] = -APP_SAVE_AT            # again after twice as many, if it still does not save
+                program = os.path.basename(shlex.split(spec["app_command"])[0])
+                how = " (in Blender: bpy.ops.wm.save_as_mainfile(filepath=\"<folder>/name.blend\"))" if "blender" in program.lower() else ""
+                guard_event(run, "triggered", "progress_check", "unsaved_app", server=server)
+                notes.append(UNSAVED_NOTE.format(n=APP_SAVE_AT, program=program, how=how))
+    return "\n\n".join(notes) or None
+
+
 def guard_event(run, outcome, name, kind, lapse=True, **info):
     """One structured record of a guard acting, kept in the chat's events (the page ignores them) so a benchmark counts
     interventions without reading note texts: `guard_triggered` (a note sent to the model), `guard_blocked` (something
@@ -12764,7 +12842,11 @@ def agent_loop(run):
             elif parse_error:
                 ok, summ, out = False, "Invalid arguments", f"Error: invalid JSON arguments ({parse_error})."
             else:
+                made_before = getattr(run, "files_made", 0) + len(getattr(run, "command_made", None) or ())
                 ok, summ, out = execute_tool(run, name, args)
+                progress_note = progress_check(run, name, args, getattr(run, "files_made", 0) + len(getattr(run, "command_made", None) or ()) > made_before)
+                if progress_note:
+                    aside = (aside + "\n\n" + progress_note) if aside else progress_note
                 key = (name, json.dumps(args, sort_keys=True))
                 repeated = repeated or key == last_call
                 last_call = key
