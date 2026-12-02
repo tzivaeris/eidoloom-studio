@@ -60,6 +60,16 @@ MODELS = tuple(SPECS)
 # Wan 2.2 TI2V-5B (Wan-AI, Apache 2.0) as in ComfyUI's video_wan2_2_5B_ti2v template; video always gets the whole card.
 SPECS["wan-video"] = {"unet": "wan2.2_ti2v_5B_fp16.safetensors", "clip": "umt5_xxl_fp8_e4m3fn_scaled.safetensors", "clip_type": "wan",
                       "vae": "wan2.2_vae.safetensors", "steps": 20, "cfg": 5.0, "sampler": "uni_pc", "swap": True, "video": True}
+# Wan 2.2 I2V-A14B (Wan-AI, Apache 2.0) as in ComfyUI's video_wan2_2_14B_i2v template, with LightX2V's 4-step distill LoRAs
+# (Apache 2.0): two 14B experts (high noise for the first steps, low noise for the rest), 16 frames a second, from a picture.
+# Added on 2026-12-02 after the 5B model's clips were slow enough (12-15 minutes for 5 s at 1280x704 on a 7900 XTX) that
+# agents made slideshows of still pictures instead.
+SPECS["wan-14b"] = {"unet": "wan2.2_i2v_high_noise_14B_fp8_scaled.safetensors", "unet_low": "wan2.2_i2v_low_noise_14B_fp8_scaled.safetensors",
+                    "lora": "wan2.2_i2v_A14b_high_noise_lora_rank64_lightx2v_4step_1022.safetensors",
+                    "lora_low": "wan2.2_i2v_A14b_low_noise_lora_rank64_lightx2v_4step_1022.safetensors",
+                    "clip": "umt5_xxl_fp8_e4m3fn_scaled.safetensors", "clip_type": "wan", "vae": "wan_2.1_vae.safetensors",
+                    "steps": 4, "cfg": 1.0, "sampler": "euler", "swap": True, "video": True, "fps": 16}
+VIDEO_MODELS = ("wan-14b", "wan-5b")
 # ACE-Step 1.5 (StepFun/ACE-Step, MIT) as in ComfyUI's audio_ace_step_1_5 templates: songs with lyrics in 50 languages
 # (Greek is "el") or instrumentals, 10 s to 10 min. Turbo (2B) fits beside Strata; XL (4B) needs the whole card.
 SPECS["ace-music"] = {"unet": "acestep_v1.5_turbo.safetensors", "clips": ("qwen_0.6b_ace15.safetensors", "qwen_1.7b_ace15.safetensors"),
@@ -124,20 +134,22 @@ TOOLS = [
                                                                                        "required": ["prompt"]}},
          **SHARED_PROPS}, "required": ["pictures"]}},
     {"name": "generate_video",
-     "description": "Make a short video clip (1-5 seconds, 24 frames a second) from a text prompt, or bring a picture to life "
-                    "with start_image, with Wan 2.2 in the local ComfyUI. It needs the whole graphics card, so it unloads you, "
+     "description": "Make a short video clip (1-5 seconds) from a text prompt, or bring a picture to life "
+                    "with start_image, with Wan 2.2 in the local ComfyUI. For real motion in a video, make a clip for each shot "
+                    "(a picture first with generate_images, then this with start_image) rather than showing still pictures. It needs the whole graphics card, so it unloads you, "
                     "the chat model, while it works: several minutes. Describe the scene, the motion and the camera in English, "
                     "e.g. \"slow dolly forward through a cozy reading room, lamp light flickering, dust in the light\". The reply "
                     "names the MP4 and shows a few frames; give path to save it into the project, and put it on a video timeline "
                     "with the video tools to edit it.",
      "inputSchema": {"type": "object", "properties": {
+         "model": {"type": "string", "enum": list(VIDEO_MODELS), "description": "Only when the user asks for one. wan-14b (Wan 2.2 14B: much better motion, from a start_image only) is used for a clip from a picture when installed; wan-5b also makes clips from text"},
          "prompt": {"type": "string", "description": "What happens in the clip, the motion and the camera"},
          "negative_prompt": {"type": "string", "description": "What to avoid; a good default is used when left out"},
          "seconds": {"type": "number", "description": "1 to 5; default 5"},
          "size": {"type": "string", "enum": list(VIDEO_SIZES), "description": "Default 1280x704 (landscape); 704x1280 is portrait; smaller sizes are faster"},
          "start_image": {"type": "string", "description": "Full path of a picture to start from (picture to video)"},
          "path": {"type": "string", "description": "Full path ending in .mp4 to copy the clip into the project, ready for a video timeline"},
-         "steps": {"type": "integer", "description": "1-50; default 20"},
+         "steps": {"type": "integer", "description": "wan-5b 1-50, default 20; wan-14b 2-12, default 4"},
          "seed": {"type": "integer", "description": "Repeatable result; random when left out"}},
          "required": ["prompt"]}},
     {"name": "generate_music",
@@ -226,7 +238,13 @@ def missing(model, cache=None):
     for key, node, field in (("unet", "UNETLoader", "unet_name"), ("clip", "CLIPLoader", "clip_name"), ("vae", "VAELoader", "vae_name")):
         if key not in cache:
             cache[key] = choices(node, field)
-    return [spec[key] for key in ("unet", "clip", "vae") if spec[key] not in cache[key]]
+    lacking = [spec[key] for key in ("unet", "clip", "vae") if spec[key] not in cache[key]]
+    if spec.get("unet_low"):
+        if "lora" not in cache:
+            cache["lora"] = choices("LoraLoaderModelOnly", "lora_name")
+        lacking += [spec["unet_low"]] if spec["unet_low"] not in cache["unet"] else []
+        lacking += [spec[k] for k in ("lora", "lora_low") if spec[k] not in cache["lora"]]
+    return lacking
 
 
 def chosen_default():
@@ -347,11 +365,36 @@ def upload_image(path):
         raise Failure(f"could not give ComfyUI the picture ({exc})") from None
 
 
+def video_choice(args):
+    """(model, why): the one asked for; else the user's default from Studio; else wan-14b for a clip from a picture when it is
+    installed, else wan-5b (Wan 2.2 14B makes clips only from a picture)."""
+    asked = args.get("model")
+    if asked is not None:
+        if asked not in VIDEO_MODELS:
+            raise Failure(f"model must be one of {', '.join(VIDEO_MODELS)}")
+        if asked == "wan-14b" and not args.get("start_image"):
+            raise Failure("wan-14b makes a clip from a picture: give start_image (make the picture first with generate_images), or use wan-5b")
+        return asked, "asked for"
+    try:
+        with open(SETTINGS, encoding="utf-8") as fh:
+            chosen = json.load(fh).get("video_model")
+    except (OSError, ValueError, AttributeError):
+        chosen = None
+    if chosen in VIDEO_MODELS and (chosen != "wan-14b" or args.get("start_image")):
+        return chosen, "the user's default"
+    if args.get("start_image") and not missing("wan-14b"):
+        return "wan-14b", "the default for a clip from a picture"
+    return "wan-5b", "the default"
+
+
 def video_workflow(args):
-    """("wan-video", graph, settings line) for one clip."""
+    """(model, graph, settings line) for one clip."""
     prompt = args.get("prompt")
     if not isinstance(prompt, str) or not prompt.strip():
         raise Failure("prompt is required")
+    model, why = video_choice(args)
+    if model == "wan-14b":
+        return video_workflow_14b(args, why)
     spec = SPECS["wan-video"]
     lacking = missing("wan-video")
     if lacking:
@@ -387,7 +430,54 @@ def video_workflow(args):
         graph["56"] = {"class_type": "LoadImage", "inputs": {"image": upload_image(args["start_image"])}}
         latent["start_image"] = ["56", 0]
         start = ", from " + os.path.basename(args["start_image"])
-    return "wan-video", graph, f"wan-video, {size}, {frames} frames ({frames / VIDEO_FPS:.1f} s), {steps} steps, seed {seed}{start}"
+    return "wan-video", graph, f"wan-5b (Wan 2.2 5B, {why}), {size}, {frames} frames ({frames / VIDEO_FPS:.1f} s), {steps} steps, seed {seed}{start}"
+
+
+def video_workflow_14b(args, why):
+    """Wan 2.2 I2V-A14B with LightX2V: 4 steps, the high-noise expert for steps 0-2 and the low-noise one for 2-4, cfg 1."""
+    spec = SPECS["wan-14b"]
+    lacking = missing("wan-14b")
+    if lacking:
+        raise Failure(f"Wan 2.2 14B is not installed in ComfyUI (missing {', '.join(lacking)}); use model wan-5b")
+    size = args.get("size") or "1280x704"
+    if size not in VIDEO_SIZES:
+        raise Failure(f"size must be one of {', '.join(VIDEO_SIZES)}")
+    width, height = (int(n) for n in size.split("x"))
+    fps = spec["fps"]
+    seconds = number(args, "seconds", 5, 1, 5, float)
+    frames = int(round(seconds * fps / 4)) * 4 + 1                 # Wan takes 4n+1 frames
+    steps = number(args, "steps", spec["steps"], 2, 12)
+    switch = max(1, steps // 2)
+    seed = number(args, "seed", random.randrange(2 ** 32), 0, 2 ** 63 - 1)
+    graph = {
+        "37": {"class_type": "UNETLoader", "inputs": {"unet_name": spec["unet"], "weight_dtype": "default"}},
+        "56": {"class_type": "UNETLoader", "inputs": {"unet_name": spec["unet_low"], "weight_dtype": "default"}},
+        "91": {"class_type": "LoraLoaderModelOnly", "inputs": {"model": ["37", 0], "lora_name": spec["lora"], "strength_model": 1.0}},
+        "92": {"class_type": "LoraLoaderModelOnly", "inputs": {"model": ["56", 0], "lora_name": spec["lora_low"], "strength_model": 1.0}},
+        "54": {"class_type": "ModelSamplingSD3", "inputs": {"model": ["91", 0], "shift": 5.0}},
+        "55": {"class_type": "ModelSamplingSD3", "inputs": {"model": ["92", 0], "shift": 5.0}},
+        "38": {"class_type": "CLIPLoader", "inputs": {"clip_name": spec["clip"], "type": spec["clip_type"], "device": "default"}},
+        "39": {"class_type": "VAELoader", "inputs": {"vae_name": spec["vae"]}},
+        "6": {"class_type": "CLIPTextEncode", "inputs": {"text": args["prompt"].strip(), "clip": ["38", 0]}},
+        "7": {"class_type": "CLIPTextEncode", "inputs": {"text": (args.get("negative_prompt") or WAN_NEGATIVE).strip(), "clip": ["38", 0]}},
+        "52": {"class_type": "LoadImage", "inputs": {"image": upload_image(args["start_image"])}},
+        "50": {"class_type": "WanImageToVideo", "inputs": {"positive": ["6", 0], "negative": ["7", 0], "vae": ["39", 0], "start_image": ["52", 0],
+                                                          "width": width, "height": height, "length": frames, "batch_size": 1}},
+        "57": {"class_type": "KSamplerAdvanced", "inputs": {"model": ["54", 0], "add_noise": "enable", "noise_seed": seed, "steps": steps,
+                                                            "cfg": spec["cfg"], "sampler_name": spec["sampler"], "scheduler": "simple",
+                                                            "positive": ["50", 0], "negative": ["50", 1], "latent_image": ["50", 2],
+                                                            "start_at_step": 0, "end_at_step": switch, "return_with_leftover_noise": "enable"}},
+        "58": {"class_type": "KSamplerAdvanced", "inputs": {"model": ["55", 0], "add_noise": "disable", "noise_seed": 0, "steps": steps,
+                                                            "cfg": spec["cfg"], "sampler_name": spec["sampler"], "scheduler": "simple",
+                                                            "positive": ["50", 0], "negative": ["50", 1], "latent_image": ["57", 0],
+                                                            "start_at_step": switch, "end_at_step": 10000, "return_with_leftover_noise": "disable"}},
+        "8": {"class_type": "VAEDecodeTiled", "inputs": {"samples": ["58", 0], "vae": ["39", 0], "tile_size": 256, "overlap": 64,
+                                                          "temporal_size": 32, "temporal_overlap": 8}},
+        "60": {"class_type": "CreateVideo", "inputs": {"images": ["8", 0], "fps": fps}},
+        "61": {"class_type": "SaveVideo", "inputs": {"video": ["60", 0], "filename_prefix": "video/studio", "format": "mp4", "codec": "h264"}},
+    }
+    return "wan-14b", graph, (f"wan-14b (Wan 2.2 I2V-A14B with LightX2V, {why}), {size}, {frames} frames ({frames / fps:.1f} s at {fps} fps), "
+                              f"{steps} steps, seed {seed}, from {os.path.basename(args['start_image'])}")
 
 
 def music_choice(args):
@@ -803,8 +893,11 @@ def call(name, args):
         lines.append(f"heartmula (generate_music model heartmula, HeartMuLa-oss-3B): {heart}")
         lines.append(f"The user's music default: {music_choice({})[0]}")
         lacking = missing("wan-video", cache)
-        lines.append("wan-video (generate_video): " + ("installed" if not lacking else f"not installed (missing {', '.join(lacking)})")
+        lines.append("wan-5b (generate_video, Wan 2.2 5B, from text or a picture): " + ("installed" if not lacking else f"not installed (missing {', '.join(lacking)})")
                      + " (unloads the chat model while it works)")
+        lacking = missing("wan-14b", cache)
+        lines.append("wan-14b (generate_video, Wan 2.2 14B with LightX2V, from a picture, better motion): "
+                     + ("installed" if not lacking else f"not installed (missing {', '.join(lacking)})") + " (unloads the chat model while it works)")
         chosen = chosen_default()
         lines.append(f"The user's default: {'chosen by style (sdxl for painted and drawn styles)' if chosen == 'auto' else chosen}")
         lines.append("sdxl checkpoints: " + (", ".join(checkpoints()) or "none"))

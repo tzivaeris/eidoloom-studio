@@ -4762,12 +4762,18 @@ def test_comfyui_mcp():
                 node = path.path.rsplit("/", 1)[1]
                 files = ["acestep_v1.5_turbo.safetensors", "acestep_v1.5_xl_turbo_bf16.safetensors"] if node == "UNETLoader" else ["ace_1.5_vae.safetensors"]
                 self.reply({node: {"input": {"required": {"unet_name" if node == "UNETLoader" else "vae_name": [files]}}}})
+            elif path.path == "/object_info/LoraLoaderModelOnly":
+                self.reply({"LoraLoaderModelOnly": {"input": {"required": {"lora_name": [[
+                    "wan2.2_i2v_A14b_high_noise_lora_rank64_lightx2v_4step_1022.safetensors",
+                    "wan2.2_i2v_A14b_low_noise_lora_rank64_lightx2v_4step_1022.safetensors"] if seen.get("wan14") else []]}}}})
             elif path.path.startswith("/object_info/"):
                 node = path.path.rsplit("/", 1)[1]
                 field, zfile, qfile, wfile = {"UNETLoader": ("unet_name", "z_image_turbo_int8_convrot.safetensors", "qwen_image_2512_fp8_e4m3fn.safetensors", "wan2.2_ti2v_5B_fp16.safetensors"),
                                               "CLIPLoader": ("clip_name", "qwen_3_4b_fp8_mixed.safetensors", "qwen_2.5_vl_7b_fp8_scaled.safetensors", "umt5_xxl_fp8_e4m3fn_scaled.safetensors"),
                                               "VAELoader": ("vae_name", "ae.safetensors", "qwen_image_vae.safetensors", "wan2.2_vae.safetensors")}[node]
-                self.reply({node: {"input": {"required": {field: [[zfile] * seen["zimage"] + [qfile] * seen["qwen"] + [wfile] * seen["wan"]]}}}})
+                extra = {"UNETLoader": ["wan2.2_i2v_high_noise_14B_fp8_scaled.safetensors", "wan2.2_i2v_low_noise_14B_fp8_scaled.safetensors"],
+                         "VAELoader": ["wan_2.1_vae.safetensors"]}.get(node, []) if seen.get("wan14") else []
+                self.reply({node: {"input": {"required": {field: [[zfile] * seen["zimage"] + [qfile] * seen["qwen"] + [wfile] * seen["wan"] + extra]}}}})
             elif path.path == "/api/strata/status":         # the Strata gateway, for swap mode
                 self.reply({"running": seen["strata"], "server_processes": [{"pid": 1}] if seen["strata"] else [], "lifecycle": {"active_requests": seen["busy"]},
                             "subagent_pool": {"active": {"pool_mib": seen.get("pool", 9216)}}})
@@ -5058,6 +5064,25 @@ def test_comfyui_mcp():
           and v2["55"]["inputs"]["length"] == 49 and (v2["55"]["inputs"]["width"], v2["55"]["inputs"]["height"]) == (704, 1280)
           and seen["uploads"] and seen["uploads"][0].startswith("multipart/form-data"), v2["55"])
     check("a start picture outside the allowed folders is refused", clip[2]["isError"] and "start_image must be a full path inside" in clip[2]["content"][0]["text"])
+    # Wan 2.2 I2V-A14B with LightX2V (2026-12-02): taken for a clip from a picture once installed; text alone stays on the 5B model.
+    seen["wan14"] = True
+    os.environ["COMFYUI_FILE_ROOTS"] = os.path.dirname(settings)
+    try:
+        clips = swap_run(("generate_video", {"prompt": "the cat turns its head", "start_image": start_png, "size": "832x480"}),
+                         ("generate_video", {"prompt": "waves on the shore"}),
+                         ("generate_video", {"prompt": "x", "model": "wan-14b"}))
+    finally:
+        os.environ.pop("COMFYUI_FILE_ROOTS", None)
+    g14, g5 = seen["graphs"][-2], seen["graphs"][-1]          # the refused call makes no graph
+    check("a clip from a picture uses Wan 2.2 14B with LightX2V: two experts, 4 steps split 2+2, cfg 1, 81 frames at 16 fps",
+          g14["50"]["class_type"] == "WanImageToVideo" and g14["50"]["inputs"]["length"] == 81
+          and (g14["50"]["inputs"]["width"], g14["50"]["inputs"]["height"]) == (832, 480)
+          and g14["37"]["inputs"]["unet_name"].startswith("wan2.2_i2v_high") and g14["56"]["inputs"]["unet_name"].startswith("wan2.2_i2v_low")
+          and "lightx2v" in g14["91"]["inputs"]["lora_name"] and "lightx2v" in g14["92"]["inputs"]["lora_name"]
+          and (g14["57"]["inputs"]["end_at_step"], g14["58"]["inputs"]["start_at_step"], g14["57"]["inputs"]["steps"], g14["57"]["inputs"]["cfg"]) == (2, 2, 4, 1.0)
+          and g14["60"]["inputs"]["fps"] == 16 and "wan-14b" in clips[0]["content"][0]["text"] + json.dumps(clips[0]["content"]), g14.get("50"))
+    check("a clip from text alone stays on Wan 2.2 5B", g5["55"]["class_type"] == "Wan22ImageToVideoLatent")
+    check("asking for wan-14b without a picture says to make the picture first", clips[2]["isError"] and "give start_image" in clips[2]["content"][0]["text"], clips[2])
 
 
 def test_memory_residents():

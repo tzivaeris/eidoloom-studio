@@ -319,6 +319,10 @@ def catalog(root, data_dir):
         {"id": "wan-video", "group": "engines", "name": "Video clips (Wan 2.2 5B)", "engine": True, "extra": True, "after": ["comfyui"],
          "what": "Short video clips from text or a picture (generate_video), using the whole card.",
          "gpu_gb": 20, "files": COMFY_FILES["wan-video"], "download": mb(COMFY_FILES["wan-video"]), "disk": mb(COMFY_FILES["wan-video"])},
+        {"id": "wan-video-14b", "group": "engines", "name": "Video clips, better motion (Wan 2.2 14B + LightX2V)", "engine": True, "extra": True,
+         "after": ["wan-video"],
+         "what": "Clips from a picture with much better motion: Wan 2.2's two 14B experts with LightX2V's 4-step LoRAs (generate_video picks it for a clip from a picture), using the whole card.",
+         "gpu_gb": 20, "files": COMFY_FILES["wan-video-14b"], "download": mb(COMFY_FILES["wan-video-14b"]), "disk": mb(COMFY_FILES["wan-video-14b"])},
         {"id": "ace-music-xl", "group": "engines", "name": "Music, best quality (ACE-Step 1.5 XL)", "engine": True, "extra": True, "after": ["ace-music"],
          "what": "The 4B music model for quality: best, using the whole card.",
          "gpu_gb": 20, "files": COMFY_FILES["ace-music-xl"], "download": mb(COMFY_FILES["ace-music-xl"]), "disk": mb(COMFY_FILES["ace-music-xl"])},
@@ -359,6 +363,19 @@ COMFY_FILES = {
         _f(_W22, _W22_REV, "split_files/diffusion_models/wan2.2_ti2v_5B_fp16.safetensors", 9999658848, "456f901338bd9eadbded3828b819109a9b68e8a525ca5cf8d0049a69fcfeca1e", "diffusion_models"),
         _f(_W21, _W21_REV, "split_files/text_encoders/umt5_xxl_fp8_e4m3fn_scaled.safetensors", 6735906897, "c3355d30191f1f066b26d93fba017ae9809dce6c627dda5f6a66eaa651204f68", "text_encoders"),
         _f(_W22, _W22_REV, "split_files/vae/wan2.2_vae.safetensors", 1409400960, "e40321bd36b9709991dae2530eb4ac303dd168276980d3e9bc4b6e2b75fed156", "vae")],
+    # Wan 2.2 I2V-A14B fp8 (Comfy-Org's repack) and LightX2V's 4-step distill LoRAs (Apache 2.0), 2026-12-02; the text encoder
+    # is the 5B item's (after), so it is not listed twice.
+    "wan-video-14b": [
+        _f(_W22, "5df3a4a3ed0628002308022198249dbbbd045d09", "split_files/diffusion_models/wan2.2_i2v_high_noise_14B_fp8_scaled.safetensors", 14294742832,
+           "6122e79d55e0f235698d11d657f3b196c5273c830da00b2b013c5a048d5e6a42", "diffusion_models"),
+        _f(_W22, "5df3a4a3ed0628002308022198249dbbbd045d09", "split_files/diffusion_models/wan2.2_i2v_low_noise_14B_fp8_scaled.safetensors", 14294742832,
+           "5471a457b6ac404202a5fbe6c11595a3d5641fc766b00f38763f72303fffc21e", "diffusion_models"),
+        _f(_W22, "5df3a4a3ed0628002308022198249dbbbd045d09", "split_files/vae/wan_2.1_vae.safetensors", 253815318,
+           "2fc39d31359a4b0a64f55876d8ff7fa8d780956ae2cb13463b0223e15148976b", "vae"),
+        _f("lightx2v/Wan2.2-Distill-Loras", "57adea585d1d21085e2dfc91ce3c7b646cdd9345", "wan2.2_i2v_A14b_high_noise_lora_rank64_lightx2v_4step_1022.safetensors",
+           634645944, "887c3bdeb74e83859c920438e16ca31f39ab18ce189abc5f0e36f8348c5bbb19", "loras"),
+        _f("lightx2v/Wan2.2-Distill-Loras", "57adea585d1d21085e2dfc91ce3c7b646cdd9345", "wan2.2_i2v_A14b_low_noise_lora_rank64_lightx2v_4step_1022.safetensors",
+           739472104, "8833bd4fd7c8eabebf0bc8ee5cfaf47f4f310ce116928a02c1adf8941dd4b0f1", "loras")],
     "ace-music": [
         _f(_ACE, _ACE_REV, "split_files/diffusion_models/acestep_v1.5_turbo.safetensors", 4787825604, "3f6e0797fad420a39bd33979eb6e840e30989e34a3794e843d23b60ec6e422d7", "diffusion_models"),
         _f(_ACE, _ACE_REV, "split_files/text_encoders/qwen_0.6b_ace15.safetensors", 1191588248, "fd4590c82153b8ddb67e15a2e7aaa8afa8b83a858c8a9b82a4831063156aa7a7", "text_encoders"),
