@@ -13056,6 +13056,39 @@ def goal_next(run, reason, summary):
     goal = run.session.get("goal")
     if not isinstance(goal, dict) or goal.get("state") != "active" or run.stop:
         return False
+    made = getattr(run, "files_made", 0) + len(getattr(run, "command_made", None) or ())
+    if reason == "stuck" and not (goal.get("stuck_streak", 0) >= 1 and made == goal.get("stuck_made")) \
+            and goal.get("rounds", 0) < (goal.get("max_rounds") or APP.cfg.get("goal_max_rounds", 20)):
+        # A goal round that got stuck goes on once in a new round with a note on what it repeated and where its plan stands
+        # (2026-12-02: Inkling's island goal stopped three times on re-checking work that was done, and a one-line
+        # "that is fine, go on to the next step" freed it each time). Stuck twice with nothing made between: paused, below.
+        goal["stuck_streak"] = goal.get("stuck_streak", 0) + 1 if made == goal.get("stuck_made") else 1
+        goal["stuck_made"] = made
+        goal["rounds"] = goal.get("rounds", 0) + 1
+        goal["why"] = ""
+        log = run.__dict__.get("loop_log") or []
+        last_call = log[-1][0] if log else ""
+        step = next((st for _, st, _ in reversed(log) if st), None)
+        plan = getattr(run, "plan", None) or []
+        where = ""
+        if step and plan:
+            where = f" You are on step {step} of {len(plan)} of your plan (\u201c{plan[step - 1]}\u201d)" if step <= len(plan) else ""
+            if where and step < len(plan):
+                where += f"; if it is done, go on to step {step + 1} (\u201c{plan[step]}\u201d)"
+            where += "." if where else ""
+        repeated = f" (`{last_call}`)" if last_call else ""
+        run.session["messages"].append({"role": "user", "content": (
+            f"Studio note: the last round stopped because {getattr(run, 'stuck', '') or 'it went in circles'}{repeated}. What you were "
+            f"checking is done or cannot be settled that way: do not run that call again.{where} The goal is not reached yet "
+            f"(round {goal['rounds']}). {goal_reminder(goal)}\nCarry on with the next piece of real work. When it is fully reached, "
+            f"{goal_end_words(is_codex(run.model))}; if you need the user, reply with BLOCKED: and what you need.")})
+        run.turns, run.repeats, run.fail_streak, run.plan_calls = 0, 0, 0, 0
+        run.guard_noted = {}
+        run.stuck = None
+        guard_event(run, "recovered", "turn_guard", "goal_round_after_stuck", lapse=False)
+        run.emit("goal", **goal_public(goal))
+        save_session(run.session)
+        return True
     if reason not in ("answered", "finished", "max_turns"):
         # A round that ended on the turn guard or an error leaves the goal paused with the reason, never "active" with nothing
         # working (2026-12-02: an improvement goal ended stuck and showed Goal: working until someone looked).
@@ -13080,6 +13113,7 @@ def goal_next(run, reason, summary):
     else:
         goal["rounds"] = goal.get("rounds", 0) + 1
         goal["why"] = ""
+        goal.pop("stuck_streak", None)
         # A round that used up its turns goes on too (2026-12-02: Inkling's island goal stopped at 200 turns in its first round,
         # and the goal stayed active with nothing working); rounds stay the limit.
         used = (f"you used all {APP.cfg['max_turns']} steps of this round, and " if reason == "max_turns" else "")

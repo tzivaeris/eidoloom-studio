@@ -30,7 +30,7 @@ Special cases:
   - "look quietly": lists, reads README.md and searches with no words between the calls, then edits README.md and finishes
   - "reach the goal": works a round, finishes without the goal, then finishes with GOAL COMPLETE after Studio's goal note;
     "goal blocked" answers BLOCKED; "goal forever" finishes every round without reaching it; "goal long round" uses up a
-    round's turns, then completes; "goal stuck" repeats one failing call
+    round's turns, then completes; "goal stuck" repeats one failing call; "goal stuck then works" finishes after Studio's note
   - "use my tools": calls user__shout with input "hi; rm -rf x", then user__house_rules, then finishes with what they returned
   - "insist with its uses": a rejected edit, then a larger edit holding it
   - "insist around the constant (rewritten | alone | renamed | other way)": a rejected constant, then the same constant with its uses
@@ -247,6 +247,8 @@ def plan(req):
         # "goal long round": the first round never finishes, so it ends on max_turns; the next one completes the goal.
         # "goal stuck": the same failing call again and again, so the turn guard stops it.
         later = [str(m.get("content", "")) for m in messages[idx + 1:] if m.get("role") == "user"]
+        if "goal stuck then works" in user_text.lower() and any("the last round stopped because" in t for t in later):
+            return "", "Done.", ("finish", {"summary": "GOAL COMPLETE: moved on after the note."})
         if "goal stuck" in user_text.lower():
             return "", "Reading.", ("read_file", {"path": "no-such-file.txt"})
         if any("steps of this round" in t for t in later):

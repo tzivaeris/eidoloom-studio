@@ -2629,10 +2629,19 @@ def test_goal(c, projects, gw_port):
     check("a goal round that uses up its turns goes on to the next round, saying so, and can still finish",
           events[-1]["reason"] == "finished" and events[-1]["goal"]["state"] == "done" and len(notes) == 1
           and notes[0].startswith("Studio note: you used all 10 steps of this round, and the goal is not reached yet (round 1)"), (events[-1].get("goal"), notes[:1]))
-    _, events = goal_run("Please goal stuck")
-    check("a goal round that ends stuck pauses the goal and says why, rather than staying active",
-          events[-1]["reason"] == "stuck" and events[-1]["goal"]["state"] == "paused" and events[-1]["goal"]["why"].startswith("The agent got stuck:"),
-          events[-1].get("goal"))
+    sid6, events = goal_run("Please goal stuck then works")
+    stored = json.load(open(os.path.join(projects, "..", "app", "data", "sessions", sid6 + ".json")))
+    notes = [m["content"] for m in stored["messages"] if m.get("role") == "user" and "the last round stopped because" in str(m.get("content"))]
+    check("a goal round that gets stuck goes on in a new round, told what it repeated not to run again, and can finish",
+          events[-1]["reason"] == "finished" and events[-1]["goal"]["state"] == "done" and len(notes) == 1
+          and "the same call was made" in notes[0] and "(`read_file`)" in notes[0] and "do not run that call again" in notes[0],
+          (events[-1].get("goal"), notes[:1]))
+    sid7, events = goal_run("Please goal stuck")
+    stored = json.load(open(os.path.join(projects, "..", "app", "data", "sessions", sid7 + ".json")))
+    notes = [m for m in stored["messages"] if m.get("role") == "user" and "the last round stopped because" in str(m.get("content"))]
+    check("stuck again with nothing made in between, the goal pauses and says why, rather than going round forever",
+          events[-1]["reason"] == "stuck" and events[-1]["goal"]["state"] == "paused" and events[-1]["goal"]["why"].startswith("The agent got stuck:")
+          and len(notes) == 1, (events[-1].get("goal"), len(notes)))
     check("a round limit outside 1 to 100 is refused", c.post("/api/agent/send", {"session": c.post("/api/agent/sessions", {"ws": ws})[1]["id"], "ws": ws, "message": "x",
           "model": "quartz:strata", "goal": True, "goal_rounds": 500})[0] == 400)
     r = c.post("/api/agent/goal", {"ws": ws, "id": sid3, "action": "edit", "text": "Better goal", "goal_parts": {"goal": "Better goal"}, "goal_rounds": 7})[1]
