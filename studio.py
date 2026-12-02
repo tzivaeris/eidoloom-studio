@@ -12972,10 +12972,19 @@ def goal_codex_spent(goal):
 def goal_next(run, reason, summary):
     """After a run's answer: True when it goes on with its goal, with a note added. Updates the goal's state."""
     goal = run.session.get("goal")
-    if not isinstance(goal, dict) or goal.get("state") != "active" or run.stop or reason not in ("answered", "finished"):
+    if not isinstance(goal, dict) or goal.get("state") != "active" or run.stop:
         return False
-    last = summary if reason == "finished" else next((m.get("content") for m in reversed(run.session["messages"])
-                                                      if m.get("role") == "assistant" and isinstance(m.get("content"), str)), "")
+    if reason not in ("answered", "finished", "max_turns"):
+        # A round that ended on the turn guard or an error leaves the goal paused with the reason, never "active" with nothing
+        # working (2026-12-02: an improvement goal ended stuck and showed Goal: working until someone looked).
+        why = {"stuck": f"The agent got stuck: {getattr(run, 'stuck', '') or 'the same failing step again and again'}."}.get(
+            reason, f"The round ended before the goal was reached ({reason}).")
+        goal.update(state="paused", why=(why + " Resume to let it try again.")[:500])
+        run.emit("goal", **goal_public(goal))
+        save_session(run.session)
+        return False
+    last = "" if reason == "max_turns" else summary if reason == "finished" else next(
+        (m.get("content") for m in reversed(run.session["messages"]) if m.get("role") == "assistant" and isinstance(m.get("content"), str)), "")
     blocked = GOAL_BLOCKED_RE.match(last or "")
     codex = is_codex(run.model)
     if GOAL_DONE_RE.match(last or "") and (reason == "finished" or codex):
@@ -12989,7 +12998,10 @@ def goal_next(run, reason, summary):
     else:
         goal["rounds"] = goal.get("rounds", 0) + 1
         goal["why"] = ""
-        run.session["messages"].append({"role": "user", "content": f"Studio note: the goal is not reached yet (round {goal['rounds']}). "
+        # A round that used up its turns goes on too (2026-12-02: Inkling's island goal stopped at 200 turns in its first round,
+        # and the goal stayed active with nothing working); rounds stay the limit.
+        used = (f"you used all {APP.cfg['max_turns']} steps of this round, and " if reason == "max_turns" else "")
+        run.session["messages"].append({"role": "user", "content": f"Studio note: {used}the goal is not reached yet (round {goal['rounds']}). "
                                         f"{goal_reminder(goal)}\nCarry on. When it is fully reached, {goal_end_words(codex)}; "
                                         "if you need the user, reply with BLOCKED: and what you need."})
         run.turns = 0

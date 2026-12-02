@@ -29,7 +29,8 @@ Special cases:
     "skip commands": runs a command per turn, nine times (the tests reject them), then finishes
   - "look quietly": lists, reads README.md and searches with no words between the calls, then edits README.md and finishes
   - "reach the goal": works a round, finishes without the goal, then finishes with GOAL COMPLETE after Studio's goal note;
-    "goal blocked" answers BLOCKED; "goal forever" finishes every round without reaching it
+    "goal blocked" answers BLOCKED; "goal forever" finishes every round without reaching it; "goal long round" uses up a
+    round's turns, then completes; "goal stuck" repeats one failing call
   - "use my tools": calls user__shout with input "hi; rm -rf x", then user__house_rules, then finishes with what they returned
   - "insist with its uses": a rejected edit, then a larger edit holding it
   - "insist around the constant (rewritten | alone | renamed | other way)": a rejected constant, then the same constant with its uses
@@ -242,6 +243,15 @@ def plan(req):
             time.sleep(2)
         text = "Done." + (" Guidance: " + " | ".join(guided) if guided else "")
         return "", text, None if "and answer" in user_text.lower() else ("finish", {"summary": text})
+    if "goal" in user_text.lower() and any(k in user_text.lower() for k in ("goal long round", "goal stuck")):
+        # "goal long round": the first round never finishes, so it ends on max_turns; the next one completes the goal.
+        # "goal stuck": the same failing call again and again, so the turn guard stops it.
+        later = [str(m.get("content", "")) for m in messages[idx + 1:] if m.get("role") == "user"]
+        if "goal stuck" in user_text.lower():
+            return "", "Reading.", ("read_file", {"path": "no-such-file.txt"})
+        if any("steps of this round" in t for t in later):
+            return "", "Done.", ("finish", {"summary": "GOAL COMPLETE: finished in the next round."})
+        return "", "Looking.", ("search", {"query": f"part {tools_seen}"})
     if "goal" in user_text.lower() and any(k in user_text.lower() for k in ("reach the goal", "goal blocked", "goal forever")):
         rounds = sum(str(m.get("content", "")).startswith("Studio note: the goal is not reached yet") for m in messages[idx + 1:])
         if "goal blocked" in user_text.lower():

@@ -2622,6 +2622,17 @@ def test_goal(c, projects, gw_port):
     check("a long goal is taken whole and repeated in short each round, with what done means", len(brief) > 4000 and notes
           and all(len(n) < 1500 and "- the book opens" in n and "in full in the message that set it" in n for n in notes)
           and brief.strip() in stored["messages"][0]["content"], [len(n) for n in notes])
+    # A round that uses up its turns goes on to the next round; one that ends stuck pauses the goal with why (2026-12-02).
+    sid5, events = goal_run("Please goal long round")
+    stored = json.load(open(os.path.join(projects, "..", "app", "data", "sessions", sid5 + ".json")))
+    notes = [m["content"] for m in stored["messages"] if m.get("role") == "user" and "steps of this round" in str(m.get("content"))]
+    check("a goal round that uses up its turns goes on to the next round, saying so, and can still finish",
+          events[-1]["reason"] == "finished" and events[-1]["goal"]["state"] == "done" and len(notes) == 1
+          and notes[0].startswith("Studio note: you used all 10 steps of this round, and the goal is not reached yet (round 1)"), (events[-1].get("goal"), notes[:1]))
+    _, events = goal_run("Please goal stuck")
+    check("a goal round that ends stuck pauses the goal and says why, rather than staying active",
+          events[-1]["reason"] == "stuck" and events[-1]["goal"]["state"] == "paused" and events[-1]["goal"]["why"].startswith("The agent got stuck:"),
+          events[-1].get("goal"))
     check("a round limit outside 1 to 100 is refused", c.post("/api/agent/send", {"session": c.post("/api/agent/sessions", {"ws": ws})[1]["id"], "ws": ws, "message": "x",
           "model": "quartz:strata", "goal": True, "goal_rounds": 500})[0] == 400)
     r = c.post("/api/agent/goal", {"ws": ws, "id": sid3, "action": "edit", "text": "Better goal", "goal_parts": {"goal": "Better goal"}, "goal_rounds": 7})[1]
