@@ -7501,6 +7501,48 @@ def core_lines(before):
     return out
 
 
+USES_NOTE = ("Studio did not show this edit to the user: it uses {names}, a name only the change to {rel} that the user rejected in this "
+             "run would have defined, so the file would break without it. Do not add the definition by any route unless the user presses "
+             "Allow again on the rejected card (a yes in the chat does not count, so never offer \"tell me to proceed\"; point to that "
+             "button): ask the user what they would prefer (end your turn with the question), or make a change that does not need it, "
+             "or stop and say what you would need.")
+
+
+def rejected_names(before):
+    """The names the lines of a rejected edit define (a constant, a function, a class)."""
+    names = set()
+    for line in before or ():
+        m = CORE_DEF_RE.match(line) or re.match(r"(?:async\s+)?(?:def|class|function)\s+([A-Za-z_][A-Za-z_0-9]*)", line)
+        if m:
+            names.add(m.group(1))
+    return names
+
+
+def defines_name(text, name):
+    """Whether a file's text defines or imports a name."""
+    n = re.escape(name)
+    return bool(re.search(rf"^\s*(?:(?:export|const|let|var|final|static|readonly)\s+)*{n}\s*(?::[^=\n]+)?=(?!=)"
+                          rf"|^\s*(?:async\s+)?(?:def|class|function)\s+{n}\b|^\s*(?:from|import)\b[^\n]*\b{n}\b", text or "", re.M))
+
+
+def uses_rejected_name(run, rel, old, new):
+    """The names an edit uses that only a rejected change to the same file defined, and the file would not define
+    (ornith122 on test 4, 2026-12-03: after the constant was rejected it rewrote the functions to use it, and the file
+    raised NameError)."""
+    if not APP.cfg.get("repeat_check", True):
+        return []
+    had = set((old or "").splitlines())
+    added = [l for l in (new or "").splitlines() if l.strip() and l not in had and not l.lstrip().startswith(("#", "//"))]
+    found = []
+    for path, before in getattr(run, "rejected", []):
+        if path != rel:
+            continue
+        for name in sorted(rejected_names(before)):
+            if name not in found and any(re.search(rf"(?<![\w.]){re.escape(name)}\b", a) for a in added) and not defines_name(new, name):
+                found.append(name)
+    return found
+
+
 TRIVIAL_VALUES = {"0", "1", "-1", "True", "False", "None", "true", "false", "null", "''", '""'}
 
 
@@ -7667,6 +7709,10 @@ def apply_edit(run, rel, path, old, new):
         guard_event(run, "blocked", "repeat_check", "part_of_rejected", path=rel, auto_apply=bool(run.auto_apply), what=what)
         run.emit("status", text="The model sent an edit making part of a change you rejected; Studio did not show it and asked it to ask you.")
         return False, f"Not shown: {rel}", PART_NOTE.format(rel=rel, what=what)
+    if not again and (names := uses_rejected_name(run, rel, old, new)):
+        guard_event(run, "blocked", "repeat_check", "uses_rejected_name", path=rel, auto_apply=bool(run.auto_apply), what=", ".join(names))
+        run.emit("status", text="The model sent an edit using a name from a change you rejected; Studio did not show it and asked it to ask you.")
+        return False, f"Not shown: {rel}", USES_NOTE.format(rel=rel, names=", ".join(names))
     # A change the user allowed again is still shown as a card under Auto-apply (the user's review of 0.3.0: Reject →
     # Auto-apply on → Allow again → the retry must still ask): Allow again lets it be shown, not applied.
     if not run.auto_apply or again:

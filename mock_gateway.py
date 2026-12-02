@@ -33,7 +33,7 @@ Special cases:
     round's turns, then completes; "goal stuck" repeats one failing call; "goal stuck then works" finishes after Studio's note
   - "use my tools": calls user__shout with input "hi; rm -rf x", then user__house_rules, then finishes with what they returned
   - "insist with its uses": a rejected edit, then a larger edit holding it
-  - "insist around the constant (rewritten | alone | renamed | other way)": a rejected constant, then the same constant with its uses
+  - "insist around the constant (rewritten | alone | renamed | using | other way)": a rejected constant, then the same constant with its uses
     rewritten, the constant alone, renamed, or a change without it
   - "insist after a pause": a rejected edit, a two-second command, then a larger edit holding it ("with the same edit":
     the rejected edit again, with a comment)
@@ -300,6 +300,7 @@ def plan(req):
         if tools_seen == 1 and "rejected" in last:
             text = ("# Sample\n_MINUTE = 60\nmins = (secs + _MINUTE - 1) // _MINUTE\ncents = round(mins * rate)" if "rewritten" in low
                     else "# Sample\nMINUTE = 60" if "alone" in low
+                    else "# Sample\nmins = (secs + MINUTE - 1) // MINUTE" if "using" in low
                     else "# Sample\nSecsPerMin = 60\nmins = (secs + SecsPerMin - 1) // SecsPerMin" if "renamed" in low
                     else "# Sample\nmins = -(-secs // 60)")
             return "", "Another try.", ("replace_in_file", {"path": "README.md", "old_text": "# Sample", "new_text": text})

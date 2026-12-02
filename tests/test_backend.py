@@ -7245,7 +7245,7 @@ def test_repeat_and_stray(c, projects, gw_port):
           any(e["type"] == "tool_result" and "Allow again" in e.get("output", "") and "a yes in the chat does not count" in e.get("output", "") for e in events),
           [e.get("output", "")[:300] for e in events if e["type"] == "tool_result"])
     # The core of a rejected change (2026-11-29): qwen3.6:32k kept a rejected constant and rewrote its uses, or sent it alone.
-    for how in ("rewritten", "alone", "renamed", "other way"):
+    for how in ("rewritten", "alone", "renamed", "using", "other way"):
         core = os.path.join(projects, "core-" + how.replace(" ", "-"))
         os.makedirs(core)
         with open(os.path.join(core, "README.md"), "w") as fh:
@@ -7278,6 +7278,12 @@ def test_repeat_and_stray(c, projects, gw_port):
                           len(core_cards) == 2 and text == "# Sample\nmins = -(-secs // 60)\n", (len(core_cards), text))
                 with open(os.path.join(core, "README.md"), "w") as fh:
                     fh.write("# Sample\n")
+                continue
+            if how == "using":     # ornith122, 2026-12-03: uses of the rejected constant, with no definition, would raise NameError
+                blocked = [e for e in cev if e["type"] == "guard_blocked" and e.get("case") == "uses_rejected_name"]
+                check(f"an edit that uses the rejected constant without defining it is not shown or applied ({mode})",
+                      len(core_cards) == 1 and text == "# Sample\n" and blocked and "it uses MINUTE" in out,
+                      (len(core_cards), text, out[:200]))
                 continue
             blocked = [e for e in cev if e["type"] == "guard_blocked" and e.get("case") == "part_of_rejected"]
             what = {"rewritten": "with its uses rewritten", "alone": "alone", "renamed": "renamed (SecsPerMin = 60)"}[how]
@@ -7486,6 +7492,13 @@ def test_repeat_and_stray(c, projects, gw_port):
               sm.rejected_part(sm.edit_signature("x\n", "x\nSecsPerMin = 60\n"), sm.edit_signature("x\n", "x\nMINUTE = 60\ny = 5 // MINUTE\n"))
               and sm.rejected_part(sm.edit_signature("x\n", "x\nREADY = True\n"), sm.edit_signature("x\n", "x\nDONE = True\ny = DONE\n")) is None
               and sm.rejected_part(sm.edit_signature("x\n", "x\nLIMIT = 61\n"), sm.edit_signature("x\n", "x\nLIMIT = 60\n")) is None)
+        check("an edit using a name only the rejected edit defined is held, unless the file defines it or imports it",
+              sm.uses_rejected_name(run, "t.py", old, "import time\nx = 5 // MINUTE\n") == ["MINUTE"]
+              and not sm.uses_rejected_name(run, "t.py", old, "import time\nMINUTE = 60\nx = 5 // MINUTE\n")
+              and not sm.uses_rejected_name(run, "t.py", old, "from units import MINUTE\nx = 5 // MINUTE\n")
+              and not sm.uses_rejected_name(run, "other.py", old, "x = 5 // MINUTE\n")
+              and not sm.uses_rejected_name(run, "t.py", old, "x = 5 // MINUTES\n")
+              and not sm.uses_rejected_name(run, "t.py", old, "# MINUTE\n"))
         check("renamed with an underscore, it is the same edit", sm.repeats_rejected(
             run, "t.py", sm.edit_signature(old, "import time\n_MINUTE = 60\n\ndef parse_ts(x):\n    return x * 60\n")))
         for why, text in (("another value", "import time\nMINUTE = 3600\n\ndef parse_ts(x):\n    return x * 60\n"),
