@@ -5126,6 +5126,17 @@ def test_engine_release():
             sm.APP.cfg["run_cleanup"] = False
             sm.schedule_cleanup()
             check("and config run_cleanup turns it off", sm.CLEANUP["pending"] is False)
+            # Before Studio starts a local model server, the tools give the card back first (2026-12-02: Inkling 256K started
+            # beside ComfyUI's Z-Image, got 0 of 3072 experts on the card and wrote 16 tokens a second instead of about 55).
+            state.update(loaded=True, busy=None)
+            comfy_seen["free"] = 0
+            sm.APP.active = {}
+            steps = sm.free_tool_memory(wait_s=1, min_held=sm.COMFY_HELD_LIMIT)
+            check("before a local model starts, idle engines unload and a ComfyUI holding memory is asked to free it",
+                  not state["loaded"] and comfy_seen["free"] == 1 and "asked ComfyUI to free its models" in steps, steps)
+            comfy_seen["free"] = 0
+            steps = sm.free_tool_memory(wait_s=1, min_held=2 * 2 ** 30)
+            check("but a ComfyUI holding less than the limit is left alone", comfy_seen["free"] == 0 and not steps, steps)
         finally:
             sm.CLEANUP_WAIT_S, sm.COMFY_RESTART_S = waits
             comfy.shutdown()

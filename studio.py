@@ -3067,6 +3067,8 @@ def strata_ensure(run):
             if run:
                 run.emit("status", text=f"Switching Strata from {st.get('model')} to {run.model}…")
             strata_stop()
+        if APP.cfg.get("local_free_card", True) and free_tool_memory(wait_s=30, min_held=COMFY_HELD_LIMIT) and run:
+            run.emit("status", text=f"Freed the card's memory from the tools before loading {run.model}…")
         strata_start(run.model, run)
 
 
@@ -16634,6 +16636,49 @@ def schedule_cleanup():
     threading.Thread(target=cleanup_main, daemon=True).start()
 
 
+def free_tool_memory(wait_s=0, min_held=0):
+    """Unloads the voice, sound and music engines that are loaded and idle, and asks ComfyUI to free its models when its
+    queue is empty; with wait_s, waits that long for ComfyUI to hold under COMFY_HELD_LIMIT. Returns what it did.
+    Used after the last run (cleanup_main) and before Studio starts a local model server (strata_ensure): on a fresh
+    machine on 2026-12-02 Inkling 256K started while ComfyUI still held Z-Image, got 0 of 3072 experts on the card
+    and wrote 16 tokens a second instead of about 55."""
+    steps = []
+    urls = [u for u in (APP.cfg.get("tool_engines") or []) if isinstance(u, str) and u.startswith("http://127.0.0.1:")]
+    if APP.cfg.get("voice_url") and APP.cfg["voice_url"] not in urls:
+        urls.append(APP.cfg["voice_url"])
+    for url in urls:
+        url = url.rstrip("/")
+        try:
+            with urllib.request.urlopen(url + "/health", timeout=3) as resp:
+                health = json.load(resp)
+        except (OSError, ValueError):
+            continue
+        if health.get("loaded") and not health.get("busy"):
+            try:
+                urllib.request.urlopen(urllib.request.Request(url + "/unload", data=b"{}", headers={"Content-Type": "application/json"},
+                                                              method="POST"), timeout=10).read()
+            except (OSError, ValueError, http.client.HTTPException):
+                pass
+            steps.append(f"unloaded {health.get('engine') or url.rsplit(':', 1)[-1]}")
+    held, idle = comfy_held()
+    if held and held > min_held and idle:
+        try:
+            comfy = APP.cfg["comfyui_url"].rstrip("/")
+            urllib.request.urlopen(urllib.request.Request(comfy + "/free", data=json.dumps({"unload_models": True, "free_memory": True}).encode(),
+                                                          headers={"Content-Type": "application/json"}, method="POST"), timeout=10).read()
+            steps.append("asked ComfyUI to free its models")
+        except (OSError, ValueError, http.client.HTTPException):
+            pass
+    if wait_s and steps and steps[-1] == "asked ComfyUI to free its models":
+        end = time.time() + wait_s
+        while time.time() < end:
+            held, _ = comfy_held()
+            if held is None or held <= COMFY_HELD_LIMIT:
+                break
+            time.sleep(1)
+    return steps
+
+
 def cleanup_main():
     """The failsafe after the last run (2026-11-18, the user's request, after ComfyUI kept 1.15 GB on the card it would not
     free and the voice engine sat beside Strata): 1) the voice, sound and music engines unload and ComfyUI is asked to
@@ -16645,32 +16690,7 @@ def cleanup_main():
         if not studio_idle():
             return
         vram0, ram0, steps = card_vram_used(), ram_available(), []
-        urls = [u for u in (APP.cfg.get("tool_engines") or []) if isinstance(u, str) and u.startswith("http://127.0.0.1:")]
-        if APP.cfg.get("voice_url") and APP.cfg["voice_url"] not in urls:
-            urls.append(APP.cfg["voice_url"])
-        for url in urls:
-            url = url.rstrip("/")
-            try:
-                with urllib.request.urlopen(url + "/health", timeout=3) as resp:
-                    health = json.load(resp)
-            except (OSError, ValueError):
-                continue
-            if health.get("loaded") and not health.get("busy"):
-                try:
-                    urllib.request.urlopen(urllib.request.Request(url + "/unload", data=b"{}", headers={"Content-Type": "application/json"},
-                                                                  method="POST"), timeout=10).read()
-                except (OSError, ValueError, http.client.HTTPException):
-                    pass
-                steps.append(f"unloaded {health.get('engine') or url.rsplit(':', 1)[-1]}")
-        held, idle = comfy_held()
-        if held and idle:
-            try:
-                comfy = APP.cfg["comfyui_url"].rstrip("/")
-                urllib.request.urlopen(urllib.request.Request(comfy + "/free", data=json.dumps({"unload_models": True, "free_memory": True}).encode(),
-                                                              headers={"Content-Type": "application/json"}, method="POST"), timeout=10).read()
-                steps.append("asked ComfyUI to free its models")
-            except (OSError, ValueError, http.client.HTTPException):
-                pass
+        steps += free_tool_memory()
         service = APP.cfg.get("comfyui_service") or ""
         if service and re.fullmatch(r"[\w.@-]+", service):
             time.sleep(COMFY_RESTART_S)
