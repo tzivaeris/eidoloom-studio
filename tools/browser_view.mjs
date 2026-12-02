@@ -79,6 +79,8 @@ rl.on('line', line => {
   const last = queue[queue.length - 1];
   if (m.type === 'mouse' && m.action === 'wheel' && last && last.type === 'mouse' && last.action === 'wheel') {
     last.dx = (last.dx || 0) + (m.dx || 0); last.dy = (last.dy || 0) + (m.dy || 0); last.x = m.x; last.y = m.y;
+  } else if (m.type === 'mouse' && m.action === 'move' && last && last.type === 'mouse' && last.action === 'move') {
+    last.x = m.x; last.y = m.y;                                   // a drag behind the page: only its latest point
   } else queue.push(m);
   if (!working) drain();
 });

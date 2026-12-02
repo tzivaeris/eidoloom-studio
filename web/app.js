@@ -5474,6 +5474,8 @@ function showBrowser(t) {
       const last = outbox[outbox.length - 1];
       if (e.type === 'mouse' && e.action === 'wheel' && last?.type === 'mouse' && last.action === 'wheel') {
         last.dx = (last.dx || 0) + (e.dx || 0); last.dy = (last.dy || 0) + (e.dy || 0); last.x = e.x; last.y = e.y;
+      } else if (e.type === 'mouse' && e.action === 'move' && last?.type === 'mouse' && last.action === 'move') {
+        last.x = e.x; last.y = e.y;                                  // a drag waiting to go: only its latest point
       } else outbox.push({ ...e });
     }
     if (sending) return;
@@ -5522,8 +5524,20 @@ function showBrowser(t) {
   })();
   const at = e => { const r = img.getBoundingClientRect(); return { x: Math.round((e.clientX - r.left) / r.width * size.width), y: Math.round((e.clientY - r.top) / r.height * size.height) }; };
   const buttonOf = e => ['left', 'middle', 'right'][e.button] || 'left';
-  img.addEventListener('mousedown', e => { if (!t.held) return; e.preventDefault(); if (Date.now() - touchAt > 800) kb.focus(); send([{ type: 'mouse', action: 'down', button: buttonOf(e), ...at(e) }]); });
-  img.addEventListener('mouseup', e => { if (!t.held) return; send([{ type: 'mouse', action: 'up', button: buttonOf(e), ...at(e) }]); });
+  // A drag (orbiting a 3D view, a slider, selecting text) sends the moves between press and release, at most one per
+  // frame; without them a drag reached the page as a click (2026-12-02: the island's orbit view would not turn).
+  let pressed = null, moveTimer = null, moveAt = null;
+  const sendMove = () => { moveTimer = null; if (moveAt) send([{ type: 'mouse', action: 'move', ...moveAt }]); moveAt = null; };
+  img.addEventListener('mousedown', e => { if (!t.held) return; e.preventDefault(); if (Date.now() - touchAt > 800) kb.focus(); pressed = buttonOf(e); send([{ type: 'mouse', action: 'down', button: pressed, ...at(e) }]); });
+  const onMove = e => { if (!t.held || !pressed || !pane.contains(img)) return; moveAt = at(e); if (!moveTimer) moveTimer = setTimeout(sendMove, 33); };
+  const onUp = e => {
+    if (!pressed) return;
+    const button = pressed; pressed = null;
+    clearTimeout(moveTimer); sendMove();
+    if (t.held) send([{ type: 'mouse', action: 'up', button, ...at(e) }]);
+  };
+  window.addEventListener('mousemove', onMove);
+  window.addEventListener('mouseup', onUp);
   img.addEventListener('contextmenu', e => { if (t.held) e.preventDefault(); });
   let wheel = 0, wheelAt = null;
   shot.addEventListener('wheel', e => {
@@ -5557,7 +5571,7 @@ function showBrowser(t) {
   kb.addEventListener('input', e => { if (!e.isComposing) flush(); });
   kb.addEventListener('compositionend', flush);
   addr.addEventListener('keydown', e => { if (e.key === 'Enter' && addr.value.trim()) { send([{ type: 'go', url: addr.value.trim() }]); addr.blur(); } });
-  t.stop = () => { alive = false; };
+  t.stop = () => { alive = false; window.removeEventListener('mousemove', onMove); window.removeEventListener('mouseup', onUp); };
 }
 async function liveServersMenu(anchor) {
   if (!S.ws) return;

@@ -1352,10 +1352,14 @@ def test_mcp(tmp, gw_port):
         later = c_get_json(gw_port, "/_mock/requests")["requests"][before:]
         check("the model's next request carries it as an image part", any(r["image_parts"] for r in later[1:]) and not later[0]["image_parts"], [len(r["image_parts"]) for r in later])
         check("in a note after the tool result", any(r["last_user"].startswith("Studio note: the pictures returned by mock · picture are attached.") for r in later[1:]))
+        chars = c.get("/api/model/status")[1].get("stream_chars") or 0
         blind_session = c.post("/api/agent/sessions", {"ws": ws})[1]["id"]
         before = len(c_get_json(gw_port, "/_mock/requests")["requests"])
         blind = run_agent(c, ws, blind_session, 'use mcp mcp__mock__picture {}', model="qwen2.5-coder:3b", on_approval=lambda ev: ("accept", ""))[1]
         out = next(e for e in blind if e["type"] == "tool_result" and e["name"] == "mcp__mock__picture")["output"]
+        called = sum(len(json.dumps(e.get("args") or {})) for e in blind if e["type"] == "tool_call") 
+        check("the speed gauge counts the text of tool calls too (a model writing Blender code showed 9 tok/s at 70-87)",
+              (c.get("/api/model/status")[1].get("stream_chars") or 0) - chars >= 2, (chars, called))
         check("a model that cannot see gets only the description, while the chat still shows the picture",
               "not shown to you" in out and any(e["type"] == "tool_picture" for e in blind)
               and not any(r["image_parts"] for r in c_get_json(gw_port, "/_mock/requests")["requests"][before:]), out)

@@ -10706,6 +10706,10 @@ def stream_completion(run, payload):
                     if name and name != slot["function"]["name"]:
                         slot["function"]["name"] += name
                     slot["function"]["arguments"] += fn.get("arguments") or ""
+                    # Tool calls are written too: the speed gauge counted only chat text, so a model writing Blender code
+                    # in its calls showed 9 tok/s while the engine wrote 70-87 (2026-12-02).
+                    APP.stream_chars += len(fn.get("arguments") or "")
+                    APP.stream_at = time.time()
     except (OSError, http.client.HTTPException) as exc:
         if run.stop:
             raise Stopped()
