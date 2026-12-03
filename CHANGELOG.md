@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+- **Execution safety.** A command's result now names what it left running (a server, a worker) with its process number
+  and port, and before a run ends the agent is reminded of anything still running that its summary does not mention.
+  Commands with effects outside the project ask even with auto-run on, and the card says why: pushing to Git, publishing
+  a package, a deploy or publish script without `--dry-run`, sending data to another server, ssh and scp, `sudo`,
+  changing system services or scheduled commands, ending processes the run did not start, deleting paths outside the
+  project. In a Sandbox without the internet the network ones cannot reach anything and do not ask.
+- **Goals carry on after a restart.** A goal that was working when Studio stopped (a crash, a restart, a power cut)
+  starts again by itself when Studio starts, told that its last step may not have finished.
+- **Local models' context windows count.** A Strata or PolyStrata model's window comes from its profile, so long chats
+  are shortened and summarized in time, and a prompt the engine refuses as too long is summarized and sent again
+  instead of ending the round.
+- **Fixes from an overnight benchmark of Ornith 122B:** an edit that uses a name only a rejected edit defined is held
+  (it left the file broken); words quoted in Studio's own spelling notes are no longer taken as the user's, so the
+  second look still finds them; a model bigger than the graphics card is no longer called short of memory.
+
 ## 0.5.0 (2026-12-02)
 
 - **A local model never runs on the processor unnoticed.** After a model Studio started has loaded, Studio reads how
