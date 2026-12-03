@@ -15425,6 +15425,7 @@ def agent_send(req):
             raise ApiError(400, f"a goal can have at most {MAX_GOAL_CHARS} characters")
         session["goal"] = {"text": message.strip(), "state": "active", "rounds": 0, "why": "", **goal_extras(req)}
         extras = goal_note(message.strip(), codex=is_codex(model)) + extras
+        note_active()             # active_runs.json was written before the goal was set: a restart must know it (resume_goals)
     images = store_images(session["id"], attachments)
     event = {"type": "user", "text": shown if saved_as else message}
     if saved_as:

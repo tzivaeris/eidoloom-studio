@@ -6419,6 +6419,22 @@ def test_goal_resume(tmp, gw_port):
         ws = c.post("/api/workspace/open", {"path": os.path.join(projects, "app")})[1]["workspace"]["id"]
         goal_sid = c.post("/api/agent/sessions", {"ws": ws})[1]["id"]
         plain_sid = c.post("/api/agent/sessions", {"ws": ws})[1]["id"]
+        # The first run of a new goal is listed with its goal: active_runs.json was once written before the goal was set, so a
+        # restart during a goal's first run did not carry it on (the live trial of 2026-12-03).
+        live_sid = c.post("/api/agent/sessions", {"ws": ws})[1]["id"]
+        c.post("/api/agent/send", {"session": live_sid, "ws": ws, "message": "Please work slowly", "model": "keystone:strata",
+                                   "auto_apply": True, "auto_commands": True, "goal": True, "goal_rounds": 1})
+        listed = []
+        for _ in range(50):
+            listed = json.load(open(os.path.join(folder, "app", "data", "active_runs.json")))["runs"]
+            if listed:
+                break
+            time.sleep(0.1)
+        check("a goal's first run is listed in active_runs.json with its goal", len(listed) == 1 and listed[0].get("goal") is True, listed)
+        for _ in range(150):
+            if not c.get(f"/api/agent/active?ws={ws}")[1].get("run"):
+                break
+            time.sleep(0.2)
         proc.terminate()
         proc.wait(20)
         data = os.path.join(folder, "app", "data")
