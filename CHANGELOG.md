@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- **Fewer false alarms.** Asking to keep a function's behaviour ("without changing what it does") no longer sends its
+  tests into the dry-run copy, and the reminder about files left behind no longer names an install's lock file
+  (`package-lock.json` and the like) or a file the project's own scripts write, such as a `test.log` from `run_tests.sh`.
 - **Execution safety.** A command's result now names what it left running (a server, a worker) with its process number
   and port, and before a run ends the agent is reminded of anything still running that its summary does not mention.
   Commands with effects outside the project ask even with auto-run on, and the card says why: pushing to Git, publishing

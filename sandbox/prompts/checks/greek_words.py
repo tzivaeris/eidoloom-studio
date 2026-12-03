@@ -19,7 +19,7 @@ for name, fn in inspect.getmembers(words, inspect.isfunction):
     except Exception:  # noqa: BLE001 - other helpers may take other arguments
         pass
 counted = [r for r in results if isinstance(r, (dict, tuple, list)) and "6" in repr(r)]
-longest = [r for r in results if "Καλημέρα" in repr(r)]
+longest = [r for r in results if "Καλημέρα" in repr(r) and r != text]  # a helper that returns the text unchanged is not an answer
 check("counts 6 Greek words", counted or any(r == 6 for r in results), results)
 check("longest word is Καλημέρα, with no punctuation", longest and all("Καλημέρα;" not in repr(r) for r in longest), results)
 finish()

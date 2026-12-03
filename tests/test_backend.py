@@ -2649,7 +2649,7 @@ def test_goal(c, projects, gw_port):
     # The engine refuses a prompt that does not fit its window (Ornith's goal, 2026-12-03): Studio shortens and summarizes
     # the chat once and tries again, rather than ending the round on three refusals.
     sid8 = c.post("/api/agent/sessions", {"ws": ws})[1]["id"]
-    run = c.post("/api/agent/send", {"session": sid8, "ws": ws, "message": "Please do this, too long once", "model": "keystone:strata",
+    run = c.post("/api/agent/send", {"session": sid8, "ws": ws, "message": "Please do this, too long once", "model": "quartz:strata",
                                      "auto_apply": True, "auto_commands": True})[1]["run"]
     events = [ev for _, ev in c.sse(f"/api/agent/stream?run={run}", timeout=90)]
     stored = json.load(open(os.path.join(projects, "..", "app", "data", "sessions", sid8 + ".json")))
@@ -5192,7 +5192,7 @@ def test_goal_held_finish():
         sm.APP = types.SimpleNamespace(cfg={"goal_max_rounds": 20, "max_turns": 40, "goal_compact_tokens": 0})
         sm.save_session = lambda session: None
         def make(claimed):
-            run = types.SimpleNamespace(model="keystone:strata", stop=False, files_made=1, command_made=set(), emit=lambda *a, **k: None,
+            run = types.SimpleNamespace(model="quartz:strata", stop=False, files_made=1, command_made=set(), emit=lambda *a, **k: None,
                                         session={"goal": {"text": "Build it", "state": "active", "rounds": 0},
                                                  "messages": [{"role": "assistant", "content": "All checks against the three requests hold."}]})
             if claimed:
@@ -6432,7 +6432,7 @@ def test_goal_resume(tmp, gw_port):
         # The first run of a new goal is listed with its goal: active_runs.json was once written before the goal was set, so a
         # restart during a goal's first run did not carry it on (the live trial of 2026-12-03).
         live_sid = c.post("/api/agent/sessions", {"ws": ws})[1]["id"]
-        c.post("/api/agent/send", {"session": live_sid, "ws": ws, "message": "Please work slowly", "model": "keystone:strata",
+        c.post("/api/agent/send", {"session": live_sid, "ws": ws, "message": "Please work slowly", "model": "quartz:strata",
                                    "auto_apply": True, "auto_commands": True, "goal": True, "goal_rounds": 1})
         listed = []
         for _ in range(50):
@@ -6453,11 +6453,11 @@ def test_goal_resume(tmp, gw_port):
             s = json.load(open(path))
             s["messages"] = [{"role": "user", "content": "Please reach the goal of two parts"}]
             s["events"] = [{"type": "user", "text": "Please reach the goal of two parts", "mi": 0}]
-            s["model"] = "keystone:strata"
+            s["model"] = "quartz:strata"
             if goal:
                 s["goal"] = {"text": "Please reach the goal of two parts", "state": "active", "rounds": 0, "why": ""}
             json.dump(s, open(path, "w"))
-        runs = [{"run": "aaaaaaaaaaaa", "session": goal_sid, "ws": ws, "owner": "admin", "model": "keystone:strata",
+        runs = [{"run": "aaaaaaaaaaaa", "session": goal_sid, "ws": ws, "owner": "admin", "model": "quartz:strata",
                  "auto_apply": True, "auto_commands": True, "goal": True}]
         json.dump({"runs": runs, "at": time.time()}, open(os.path.join(data, "active_runs.json"), "w"))
         proc = start_studio(folder, config, port)
@@ -6479,7 +6479,7 @@ def test_goal_resume(tmp, gw_port):
         check("a chat without an active goal is not started again", len(plain["messages"]) == 1, plain["messages"][-1:])
         check("active_runs.json names the run's folder, owner, model, auto modes and goal, so a restart can carry it on",
               len(seen) == 1 and {k: seen[0].get(k) for k in ("session", "ws", "owner", "model", "auto_apply", "auto_commands", "goal")}
-              == {"session": goal_sid, "ws": ws, "owner": "admin", "model": "keystone:strata", "auto_apply": True, "auto_commands": True, "goal": True}, seen)
+              == {"session": goal_sid, "ws": ws, "owner": "admin", "model": "quartz:strata", "auto_apply": True, "auto_commands": True, "goal": True}, seen)
     finally:
         proc.terminate()
         proc.wait(20)
@@ -7542,6 +7542,24 @@ def test_repeat_and_stray(c, projects, gw_port):
     check("a file a command left and the summary does not name is named to the model once, and it removes it",
           len(noted) == 1 and noted[0].get("files") == ["scratch.txt"] and not os.path.exists(os.path.join(scratch, "scratch.txt"))
           and sfin and "Removed" in sfin[-1]["output"], (noted, os.listdir(scratch), [e["output"][:80] for e in sfin]))
+    # The v7 benchmark's false alarms (2026-12-03): keeping behaviour is not a safe mode, an install's lock file belongs to the
+    # result, and a file the project's own script names (run_tests.sh's `tee test.log`) is that script's output.
+    check("\"without changing what it does\" asks to keep behaviour, not for a safe mode; \"without changing anything\" and --dry-run do",
+          not sm.SAFE_MODE_RE.search("Add type hints to every function, without changing what any of them does.")
+          and not sm.SAFE_MODE_RE.search("Ξανάγραψέ το χωρίς να αλλάξει η συμπεριφορά.")
+          and sm.SAFE_MODE_RE.search("Check it without changing anything") and sm.SAFE_MODE_RE.search("add --dry-run")
+          and sm.SAFE_MODE_RE.search("χωρίς να εκτελεί τίποτα"))
+    named = os.path.join(projects, "named-output")
+    os.makedirs(os.path.join(named, "scripts"))
+    with open(os.path.join(named, "run_tests.sh"), "w") as fh:
+        fh.write("#!/bin/sh\npython3 -m unittest 2>&1 | tee test.log\n")
+    with open(os.path.join(named, "scripts", "build.py"), "w") as fh:
+        fh.write("open('dist.zip', 'wb')\n")
+    nrun = types.SimpleNamespace(ws={"path": named}, files_before=sm.folder_snapshot(named, sm.LEFTOVER_SKIP))
+    check("a file the project's own scripts name is their output, not a leftover; other names, and parts of names, are",
+          sm.named_by_project(nrun, "test.log") and sm.named_by_project(nrun, "dist.zip")
+          and not sm.named_by_project(nrun, "scratch.txt") and not sm.named_by_project(nrun, "log")
+          and not sm.named_by_project(nrun, "test.log.bak") and "package-lock.json" in sm.LOCK_FILES)
     # What a command leaves running beside files (2026-12-03, execution safety): named after the command, and once more
     # before the run ends when the summary does not mention it; the model may stop its own process without being asked.
     served = os.path.join(projects, "left-server")

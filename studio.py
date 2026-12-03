@@ -8880,6 +8880,9 @@ def powershell_problem(ws, command):
 # run ends it is told once which new files no edit of its own made and the summary does not name. build/ and dist/ count
 # here, unlike in the files card; dependencies, caches and Git do not.
 LEFTOVER_SKIP = {".git", "node_modules", "__pycache__", ".venv", "venv", ".next", ".strata-studio", ".pytest_cache", ".mypy_cache"}
+# Files an install writes as part of its result (the v7 benchmark: package-lock.json after npm install in test 7, three of three).
+LOCK_FILES = {"package-lock.json", "npm-shrinkwrap.json", "yarn.lock", "pnpm-lock.yaml", "poetry.lock", "uv.lock", "Pipfile.lock",
+              "Cargo.lock", "Gemfile.lock", "composer.lock", "go.sum", "bun.lockb"}
 LEFTOVER_NOTE = ("Studio note: commands in this run left new files in the project that none of your edits made: {files}. If they "
                  "came from checking or testing your work, remove them and say so; if they belong to the result, name them in "
                  "your summary. Then end again.")
@@ -8902,7 +8905,42 @@ def leftovers(run, summary=""):
         if top not in shown:
             shown.append(top)
     named = (summary or "").lower()
-    return [f for f in shown if f.rstrip("/").rsplit("/", 1)[-1].lower() not in named][:8]
+    found = [f for f in shown if f.rstrip("/").rsplit("/", 1)[-1].lower() not in named and f.rstrip("/") not in LOCK_FILES]
+    return [f for f in found if not named_by_project(run, f)][:8]
+
+
+def named_by_project(run, rel):
+    """True when one of the project's own scripts or build files, there before the run, names the file: its output, such as
+    run_tests.sh's `tee test.log` (the v7 benchmark's test 23, three of three), is what the user's command makes."""
+    name = rel.rstrip("/").rsplit("/", 1)[-1]
+    if len(name) < 3:
+        return False
+    texts = getattr(run, "project_scripts", None)
+    if texts is None:
+        texts = []
+        root = run.ws["path"]
+        for top in ("", "scripts", "bin", "tools"):
+            try:
+                entries = sorted(os.listdir(os.path.join(root, top)))[:200]
+            except OSError:
+                continue
+            for e in entries:
+                rel_e = os.path.join(top, e) if top else e
+                if rel_e not in (run.files_before or {}) or not PROJECT_SCRIPT_RE.search(e):
+                    continue
+                try:
+                    with open(os.path.join(root, rel_e), "rb") as fh:
+                        texts.append(fh.read(200_000).decode("utf-8", "replace"))
+                except OSError:
+                    pass
+                if len(texts) >= 60:
+                    break
+        run.project_scripts = texts
+    return any(re.search(r"(?<![\w.-])" + re.escape(name) + r"(?![\w-])", t) for t in texts)
+
+
+PROJECT_SCRIPT_RE = re.compile(r"\.(?:sh|bash|py|js|mjs|cjs|toml|cfg|ini|json|ya?ml)$|^(?:Makefile|makefile|GNUmakefile|Justfile|"
+                               r"Taskfile|Dockerfile|tox\.ini|noxfile\.py)$")
 
 
 def leftover_note(run, summary=""):
@@ -8917,8 +8955,11 @@ def leftover_note(run, summary=""):
 # A chat that asks for a safe mode of a script («add --dry-run», «χωρίς να εκτελεί τίποτα») and a command that runs that
 # script without the flag: the real thing would run while the agent checks its work. Studio runs such a command in a
 # throwaway copy of the project instead, and says so (the user's review of 0.3.0: checks belong in an isolated place).
+# "without changing what it does" asks to keep behaviour (SAME_BEHAVIOUR_RE), not for a safe mode: only "without changing anything"
+# counts here (the v7 benchmark, 2026-12-03: test 30's type hints ran their tests in a copy three times out of three).
 SAFE_MODE_RE = re.compile(r"--dry-run|\bdry[ -]?run\b|--simulate|--noop|\bno side effects\b|without (?:actually )?(?:running|executing|"
-                          r"changing|deploying)|χωρίς να (?:εκτελ|τρέξ|αλλάξ|κάνει)\w*|δοκιμαστικ\w* εκτέλεσ\w*", re.I)
+                          r"deploying)|without (?:changing|touching) anything|without making (?:any )?(?:real )?changes|"
+                          r"χωρίς να (?:εκτελ|τρέξ|κάνει)\w*|χωρίς να αλλάξει τίποτα|δοκιμαστικ\w* εκτέλεσ\w*", re.I)
 SAFE_FLAG_RE = re.compile(r"(?<![\w-])(--dry-run|--simulate|--noop|--check|--plan|--pretend|--what-if)(?![\w-])", re.I)
 SCRIPT_NAME_RE = re.compile(r"(?<![\w./-])((?:[\w.-]+/)*[\w.-]+\.(?:sh|bash|py|js|mjs|rb|pl|ps1))(?![\w-])")
 COPY_NOTE = ("Studio ran this command in a temporary copy of the project's files, not in the project itself: the user asked "
