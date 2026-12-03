@@ -5483,10 +5483,16 @@ def test_engine_release():
                 sm.APP.cfg = {"test_card_mib": [24560, 15000]}             # 9.3 GB free: the tools' 9 GB, as kept
                 quiet = sm.strata_starved(fake_run)
                 sm.STRATA_PROC.update(placement=None)
-                sm.APP.cfg = {"test_card_mib": [24560, 21000]}             # 3.5 GB free: something else holds the rest
+                sm.APP.cfg = {"test_card_mib": [24560, 21000], "test_card_others_mib": 9000}   # 3.5 GB free: other programs hold 9 GB
                 loud = sm.strata_starved(fake_run)
                 check("few experts on the card because of the tools' reserve say nothing; held by other programs, the chat is told",
                       quiet is False and loud is False and len(said) == 1 and said[0].startswith("Only 1393 of 3072"), said)
+                sm.STRATA_PROC.update(placement=None, reserve_started=0)
+                sm.strata_placement = lambda: (4281, 12544)
+                sm.APP.cfg = {"test_card_mib": [24560, 24000], "test_card_others_mib": 900}     # the model fills the card itself
+                big = sm.strata_starved(fake_run)
+                check("a model bigger than the card, which fills it itself, is not called short of memory (Ornith 122B, 2026-12-03)",
+                      big is False and len(said) == 1, said)
             finally:
                 sm.strata_placement = placed
                 sm.STRATA_PROC.clear(); sm.STRATA_PROC.update(keep)

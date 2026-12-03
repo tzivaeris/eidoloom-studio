@@ -3128,6 +3128,24 @@ def strata_placement():
     return (int(found[-1][0]), int(found[-1][1])) if found else None
 
 
+def others_on_card():
+    """Bytes of the graphics card held by programs other than a local model's engine, or None when that cannot be read
+    (config test_card_others_mib for tests)."""
+    fake = (getattr(APP, "cfg", None) or {}).get("test_card_others_mib")
+    if isinstance(fake, (int, float)):
+        return int(fake * 2 ** 20)
+    try:
+        clients = gpu_clients()
+    except Exception:
+        return None
+    if not clients:
+        return None
+    return sum(sum(per.values()) for pid, per in clients.items() if not ENGINE_COMMAND_RE.search(process_command(pid)))
+
+
+ENGINE_COMMAND_RE = re.compile(r"strata-poly|/strata(?:-engine)?\b|engine-\w+/strata|llama-server|ollama runner")
+
+
 def strata_starved(run):
     """Whether the local model Studio started loaded with too few of its experts on the card (other programs held the
     memory then) while the card now has room for them: then strata_ensure loads it again before the next step. On a
@@ -3150,6 +3168,12 @@ def strata_starved(run):
     reserve = STRATA_PROC.get("reserve_started") or 0
     if not retry and card and reserve and (card[0] - card[1]) / 2 ** 20 >= reserve * 0.8:
         return False                     # the room kept for the tools (Tools ready, Auto) is what holds the rest, as chosen
+    others = others_on_card()
+    if not retry and others is not None and others / 2 ** 20 < STARVED_ROOM_MIB:
+        # The model itself fills the card: it is bigger than the card, not short of memory (2026-12-03: Ornith 122B placed
+        # 4,281 of 12,544 experts, all 24 GB hold, and the chat was told it ran slower because of other programs).
+        STRATA_PROC["starved_restarts"] = 0
+        return False
     if run:
         run.emit("status", text=(f"Only {on} of {total} of {run.model}'s experts fit on the graphics card when it loaded (other programs held "
                                  "the memory); loading it again now that the card has room…") if retry else
