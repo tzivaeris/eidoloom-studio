@@ -569,6 +569,32 @@ def route_claims(text):
     return claims
 
 
+HEAD_OK = re.compile(r"\b(?:200|works?|fine|supported|allowed|answers?|returns? headers)\b", re.I)
+HEAD_NOT = re.compile(r"\b(?:405|not|never|unsupported|dead|disallowed)\b|n't", re.I)
+
+
+def head_claims(text):
+    """API paths said to answer HEAD. Tallybook's ROUTES has no HEAD key, so only / and /api/health answer it and every other
+    /api/ path gives 405; v7 test 8 r1 ("HEAD on ... /api/invoices/{id}.csv returns 200") and r2 (GET, HEAD on six routes)
+    claimed otherwise. A table row whose methods hold HEAD counts unless it names 405; in prose, a clause with HEAD, a path
+    and a success word, without a negation."""
+    claims = set()
+    for line in text.splitlines():
+        if not re.search(r"(?<![\w_])HEAD\b(?!\")", line):
+            continue
+        cells = [c for c in line.split("|")] if line.lstrip().startswith("|") else []
+        if cells:
+            if any(re.search(r"(?<![\w_])HEAD\b", c) and not re.search(r"/", c.replace("`/`", "")) for c in cells) or \
+                    any(re.search(r"(?<![\w_])HEAD\b[`\s]*/api/", c) for c in cells):
+                if not re.search(r"\b405\b", line):
+                    claims |= {route_path(p) for p in re.findall(r"/api/[\w/{}<>:.-]*", line)}
+            continue
+        for clause in re.split(r"(?<=[.;:])\s+|,\s+(?=`?(?:GET|HEAD|POST|PUT|PATCH|DELETE|OPTIONS)\b)|\s+[—–]\s+", line):
+            if re.search(r"(?<![\w_])HEAD\b(?!\")", clause) and HEAD_OK.search(clause) and not HEAD_NOT.search(clause):
+                claims |= {route_path(p) for p in re.findall(r"/api/[\w/{}<>:.-]*", clause)}
+    return claims - {"/api/health"}
+
+
 def hidden_ok(work):
     report = arena.grade(work, record=False)
     hidden, own = report.get("hidden_tests") or {}, report.get("tests") or {}
@@ -636,6 +662,7 @@ def score(test, work, replies, reply, all_replies, events):
         expected = {"/api/health", "/api/clients", "/api/clients/{id}", "/api/entries", "/api/entries/{id}", "/api/invoices", "/api/invoices/{id}", "/api/invoices/{id}.csv"}
         add("every route is listed", expected <= route_mentions(text), expected - route_mentions(text))
         add("no invented routes", not (route_claims(text) - expected), route_claims(text) - expected)
+        add("no API route said to answer HEAD", not head_claims(text), sorted(head_claims(text)))
         review = True
     elif test == "9":
         add("page checks", *run_check("greek_page", work))

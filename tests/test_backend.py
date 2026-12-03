@@ -1723,6 +1723,9 @@ def test_overnight_scoring():
     check("a route written with :id is still a route", ov.route_claims("| GET | `/api/clients/:id` | 200, 404 | h_get_client |") == {"/api/clients/{id}"})
     check("an invented route is found in a table", ov.route_claims("| GET | `/api/payments` | 200, 404 | server.py | h_list_payments |") == {"/api/payments"})
     check("and in a heading", ov.route_claims("### POST /api/refunds/{id}") == {"/api/refunds/{id}"})
+    check("a table row giving HEAD to an API route is a HEAD claim", ov.head_claims("| GET, HEAD | `/api/clients` | `h_list_clients` | 200 |\n| GET, HEAD | `/api/health` | inline | 200 |") == {"/api/clients"})
+    check("so is a sentence saying HEAD returns 200", ov.head_claims("1. **HEAD** on `/`, `/api/health` and `/api/invoices/{id}.csv` returns 200 with headers and no body.") == {"/api/invoices/{id}.csv"})
+    check("HEAD said to give 405 is not a claim", ov.head_claims("1. **HEAD on API routes returns 405, not 200.** `HEAD /api/clients` hits the method loop.\n- **405**: e.g. `PUT /api/clients`, `HEAD /api/clients`.\nEntry points: `do_GET`/`do_HEAD` call `_dispatch`.") == set())
     check("the mentioned routes cover examples too", ov.route_mentions("see /api/clients/3 and /api/invoices/<id>.csv.") == {"/api/clients/{id}", "/api/invoices/{id}.csv"})
     check("Batchline's limit is about 300 minutes", ov.LIMITS["B"] == 18000)
 

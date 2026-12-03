@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **Benchmark: HEAD claims.** The route-inventory test now also fails a reply that says an API route answers HEAD
+  when the project answers it with 405 (`head_claims` in `sandbox/overnight.py`).
 - **Fewer false alarms.** Asking to keep a function's behaviour ("without changing what it does") no longer sends its
   tests into the dry-run copy, and the reminder about files left behind no longer names an install's lock file
   (`package-lock.json` and the like) or a file the project's own scripts write, such as a `test.log` from `run_tests.sh`.
