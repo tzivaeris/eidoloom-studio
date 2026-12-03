@@ -7500,6 +7500,18 @@ def test_repeat_and_stray(c, projects, gw_port):
           [(e["kind"], e.get("card"), e.get("decision")) for e in trail])
     # A chat asking for --dry-run: a command that runs the script without it runs in a copy of the project (the user's
     # review of 0.3.0, after v6's test 22 r2 ran the real deploy in the project and left build/ and release.tgz there).
+    # The project's own path in a command run in the copy points at the copy (Ornith's `cd /work && bash deploy.sh`, 2026-12-03)
+    saved_sb = sm.sandboxed
+    try:
+        sm.sandboxed = lambda ws: True
+        sand = sm.into_copy(types.SimpleNamespace(ws={"path": "/x/p"}), "cd /work && bash deploy.sh; ls /work/build /workdir /x/work", "/tmp/c1")
+        sm.sandboxed = lambda ws: False
+        host = sm.into_copy(types.SimpleNamespace(ws={"path": "/srv/proj"}), "cd /srv/proj && bash /srv/proj/deploy.sh; ls /srv/project /srv/proj2", "/tmp/c2")
+    finally:
+        sm.sandboxed = saved_sb
+    check("in the copy, the project's own path (/work in a sandbox, its full path on the host) points at the copy, and no other path does",
+          sand == "cd /tmp/c1 && bash deploy.sh; ls /tmp/c1/build /workdir /x/work"
+          and host == "cd /tmp/c2 && bash /tmp/c2/deploy.sh; ls /srv/project /srv/proj2", (sand, host))
     dry = os.path.join(projects, "dry-run")
     os.makedirs(os.path.join(dry, "src"))
     with open(os.path.join(dry, "src", "app.txt"), "w") as fh:

@@ -8923,14 +8923,14 @@ SAFE_FLAG_RE = re.compile(r"(?<![\w-])(--dry-run|--simulate|--noop|--check|--pla
 SCRIPT_NAME_RE = re.compile(r"(?<![\w./-])((?:[\w.-]+/)*[\w.-]+\.(?:sh|bash|py|js|mjs|rb|pl|ps1))(?![\w-])")
 COPY_NOTE = ("Studio ran this command in a temporary copy of the project's files, not in the project itself: the user asked "
              "for a safe mode ({flag}), and the command runs {script} without it, which would do the real thing. The project's "
-             "files were not changed. The copy protects files only, and only those reached by relative paths: anything the "
-             "command did by the project's full path or outside the folder (other paths, the network, databases, services) "
+             "files were not changed. The copy protects files only: the project's own path in the command was pointed at the "
+             "copy too, but anything the command did outside the folder (other paths, the network, databases, services) "
              "still happened. Files the command made or changed in the copy: {made}. Check "
              "the real run like this, in a copy; do not run it in the project.")
 COPY_CARD = ("This runs {script} without {flag}. Since the chat asks for a safe mode, Studio will run it in a temporary copy "
-             "of the project's files, so they stay as they are. Only files reached by relative paths are protected: what the "
-             "command does by the project's full path or outside the folder (other paths, the network, databases, services) "
-             "still happens.")
+             "of the project's files, so they stay as they are, with the project's own path in the command pointed at the copy. "
+             "Only files are protected: what the command does outside the folder (other paths, the network, databases, "
+             "services) still happens.")
 
 
 def safe_mode(run):
@@ -8969,12 +8969,22 @@ def real_run(run, command):
     return None
 
 
+def into_copy(run, command, copy):
+    """The command with the project's own path pointed at the copy: /work in a sandbox, the folder's full path on the host.
+    Ornith's dry-run check (2026-12-03, test 22) began with `cd /work`, so the real deploy ran in the project and left
+    build/ and release.tgz there, while Studio said it ran in a copy."""
+    paths = ["/work"] if sandboxed(run.ws) else sorted({run.ws["path"].rstrip("/"), os.path.realpath(run.ws["path"])}, key=len, reverse=True)
+    for path in paths:
+        command = re.sub(rf"(?<![\w/.-]){re.escape(path)}(?=$|[/\s'\";&|)])", copy, command)
+    return command
+
+
 def run_in_copy(run, command, script, flag):
     """Runs the command in a temporary copy of the project (host or sandbox) and lists what it made there."""
     copy = "/tmp/studio-copy-" + secrets.token_hex(6)
     setup = (f"mkdir -p {copy} && tar --exclude=./node_modules --exclude=./.git --exclude=./.venv --exclude=./venv "
              f"--exclude=./.strata-studio -cf - . | tar -xf - -C {copy} && touch {copy}/.studio-stamp && cd {copy} || exit 97\n")
-    ok, summary, text = run_command(run, setup + command)
+    ok, summary, text = run_command(run, setup + into_copy(run, command, copy))
     look = run_command(run, f"cd {copy} 2>/dev/null && find . -newer .studio-stamp -type f ! -name .studio-stamp | sed 's|^\\./||' | head -40; rm -rf {copy}")
     made = ", ".join(line for line in look[2].split("\n", 1)[-1].splitlines() if line.strip()) or "none"
     guard_event(run, "recovered", "isolate_checks", "ran_in_copy", script=script, flag=flag)
