@@ -6387,6 +6387,65 @@ def test_strata_direct(tmp):
             proc.terminate()
 
 
+def test_goal_resume(tmp, gw_port):
+    """A goal that was working when Studio stopped carries on by itself when Studio starts again (2026-12-03, the long-goal
+    trial: after a SIGKILL the goal stayed "active" with nothing working); other runs that were cut off are left alone."""
+    print("goal resumed after a restart")
+    folder = os.path.join(tmp, "goal-resume")
+    projects = os.path.join(folder, "projects")
+    os.makedirs(os.path.join(projects, "app"))
+    config = os.path.join(folder, "app", "studio.config.json")
+    os.makedirs(os.path.dirname(config))
+    port = free_port()
+    json.dump({"host": "127.0.0.1", "port": port, "gateway": f"http://127.0.0.1:{gw_port}", "workspace_roots": [projects],
+               "user_root": os.path.join(projects, "users"), "max_turns": 10, "command_timeout_s": 20}, open(config, "w"))
+    proc = start_studio(folder, config, port)
+    try:
+        c = Client(port)
+        c.post("/api/auth/setup", {"password": "admin password"})
+        ws = c.post("/api/workspace/open", {"path": os.path.join(projects, "app")})[1]["workspace"]["id"]
+        goal_sid = c.post("/api/agent/sessions", {"ws": ws})[1]["id"]
+        plain_sid = c.post("/api/agent/sessions", {"ws": ws})[1]["id"]
+        proc.terminate()
+        proc.wait(20)
+        data = os.path.join(folder, "app", "data")
+        for sid, goal in ((goal_sid, True), (plain_sid, False)):
+            path = os.path.join(data, "sessions", sid + ".json")
+            s = json.load(open(path))
+            s["messages"] = [{"role": "user", "content": "Please reach the goal of two parts"}]
+            s["events"] = [{"type": "user", "text": "Please reach the goal of two parts", "mi": 0}]
+            s["model"] = "keystone:strata"
+            if goal:
+                s["goal"] = {"text": "Please reach the goal of two parts", "state": "active", "rounds": 0, "why": ""}
+            json.dump(s, open(path, "w"))
+        runs = [{"run": "aaaaaaaaaaaa", "session": goal_sid, "ws": ws, "owner": "admin", "model": "keystone:strata",
+                 "auto_apply": True, "auto_commands": True, "goal": True}]
+        json.dump({"runs": runs, "at": time.time()}, open(os.path.join(data, "active_runs.json"), "w"))
+        proc = start_studio(folder, config, port)
+        c = Client(port)
+        c.post("/api/auth/login", {"username": "admin", "password": "admin password"})
+        stored, seen = {}, []
+        for _ in range(150):
+            stored = json.load(open(os.path.join(data, "sessions", goal_sid + ".json")))
+            seen = seen or json.load(open(os.path.join(data, "active_runs.json")))["runs"]
+            if (stored.get("goal") or {}).get("state") == "done" and not c.get(f"/api/agent/active?ws={ws}")[1].get("run"):
+                break
+            time.sleep(0.2)
+        notes = [m["content"] for m in stored.get("messages", []) if m.get("role") == "user" and str(m.get("content")).startswith("Studio note: Studio was restarted")]
+        check("a goal that was working when Studio stopped carries on by itself, told its last step may not have finished, and can finish",
+              (stored.get("goal") or {}).get("state") == "done" and len(notes) == 1
+              and any(e.get("type") == "guard_recovered" and e.get("guard") == "goal_resume" for e in stored.get("events", [])),
+              (stored.get("goal"), notes, [e.get("type") for e in stored.get("events", [])][-6:]))
+        plain = json.load(open(os.path.join(data, "sessions", plain_sid + ".json")))
+        check("a chat without an active goal is not started again", len(plain["messages"]) == 1, plain["messages"][-1:])
+        check("active_runs.json names the run's folder, owner, model, auto modes and goal, so a restart can carry it on",
+              len(seen) == 1 and {k: seen[0].get(k) for k in ("session", "ws", "owner", "model", "auto_apply", "auto_commands", "goal")}
+              == {"session": goal_sid, "ws": ws, "owner": "admin", "model": "keystone:strata", "auto_apply": True, "auto_commands": True, "goal": True}, seen)
+    finally:
+        proc.terminate()
+        proc.wait(20)
+
+
 def test_strata_started(tmp):
     """Studio starts Strata's server itself (strata_dir): every profile is a model, a chat starts its profile, another
     profile switches the server, the Graphics card choice restarts it with another VRAM reserve."""
@@ -6729,6 +6788,8 @@ def main():
             test_strata_direct(tmp)
         if not only or "test_strata_started" in only:
             test_strata_started(tmp)
+        if not only or "test_goal_resume" in only:
+            test_goal_resume(tmp, gw_port)
         if not only or "test_local_models" in only:
             test_local_models(tmp)
         if not only or "test_announce" in only:

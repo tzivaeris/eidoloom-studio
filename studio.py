@@ -116,6 +116,7 @@ DEFAULT_CONFIG = {
     "document_tool": True,        # write_document: the agent makes Word (.docx) and Excel (.xlsx) files
     "picture_reader": "auto",     # describe_picture for models that cannot see: "auto" (the smallest gateway model that can), a model name, or "" (off)
     "goal_max_rounds": 20,
+    "goal_resume": True,          # a goal that was working when Studio stopped carries on when it starts again (resume_goals)
     "tasks": True,
     "user_tools": True,           # the user's own simple tools: instructions, or a command with the model's input in STUDIO_INPUT
     "handoff_max_mb": 2048,       # passing a chat to someone copies its folder; larger folders are refused
@@ -17349,10 +17350,83 @@ def cleanup_main():
 def note_active():
     """data/active_runs.json: the runs working now, for scripts and maintenance (restart Studio only when it is empty)."""
     try:
-        runs = [{"run": r.id, "session": r.session["id"], "started": getattr(r, "started", None)} for r in list(APP.active.values()) if not r.finished]
+        runs = [{"run": r.id, "session": r.session["id"], "started": getattr(r, "started", None), "ws": r.ws["id"], "owner": r.owner,
+                 "model": r.model, "auto_apply": bool(r.auto_apply), "auto_commands": bool(r.auto_commands),
+                 "goal": (r.session.get("goal") or {}).get("state") == "active" and not getattr(r, "unattended", False)
+                 and not getattr(r, "quiet", False) and not getattr(r, "plan_mode", False)}
+                for r in list(APP.active.values()) if not r.finished]
         write_json_atomic(os.path.join(APP.data_dir, "active_runs.json"), {"runs": runs, "at": time.time()})
     except (OSError, AttributeError):
         pass
+
+
+# Goals carry on after a restart (2026-12-03, the long-goal trial with faults: after Studio was killed with SIGKILL its goal
+# stayed "active" with nothing working until someone sent Continue). data/active_runs.json still lists the runs that were
+# working when Studio stopped, as it stopped without a chance to clear it; a run whose chat had an active goal is started
+# again by itself, with a note that the last step may not have finished. Other runs are left for the user. Config
+# `goal_resume` (on; off in the runners).
+GOAL_RESUME_NOTE = ("Studio note: Studio was restarted while you were working on this goal, so your last step may not have "
+                    "finished (a command may have been cut off, a server stopped, a file left half written). Check where things "
+                    "stand, then carry on with the goal.")
+
+
+def goals_cut_off():
+    """The goal runs active_runs.json lists from before this start."""
+    try:
+        runs = (read_json(os.path.join(APP.data_dir, "active_runs.json"), {}) or {}).get("runs") or []
+    except (OSError, ValueError, ApiError):
+        return []
+    return [r for r in runs if isinstance(r, dict) and r.get("goal") is True and r.get("session") and r.get("ws") and r.get("owner")]
+
+
+def resume_goals(cut, wait_s=5):
+    """Starts each cut-off goal again in its own chat, as its owner, once the server is up."""
+    time.sleep(wait_s)
+    for entry in cut:
+        try:
+            resume_goal(entry)
+        except Exception as exc:          # one chat that cannot go on must not stop the others, nor Studio
+            print(f"goal in chat {entry.get('session')} not resumed: {exc}", flush=True)
+
+
+def resume_goal(entry):
+    user = APP.auth.users.get(entry["owner"])
+    ws = APP.workspaces.get(entry["ws"])
+    if not user or not ws or not os.path.isdir(ws["path"]):
+        return
+    session = read_json(session_path(entry["session"]), None)
+    goal = (session or {}).get("goal")
+    if not session or not isinstance(goal, dict) or goal.get("state") != "active" or session.get("ws") != ws["id"]:
+        return
+    model = entry.get("model") or session.get("model") or APP.cfg["default_model"]
+    known = {m["name"]: m for m in get_models()[0]}
+    if is_codex(model):
+        known.update({m["name"]: m for m in codex_models()})
+    room = APP.room
+    with room.lock:
+        holder = room.holder
+        if holder and holder["username"] != user["username"]:
+            return
+        if not holder:
+            room.grant({**user, "username": user["username"]})
+    run = Run(ws, session, model, known.get(model, {}).get("tools") is not False, bool(entry.get("auto_apply")),
+              bool(entry.get("auto_commands")), None)
+    run.owner = user["username"]
+    run.vision = known.get(model, {}).get("vision") is True
+    with APP.lock:
+        if ws["id"] in APP.active or session_busy(session["id"]):
+            return
+        APP.active[ws["id"]] = run
+        note_active()
+        APP.runs[run.id] = run
+    session["messages"].append({"role": "user", "content": GOAL_RESUME_NOTE})
+    save_session(session)
+    guard_event(run, "recovered", "goal_resume", "after_restart", lapse=False)
+    run.emit("goal", **goal_public(goal), resumed="restart")
+    print(f"goal in chat {session['id']} resumed after the restart", flush=True)
+    threading.Thread(target=agent_main, args=(run,), daemon=True).start()
+    room.changed()
+    sync_publish(run.owner, "", "run_started", ws=ws["id"], session=session["id"], run=run.id)
 
 
 def card_path():
@@ -17995,7 +18069,10 @@ def main():
     threading.Thread(target=backup_loop, daemon=True).start()
     threading.Thread(target=card_loop, daemon=True).start()
     threading.Thread(target=strata_idle_loop, daemon=True).start()
-    note_active()                         # no run survives a restart
+    cut = goals_cut_off() if cfg.get("goal_resume", True) else []
+    note_active()                         # no run survives a restart, but a goal carries on (resume_goals)
+    if cut:
+        threading.Thread(target=resume_goals, args=(cut,), daemon=True).start()
     threading.Thread(target=task_loop, daemon=True).start()
     if cfg.get("updates"):
         APP.updates = make_updates()
