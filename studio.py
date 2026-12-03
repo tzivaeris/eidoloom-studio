@@ -10838,11 +10838,40 @@ def num_ctx_of(info):
     return int(m.group(1)) if m else None
 
 
-def model_context(model):
-    """How many tokens a model holds when its server says so (Ollama's num_ctx), cached 10 minutes. None for Strata,
-    which has its own long window and cache, and for servers that do not say."""
-    if not model or is_strata_model(model) or model.startswith("codex:"):
+# A model server's refusal of a prompt that does not fit, with the window it names: Strata's "context (131072)", llama.cpp's
+# and vLLM's "maximum context length is 32768", Ollama's "context length".
+CONTEXT_OVER_RE = re.compile(r"exceeds the context window|maximum context length|context length|context_length_exceeded", re.I)
+CONTEXT_SIZE_RE = re.compile(r"in the context \((\d{4,7})\)|maximum context length is (\d{4,7})|context length (?:of |is )?(\d{4,7})", re.I)
+
+
+def refused_window(text):
+    """The window a refusal names (Strata's "in the context (131072)", "maximum context length is 32768"), or None."""
+    m = CONTEXT_SIZE_RE.search(text or "")
+    return int(next(g for g in m.groups() if g)) if m else None
+
+
+def profile_context(model):
+    """The window a Strata or PolyStrata profile Studio starts gives its engine (--max-context), or None."""
+    try:
+        profile = strata_profiles().get(model)
+    except Exception:
         return None
+    args = [str(a) for a in ((profile or {}).get("config") or {}).get("args") or []]
+    for i, a in enumerate(args[:-1]):
+        if a in ("--max-context", "--ctx-size", "-c") and args[i + 1].isdigit():
+            return int(args[i + 1])
+    return None
+
+
+def model_context(model):
+    """How many tokens a model holds: a local profile's --max-context, or what its server says (Ollama's num_ctx, cached 10
+    minutes). None for Codex and for servers that do not say. A local Strata or PolyStrata model refuses a prompt that does
+    not fit (2026-12-03: Ornith's Batchline goal reached 131,720 tokens of its 131,072 and the round ended on the refusal,
+    since Studio had left Strata out here), so its window counts too."""
+    if not model or model.startswith("codex:"):
+        return None
+    if is_strata_model(model):
+        return profile_context(model)
     hit = MODEL_CONTEXT.get(model)
     if hit and time.time() - hit[0] < 600:
         return hit[1]
@@ -10890,20 +10919,21 @@ def trim_old_writes(messages, keep):
             function["arguments"] = json.dumps(args, ensure_ascii=False)
 
 
-def fit_context(run, history, ctx=None, fixed=None):
-    """Keeps the prompt within what the model holds. `fixed` is the size of the system prompt and tools in characters."""
+def fit_context(run, history, ctx=None, fixed=None, force=False):
+    """Keeps the prompt within what the model holds. `fixed` is the size of the system prompt and tools in characters.
+    `force`: the model has just refused the prompt as too long, so trim and summarize whatever the estimate says."""
     if not APP.cfg.get("context_fit", True):
-        return
+        return False
     ctx = ctx or model_context(run.model)
     if not ctx:
-        return
+        return False
     if fixed is None:
         fixed = prompt_chars(build_system_prompt(run)) + prompt_chars(tool_list(run))
     ratio = run.session.get("ctx_ratio") or 1.5           # tokens per 4 characters, measured after each request
     size = lambda: (fixed + prompt_chars(history)) / 4 * ratio
     room = ctx - min(8192, ctx // 4)                      # what is left once the reply's room is set aside
-    if size() <= room * CONTEXT_TRIM_AT:
-        return
+    if size() <= room * CONTEXT_TRIM_AT and not force:
+        return False
     before = round(size())
     for keep in (6, 3, 1):
         trim_context(history, APP.cfg["smart_trim"], 0, keep)
@@ -10913,9 +10943,10 @@ def fit_context(run, history, ctx=None, fixed=None):
     if round(size()) < before:
         guard_event(run, "recovered", "context_fit", "trimmed", lapse=False, before=before, after=round(size()))
         run.emit("status", text=f"Shortened older tool output to stay within what {run.model} can hold ({ctx // 1024}K tokens).")
-    if size() > room * CONTEXT_COMPACT_AT:
-        guard_event(run, "recovered", "context_fit", "summarized", lapse=False, before=round(size()))
-        compact_in_run(run, history, ctx, round(size()))
+    if size() > room * CONTEXT_COMPACT_AT or force:
+        guard_event(run, "recovered", "context_fit", "summarized", lapse=False, before=round(size()), refused=force)
+        return compact_in_run(run, history, ctx, round(size()))
+    return True
 
 
 def compact_in_run(run, history, ctx, before, why=None):
@@ -12905,7 +12936,7 @@ def agent_loop(run):
     """Drive the model/tool conversation. Returns (reason, summary)."""
     history = run.session["messages"]
     max_turns = APP.cfg["max_turns"]
-    errors, retries, last_call, summary = 0, 0, None, None
+    errors, retries, last_call, summary, overflowed = 0, 0, None, None, False
     while run.turns < max_turns:
         if run.stop:
             return "stopped", None
@@ -12925,6 +12956,16 @@ def agent_loop(run):
         except Stopped:
             return "stopped", None
         except ModelError as exc:
+            over = CONTEXT_OVER_RE.search(str(exc))
+            if over and not overflowed:
+                # The engine refused the prompt as too long: shorten and summarize once, then try again, rather than end
+                # the round on three refusals (Ornith's goal, 2026-12-03).
+                overflowed = True
+                run.emit("status", text="The chat no longer fits what the model can hold, so Studio shortens and summarizes it…")
+                if fit_context(run, history, ctx=model_context(run.model) or refused_window(str(exc)) or 32768, force=True):
+                    save_session(run.session)
+                    run.turns -= 1
+                    continue
             errors += 1
             run.emit("error", text=str(exc))
             if errors >= 3:
@@ -12932,6 +12973,7 @@ def agent_loop(run):
             time.sleep(1)
             continue
         errors = 0
+        overflowed = False
         calls = result["tool_calls"]
         if calls:
             # A reply can hold real calls and also more written out as text (a Strata model, 2026-11-15: list_files for real

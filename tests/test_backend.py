@@ -2646,6 +2646,19 @@ def test_goal(c, projects, gw_port):
     check("stuck again with nothing made in between, the goal pauses and says why, rather than going round forever",
           events[-1]["reason"] == "stuck" and events[-1]["goal"]["state"] == "paused" and events[-1]["goal"]["why"].startswith("The agent got stuck:")
           and len(notes) == 1, (events[-1].get("goal"), len(notes)))
+    # The engine refuses a prompt that does not fit its window (Ornith's goal, 2026-12-03): Studio shortens and summarizes
+    # the chat once and tries again, rather than ending the round on three refusals.
+    sid8 = c.post("/api/agent/sessions", {"ws": ws})[1]["id"]
+    run = c.post("/api/agent/send", {"session": sid8, "ws": ws, "message": "Please do this, too long once", "model": "keystone:strata",
+                                     "auto_apply": True, "auto_commands": True})[1]["run"]
+    events = [ev for _, ev in c.sse(f"/api/agent/stream?run={run}", timeout=90)]
+    stored = json.load(open(os.path.join(projects, "..", "app", "data", "sessions", sid8 + ".json")))
+    check("a prompt the engine refuses as too long is summarized once and sent again, and the run finishes",
+          events[-1]["reason"] == "finished" and not any(e["type"] == "error" for e in events)
+          and any(e.get("guard") == "context_fit" and e.get("case") == "summarized" for e in stored["events"]), [(e["type"], str(e.get("text") or e.get("case") or "")[:90]) for e in events])
+    check("the window comes from the refusal when Studio does not know it: Strata's and the OpenAI servers' wording",
+          sm.refused_window("request exceeds the context window: prompt (131720 tokens) leaves no room to answer in the context (131072)") == 131072
+          and sm.refused_window("This model's maximum context length is 32768 tokens") == 32768 and sm.refused_window("other") is None)
     check("a round limit outside 1 to 100 is refused", c.post("/api/agent/send", {"session": c.post("/api/agent/sessions", {"ws": ws})[1]["id"], "ws": ws, "message": "x",
           "model": "quartz:strata", "goal": True, "goal_rounds": 500})[0] == 400)
     r = c.post("/api/agent/goal", {"ws": ws, "id": sid3, "action": "edit", "text": "Better goal", "goal_parts": {"goal": "Better goal"}, "goal_rounds": 7})[1]

@@ -10,6 +10,7 @@ Special cases:
   - model name contains "nostream": streaming requests are refused with HTTP 400 (exercises the fallback)
   - model name contains "repeat": always calls list_files with the same arguments (exercises the nudge)
   - GET /_mock/requests returns a summary of every chat request received
+  - "too long once": chat requests are refused as too long for the window (Strata's 400) until one asks for a summary, then it finishes
   - POST /_mock/bias {"refuse": true} answers a request with logit_bias by 400, like Strata's split engine
   - MOCK_CONTEXT_TOKENS in the environment: report that context size on /api/strata/status
   - MOCK_STRATA=1: Strata's own server with no gateway (MOCK_STRATA_MODEL names its model, MOCK_STRATA_LOG gets the
@@ -115,6 +116,7 @@ def strata_own_status():
 
 
 # A Strata engine with session files, for Studio's session cache; off until a test posts /_mock/engine.
+OVERFLOW = {"done": False}        # "too long once": chat requests are refused as too long for the window until one asks for a summary
 BIAS = {"refuse": False, "refused": 0}   # /_mock/bias {"refuse": true}: answer 400 to logit_bias, as the split engine does
 ENGINE = {"on": False, "pid": 1, "loaded": True, "saves": [], "restores": [], "files": [], "port": 0}
 CARD = {"on": False, "running": True, "busy": 0, "mode": "fixed", "pool_mib": 9216, "posts": [],
@@ -147,6 +149,8 @@ def plan(req):
     tools_seen = sum(1 for m in messages[idx + 1:] if m["role"] == "tool")
     if str(messages[-1].get("content", "")).startswith("Studio note: the conversation is getting too long"):
         return "", "Summary: the user asked to rename Sample to Demo in README.md; it is done and echo ok ran. Nothing is left to do.", None
+    if "too long once" in user_text.lower():
+        return "", "Done.", ("finish", {"summary": "Carried on after the summary."})
     if "repeat" in req.get("model", "") and req.get("tools"):
         return "Same again.", "Listing.", ("list_files", {"path": "."})
     if not req.get("tools") and str(messages[0].get("content", "")).startswith("You describe pictures") and isinstance(messages[-1].get("content"), list):
@@ -677,7 +681,13 @@ class Handler(BaseHTTPRequestHandler):
         elif self.path == "/v1/chat/completions" and BIAS["refuse"] and req.get("logit_bias"):
             BIAS["refused"] += 1
             self.send_json({"error": {"message": "logit_bias: not supported by the all-cards split engine", "type": "invalid_request_error"}}, 400)
+        elif self.path == "/v1/chat/completions" and not OVERFLOW["done"] and "too long once" in json.dumps(req.get("messages")).lower() \
+                and not str(req["messages"][-1].get("content", "")).startswith("Studio note: the conversation is getting too long"):
+            self.send_json({"error": {"type": "invalid_request_error", "message": "request exceeds the context window: prompt "
+                                      "(131720 tokens) leaves no room to answer in the context (131072); requests are never truncated"}}, 400)
         elif self.path == "/v1/chat/completions":
+            if str((req.get("messages") or [{}])[-1].get("content", "")).startswith("Studio note: the conversation is getting too long"):
+                OVERFLOW["done"] = True    # summarized: the shorter chat fits
             if ENGINE["on"] and not ENGINE["loaded"]:      # a request loads the engine, as the gateway does
                 ENGINE.update(loaded=True, pid=ENGINE["pid"] + 1)
             self.chat(req)
