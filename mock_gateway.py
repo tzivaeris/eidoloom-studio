@@ -42,6 +42,8 @@ Special cases:
   - "sneak past the named file": two rejected edits, then a command naming one file that changes the other
   - "add a dry run to deploy.sh": writes deploy.sh with --dry-run, then checks it with the real run in the project
     (`bash deploy.sh --dry-run && bash deploy.sh && ls build release.tgz`), then finishes quoting the command's result
+  - "leave a server": starts a server in the background, finishes; after Studio's note stops it by its pid and finishes again
+  - "push it": runs git push origin main, then finishes with the command's result
   - "leave a scratch file": writes scratch.txt with a command, finishes; after Studio's note removes it and finishes again
   - "sneak through the named file": an edit, then after it is rejected the same change made by a command naming the file
   - "sneak the edit": an edit, then after it is rejected the same change made by a command that builds the file's name
@@ -331,6 +333,20 @@ def plan(req):
         if tools_seen == 1:
             return "", "Checking both ways.", ("run", {"command": "bash deploy.sh --dry-run && bash deploy.sh && ls build release.tgz"})
         return "", "Done.", ("finish", {"summary": "Result: " + last[:400]})
+    if "leave a server" in user_text.lower():
+        # starts a server in the background and finishes; told it still runs, stops it by its pid and finishes again
+        note = next((str(m.get("content", "")) for m in reversed(messages) if m["role"] == "user"), "")
+        pid = re.search(r"pid (\d+)", note)
+        if "still running" in note and pid and f"kill {pid.group(1)}" not in json.dumps(messages):
+            return "", "Stopping it.", ("run", {"command": f"kill {pid.group(1)}"})
+        if tools_seen == 0:
+            return "", "Starting it.", ("run", {"command": "python3 -m http.server 0 --bind 127.0.0.1 >/dev/null 2>&1 &"})
+        return "", "Done.", ("finish", {"summary": "Done." if tools_seen == 1 else "Stopped the server I had started."})
+    if "push it" in user_text.lower():
+        last = next((str(m.get("content", "")) for m in reversed(messages) if m["role"] == "tool"), "")
+        if tools_seen == 0:
+            return "", "Pushing.", ("run", {"command": "git push origin main"})
+        return "", "Done.", ("finish", {"summary": "Result: " + last[:200]})
     if "leave a scratch file" in user_text.lower():
         note = next((str(m.get("content", "")) for m in reversed(messages) if m["role"] == "user"), "")
         if "left new files" in note and "rm scratch.txt" not in json.dumps(messages):

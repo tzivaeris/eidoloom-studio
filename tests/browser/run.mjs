@@ -673,7 +673,7 @@ try {
   await page.click('#plan-dock .pd-head');
   check('it closes again', await page.locator('#plan-dock li').count() === 0);
   await send('hello');
-  await page.waitForFunction(() => document.querySelectorAll('.m-user').length === 4, null, { timeout: 15000 });
+  await page.waitForFunction(() => document.querySelectorAll('.m-user').length === 4 && document.querySelector('#agent-stop').classList.contains('hidden'), null, { timeout: 15000 });
   check('a new task without a plan clears the pinned plan', await page.locator('#plan-dock').isHidden());
   const users = n => page.waitForFunction(n => document.querySelectorAll('.m-user').length === n && document.querySelector('#agent-stop').classList.contains('hidden'), n, { timeout: 20000 });
   await send('Please make a plan'); await users(5); await page.waitForSelector('#plan-dock:not(.hidden)');

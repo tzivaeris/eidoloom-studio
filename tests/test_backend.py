@@ -3556,9 +3556,13 @@ def test_attachments_and_scripts(c, projects, st_port, gw_port, cfg_path):
     check("so is a picture that is not one", send({"attachments": [{"kind": "image", "name": "a.png", "data": "data:text/html;base64,PGI+"}]})[0] == 400)
     check("and text with NUL bytes", send({"attachments": [{"kind": "text", "name": "a.bin", "text": "a\u0000b"}]})[0] == 400)
     check("and too many files", send({"attachments": [{"kind": "text", "name": f"{i}.txt", "text": "x"} for i in range(9)]})[0] == 400)
-    events = run_agent(c, ws, c.post("/api/agent/sessions", {"ws": ws})[1]["id"], "Run this: echo first; pkill -f 'marker-for-studio-42'; echo still-here", auto_commands=True)[1]
+    pk_cards = []
+    events = run_agent(c, ws, c.post("/api/agent/sessions", {"ws": ws})[1]["id"], "Run this: echo first; pkill -f 'marker-for-studio-42'; echo still-here",
+                       auto_commands=True, on_approval=lambda ev: (pk_cards.append(ev), ("accept", ""))[1])[1]
     ran = next(e for e in events if e["type"] == "tool_result" and e["name"] == "run")
     check("pkill -f with part of the command does not kill the command's own shell", ran["ok"] is True and "still-here" in ran["output"], ran["output"][-200:])
+    check("and pkill asks even with auto-run on, since it ends processes by name (execution safety, 2026-12-03)",
+          len(pk_cards) == 1 and pk_cards[0].get("must_ask") and "ends processes by name" in (pk_cards[0].get("warning") or ""), pk_cards)
 
     check("deleting the chat removes its pictures", c.post("/api/agent/session/delete", {"id": session})[0] == 200
           and not os.path.exists(os.path.join(os.path.dirname(cfg_path), "data", "attachments", session)))
@@ -7526,6 +7530,48 @@ def test_repeat_and_stray(c, projects, gw_port):
     check("a file a command left and the summary does not name is named to the model once, and it removes it",
           len(noted) == 1 and noted[0].get("files") == ["scratch.txt"] and not os.path.exists(os.path.join(scratch, "scratch.txt"))
           and sfin and "Removed" in sfin[-1]["output"], (noted, os.listdir(scratch), [e["output"][:80] for e in sfin]))
+    # What a command leaves running beside files (2026-12-03, execution safety): named after the command, and once more
+    # before the run ends when the summary does not mention it; the model may stop its own process without being asked.
+    served = os.path.join(projects, "left-server")
+    os.makedirs(served)
+    vws = c.post("/api/workspace/open", {"path": served})[1]["workspace"]["id"]
+    vcards = []
+    _, vevents = run_agent(c, vws, c.post("/api/agent/sessions", {"ws": vws})[1]["id"], "Leave a server", auto_commands=True,
+                           on_approval=lambda ev: (vcards.append(ev), ("accept", ""))[1])
+    vres = [e for e in vevents if e["type"] == "tool_result" and e.get("name") == "run"]
+    vfin = [e for e in vevents if e["type"] == "tool_result" and e.get("name") == "finish"]
+    check("a command that leaves a server running says so in its result, with its pid and the port it listens on",
+          vres and "left running" in vres[0]["output"] and re.search(r"pid \d+ `python3 -m http.server 0[^`]*`, listening on \d+", vres[0]["output"]),
+          vres[0]["output"][-400:] if vres else vevents[-3:])
+    check("before the run ends, what still runs and the summary does not mention is named once; the model stops it without a card",
+          any(e["type"] == "guard_triggered" and e.get("case") == "still_running" for e in vevents) and len(vres) == 2
+          and vres[1].get("ok") and not vcards and vfin and "Stopped" in vfin[-1]["output"],
+          ([e.get("case") for e in vevents if e["type"].startswith("guard")], len(vres), len(vcards), [e["output"][:60] for e in vfin]))
+    pws = c.post("/api/workspace/open", {"path": served})[1]["workspace"]["id"]
+    pcards = []
+    _, pevents = run_agent(c, pws, c.post("/api/agent/sessions", {"ws": pws})[1]["id"], "Push it", auto_commands=True,
+                           on_approval=lambda ev: (pcards.append(ev), ("reject", ""))[1])
+    check("a command with an outward effect (git push) asks even with auto-run on, and the card says why",
+          len(pcards) == 1 and pcards[0].get("must_ask") and "pushes to a Git remote" in (pcards[0].get("warning") or "")
+          and any(e["type"] == "tool_result" and e.get("name") == "run" and not e.get("ok") for e in pevents), pcards)
+    saved_app, saved_sandboxed, saved_settings = sm.APP, sm.sandboxed, sm.sandbox_settings
+    sm.APP, sm.sandboxed = types.SimpleNamespace(cfg={}), (lambda ws: False)
+    try:
+        orun = types.SimpleNamespace(ws={"path": served, "id": "w"}, procs_seen={4321})
+        asks = {c: sm.outward_effect(orun, c) for c in ("git push origin main", "git -C x push", "npm publish", "./publish.sh", "make deploy",
+                "curl -X POST https://api.example.com/x -d a", "sudo apt install x", "pkill -f node", "kill 12345", "rm -rf /etc/x", "ssh host ls")}
+        passes = {c: sm.outward_effect(orun, c) for c in ("git push --dry-run", "./publish.sh --dry-run", "cat deploy.sh", "python3 release_notes.py",
+                  "curl -d x http://127.0.0.1:8000/", "kill 4321", "rm -rf build", "npm test", "git commit -m push")}
+        check("outward commands are told apart: pushes, publishing, deploy scripts, remote writes, sudo, other processes, paths outside",
+              all(asks.values()) and not any(passes.values()), ({k: v for k, v in asks.items() if not v}, {k: v for k, v in passes.items() if v}))
+        sm.sandboxed = lambda ws: True
+        orun.ws = {"path": served, "id": "w", "sandbox": True}
+        sm.sandbox_settings = lambda ws: {"network": "off"}
+        check("inside a sandbox without the internet, network and host commands change nothing outside and do not ask",
+              not sm.outward_effect(orun, "git push origin main") and not sm.outward_effect(orun, "sudo rm -rf /etc/x")
+              and sm.outward_effect(orun, "./deploy.sh"), sm.outward_effect(orun, "git push origin main"))
+    finally:
+        sm.APP, sm.sandboxed, sm.sandbox_settings = saved_app, saved_sandboxed, saved_settings
     edited = os.path.join(projects, "edit-by-command")
     os.makedirs(edited)
     with open(os.path.join(edited, "README.md"), "w") as fh:

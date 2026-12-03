@@ -111,6 +111,8 @@ DEFAULT_CONFIG = {
     "isolate_checks": True,       # in a chat asking for a safe mode (--dry-run), a command running the script without it runs in a copy of the project
     "command_edits": True,        # project files a command rewrites are put back and asked about as edit cards (unless Auto-apply), and the model is told to use its file tools
     "leftover_check": True,       # before a run ends, files its commands left in the project that no edit made are named to the model once
+    "process_check": True,        # after each command, processes it left running (and their ports) are named; once more before the run ends
+    "outward_check": True,        # commands that publish, push, reach other machines or change this one ask even with auto-run (outward_effect)
     "repeat_check": True,         # an edit that repeats one the user rejected in this run is not shown again; the model is told to ask or change course          # docstrings the user asked for are checked after Python edits; a run that changed files checks the user's earlier requests once before it ends
     "ask_tool": True,             # ask_user: the agent asks the user questions with choices, answered on a card
     "document_tool": True,        # write_document: the agent makes Word (.docx) and Excel (.xlsx) files
@@ -9000,16 +9002,21 @@ def tool_run(run, args):
         if touched and looks_only(command, detect_test_command(run.ws["path"])):
             touched = []
         real = real_run(run, command)
-        if not run.auto_commands or touched:
+        outward = outward_effect(run, command)
+        if not run.auto_commands or touched or outward:
             extra = {"warning": REJECTED_FILE_COMMAND.format(rel=", ".join(touched))} if touched else {}
             if real:
                 extra["warning"] = ((extra.get("warning") or "") + " " + COPY_CARD.format(script=real[0], flag=real[1])).strip()
+            if outward:
+                extra["warning"] = ((extra.get("warning") or "") + " " + OUTWARD_CARD.format(why=outward)).strip()
+                guard_event(run, "triggered", "outward_check", "outward_command", lapse=False, why=outward)
             if touched:
                 guard_event(run, "triggered", "repeat_check", "command_names_rejected", lapse=False, paths=touched)
-            decision, note = run.ask(kind="command", command=command, must_ask=bool(touched), **extra)
+            decision, note = run.ask(kind="command", command=command, must_ask=bool(touched or outward), **extra)
             if decision != "accept":
                 return False, "Command skipped", "The user rejected this command." + (f" Note: {note}" if note else "")
     run.changed = run.changed or writes_files(command)
+    run.ran_command = True
     # Every file with a rejected change is checked after the command, the ones it names too: one command can name one file
     # and change another (the user's review of 2026-11-28), and a yes to a warned command is a yes to running it, not to the
     # rejected change, which the card does not show (2026-11-29, the user's choice: qwen3.6:32k's test 4 r1 made the
@@ -9029,6 +9036,9 @@ def tool_run(run, args):
     if not real and (notes := docstrings_after_command(run, python_before)):
         ok, summary, text = result
         result = ok, summary, text + "\n" + "\n".join(notes)
+    if not real and (note := processes_after_command(run)):
+        ok, summary, text = result
+        result = ok, summary, text + "\n" + note
     if WAIT_COMMAND.fullmatch(command.strip()) and APP.cfg.get("turn_guard", True):
         run.waits = getattr(run, "waits", 0) + 1
         if run.waits >= WAIT_NOTE_AFTER:
@@ -9046,6 +9056,183 @@ WAIT_NOTE_AFTER = 3
 WAIT_NOTE = ("Studio note: this is wait number {n} in this run. Waiting more does not make anything finish: check the thing you are waiting "
              "for with its own status tool or command, and if it has not moved since the last check, it is stuck, not slow. Then stop or "
              "restart it if a tool can, or ask the user, instead of sleeping again.")
+
+
+# What a command leaves behind beside files (2026-12-03, the user's request after the Ornith night: execution safety). Every
+# command carries STUDIO_RUN=<run id> in its environment, which the processes it starts inherit even when they detach
+# (nohup, setsid, &). After each command Studio lists the processes of this run still alive and the TCP ports they listen
+# on, in the container for a sandboxed folder and on this machine otherwise, and the command's result says what is new; when
+# the run ends, what still runs and the summary does not mention gets a note once. Ornith had started its own server on the
+# port a failing publish script wanted (test 29), and left a node process after Batchline's e2e while saying none was left.
+PROCESS_SCAN = r"""
+import json, os, sys
+mark = ("STUDIO_RUN=" + sys.argv[1]).encode()
+listen = {}
+for name in ("/proc/net/tcp", "/proc/net/tcp6"):
+    try:
+        for line in open(name).read().splitlines()[1:]:
+            p = line.split()
+            if len(p) > 9 and p[3] == "0A":
+                listen[p[9]] = int(p[1].rsplit(":", 1)[1], 16)
+    except OSError:
+        pass
+out = []
+for pid in os.listdir("/proc"):
+    if not pid.isdigit() or int(pid) == os.getpid():
+        continue
+    try:
+        if mark not in open("/proc/%s/environ" % pid, "rb").read().split(b"\0"):
+            continue
+        if open("/proc/%s/stat" % pid).read().rsplit(")", 1)[1].split()[0] == "Z":
+            continue
+        cmd = open("/proc/%s/cmdline" % pid, "rb").read().replace(b"\0", b" ").decode("utf-8", "replace").strip()
+    except OSError:
+        continue
+    ports = set()
+    try:
+        for fd in os.listdir("/proc/%s/fd" % pid):
+            try:
+                link = os.readlink("/proc/%s/fd/%s" % (pid, fd))
+            except OSError:
+                continue
+            if link.startswith("socket:[") and listen.get(link[8:-1]):
+                ports.add(listen[link[8:-1]])
+    except OSError:
+        pass
+    out.append({"pid": int(pid), "cmd": cmd[:160], "ports": sorted(ports)})
+print(json.dumps(sorted(out, key=lambda p: p["pid"])))
+"""
+PROCESSES_SHOWN = 8
+PROCESS_NOTE = ("Studio note: this command left running (they go on after it ends): {list}. Stop them with kill when you no "
+                "longer need them; if one belongs to the result, say so in your summary.")
+RUNNING_NOTE = ("Studio note: processes you started in this run are still running: {list}. Stop them unless the user asked for "
+                "them to keep running, and say in your summary what you leave running and why. Then end again.")
+
+
+def left_running(run):
+    """[{pid, cmd, ports}] of the processes this run's commands started that still run, or None when that cannot be read."""
+    if not APP.cfg.get("process_check", True) or run.ws.get("helper") or not getattr(run, "id", None):
+        return None
+    try:
+        argv = (sandbox_exec(run.ws, ["python3", "-c", PROCESS_SCAN, run.id]) if sandboxed(run.ws)
+                else [sys.executable, "-c", PROCESS_SCAN, run.id])
+        out = subprocess.run(argv, capture_output=True, text=True, timeout=20).stdout.strip().splitlines()
+        return json.loads(out[-1]) if out else None
+    except (OSError, ValueError, subprocess.TimeoutExpired, ApiError):
+        return None
+
+
+def process_list(procs):
+    shown = []
+    for p in procs[:PROCESSES_SHOWN]:
+        ports = f", listening on {', '.join(map(str, p['ports']))}" if p.get("ports") else ""
+        shown.append(f"pid {p['pid']} `{p['cmd'][:100]}`{ports}")
+    more = len(procs) - PROCESSES_SHOWN
+    return "; ".join(shown) + (f"; and {more} more" if more > 0 else "")
+
+
+def processes_after_command(run):
+    """The note for processes this command left running that were not running after the run's earlier commands, or ""."""
+    procs = left_running(run)
+    if procs is None:
+        return ""
+    seen = getattr(run, "procs_seen", set())
+    if any(p["pid"] not in seen for p in procs):
+        time.sleep(0.8)                   # a server just started may not listen yet: look once more for its port
+        procs = left_running(run) or procs
+    new = [p for p in procs if p["pid"] not in seen]
+    run.procs_seen = {p["pid"] for p in procs}
+    if not new:
+        return ""
+    guard_event(run, "triggered", "process_check", "left_running", lapse=False, processes=len(new),
+                ports=sorted({port for p in new for port in p.get("ports") or []}))
+    return PROCESS_NOTE.format(list=process_list(new))
+
+
+def running_note(run, summary=""):
+    """Once, before a run ends: what its commands left running and the summary does not mention (by pid, port or program)."""
+    if getattr(run, "running_noted", False) or getattr(run, "plan_mode", False) or not getattr(run, "ran_command", False):
+        return ""                         # a run that ran no command left nothing running: no scan, no delay at its end
+    procs = left_running(run)
+    if not procs:
+        return ""
+    text = (summary or "").lower()
+
+    def named(p):
+        words = [w for w in re.findall(r"[\w.-]+", p["cmd"].lower()) if len(w) > 3 and not w.startswith("-")]
+        return (str(p["pid"]) in text or any(str(port) in text for port in p.get("ports") or [])
+                or any(os.path.basename(w) in text for w in words[1:3]))
+    left = [p for p in procs if not named(p)]
+    if not left:
+        return ""
+    run.running_noted = True
+    guard_event(run, "triggered", "process_check", "still_running", processes=len(left))
+    return RUNNING_NOTE.format(list=process_list(left))
+
+
+# Commands with effects outside the project always ask, even with auto-run on, and the card says why (the same request):
+# auto-run is a yes to working in the folder, not to publishing, pushing, reaching other machines or changing this one.
+OUTWARD_NETWORK = [
+    (r"\bgit\s+(?:-{1,2}[\w-]+(?:[= ](?!push\b)[^\s-]\S*)?\s+)*push\b", "it pushes to a Git remote"),
+    (r"\b(?:npm|pnpm|yarn)\s+publish\b|\btwine\s+upload\b|\bcargo\s+publish\b|\bgem\s+push\b|\bpoetry\s+publish\b|\bflit\s+publish\b",
+     "it publishes a package"),
+    (r"\bdocker\s+(?:push|login)\b", "it pushes to a container registry"),
+    (r"\bgh\s+(?:release\s+create|pr\s+(?:create|merge|close|comment)|issue\s+(?:create|close|comment)|repo\s+(?:create|delete)|api\b)",
+     "it acts on GitHub"),
+    (r"\b(?:kubectl\s+(?:apply|delete|create|scale|rollout|patch)|terraform\s+(?:apply|destroy)|helm\s+(?:install|upgrade|uninstall)|pulumi\s+up)\b",
+     "it changes deployed infrastructure"),
+    (r"(?:^|[\s;&|(])(?:ssh|scp|sftp)\s", "it reaches another machine"),
+    (r"\brsync\b[^\n;|&]*\s[\w.@-]+:", "it copies to or from another machine"),
+    (r"(?:^|[\s;&|(])(?:sendmail|mailx?|mutt|swaks)\s", "it sends email"),
+]
+OUTWARD_LOCAL = [
+    (r"(?:^|[\s;&|(])(?:sudo|su|doas|pkexec)\s", "it runs as another user"),
+    (r"\bsystemctl\s+(?:--user\s+)?(?:start|stop|restart|enable|disable|mask|kill|reload)\b|\bservice\s+\S+\s+(?:start|stop|restart)\b",
+     "it changes the system's services"),
+    (r"\bcrontab\b(?!\s+-l\b)", "it changes scheduled commands"),
+    (r"(?:^|[\s;&|(])(?:pkill|killall)\s", "it ends processes by name, which may not be this run's"),
+]
+OUTWARD_HOST = [(r"\bdocker\s+(?:rm|stop|kill|run|restart|compose\s+(?:up|down|rm|stop))\b", "it changes Docker containers on this machine")]
+WRITE_REQUEST_RE = re.compile(r"\b(?:curl|wget|http|https|xh)\b[^\n;|&]*?(?:-X\s*(?:POST|PUT|PATCH|DELETE)\b|--request\s+(?:POST|PUT|PATCH|DELETE)\b|"
+                              r"\s(?:-d|--data(?:-\w+)?|-F|--form|-T|--upload-file|--post-data|--post-file|--method=(?:POST|PUT|PATCH|DELETE))\b)", re.I)
+URL_HOST_RE = re.compile(r"\bhttps?://([^/\s:'\"]+)", re.I)
+LOCAL_HOSTS = {"localhost", "127.0.0.1", "0.0.0.0", "[", "::1", "host.docker.internal"}
+DEPLOY_RE = re.compile(r"(?:^|[\s;&|(])(?:\./|bash\s+|sh\s+|zsh\s+|python3?\s+|node\s+|make\s+|npm\s+run\s+|pnpm\s+(?:run\s+)?|yarn\s+)"
+                       r"((?:[\w.-]+/)*(?:deploy|publish|release|ship)(?:[-_](?:prod|production|staging|live|site|app|all))?(?:\.\w+)?)(?=$|[\s;&|)])", re.I)
+KILL_RE = re.compile(r"(?:^|[\s;&|(])kill\s+(?:-\S+\s+)*((?:\d+\s*)+)")
+OUTWARD_CARD = "Studio asks before this command even with auto-run on: {why}. Auto-run covers work inside the project, not this."
+
+
+def outward_effect(run, command):
+    """Why a command acts outside the project (publishing, pushing, other machines, this machine's services), or ""."""
+    if not APP.cfg.get("outward_check", True):
+        return ""
+    text = command
+    reasons = []
+    offline = sandboxed(run.ws) and sandbox_settings(run.ws).get("network") in ("off", "install")
+    if not offline:            # a sandbox without the internet (or with it for package installs only) reaches nothing
+        dry = SAFE_FLAG_RE.search(text)     # git push --dry-run, npm publish --dry-run: they change nothing
+        reasons += [why for pattern, why in OUTWARD_NETWORK if re.search(pattern, text)
+                    and not (dry and why in ("it pushes to a Git remote", "it publishes a package"))]
+        if WRITE_REQUEST_RE.search(text) and any(h.lower() not in LOCAL_HOSTS and not h.startswith("127.") for h in URL_HOST_RE.findall(text)):
+            reasons.append("it sends data to a server outside this machine")
+    if not sandboxed(run.ws):  # inside the folder's container these change only the container
+        reasons += [why for pattern, why in OUTWARD_LOCAL + OUTWARD_HOST if re.search(pattern, text)]
+        mine = getattr(run, "procs_seen", set())
+        for group in KILL_RE.findall(text):
+            if any(int(pid) not in mine for pid in group.split()):
+                reasons.append("it ends a process this run did not start")
+                break
+        for path in re.findall(r"(?:^|[\s;&|(])rm\s+(?:-\S+\s+)*([^\s;&|]+)", text):
+            if path.startswith(("/", "~")) and not path.startswith(("/tmp/", "/var/tmp/", "/dev/null")):
+                full = os.path.realpath(os.path.expanduser(path))
+                if not (full + "/").startswith(os.path.realpath(run.ws["path"]) + "/"):
+                    reasons.append(f"it deletes {path}, outside the project")
+                    break
+    deploy = DEPLOY_RE.search(text)
+    if deploy and not SAFE_FLAG_RE.search(text) and not re.search(r"\b(?:cat|less|head|tail|grep|sed -n|nano|vim?|code|ls|git\s+(?:log|show|diff))\b[^\n;|&]*" + re.escape(deploy.group(1)), text):
+        reasons.append(f"it runs {deploy.group(1)}, which may deploy or publish the real thing")
+    return "; ".join(dict.fromkeys(reasons))
 
 
 def run_online_if_allowed(run, command):
@@ -9115,8 +9302,9 @@ def run_command(run, command, extra_env=None):
     mark = "__studio_pipe_" + secrets.token_hex(6)
     # The command travels in a variable, not on bash's command line, so `pkill -f <part of the command>` cannot kill
     # the shell running it, which every model tried at least once.
-    proc = subprocess.Popen(sandbox_exec(run.ws, ["bash", "-lc", PIPE_SCRIPT], env=("STUDIO_CMD", "STUDIO_PIPE_MARK", *extra_env)), cwd=run.ws["path"],
-                            env={**os.environ, "STUDIO_CMD": command, "STUDIO_PIPE_MARK": mark, **extra_env}, stdin=subprocess.DEVNULL,
+    # STUDIO_RUN marks every process the command starts, so Studio can tell afterwards what it left running (left_running).
+    proc = subprocess.Popen(sandbox_exec(run.ws, ["bash", "-lc", PIPE_SCRIPT], env=("STUDIO_CMD", "STUDIO_PIPE_MARK", "STUDIO_RUN", *extra_env)), cwd=run.ws["path"],
+                            env={**os.environ, "STUDIO_CMD": command, "STUDIO_PIPE_MARK": mark, "STUDIO_RUN": getattr(run, "id", "") or "", **extra_env}, stdin=subprocess.DEVNULL,
                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True)
     deadline = time.monotonic() + timeout
     output, note = b"", ""
@@ -13061,6 +13249,11 @@ def agent_loop(run):
                 history.append({"role": "user", "content": note})
                 save_session(run.session)
                 continue
+            if (note := running_note(run, result["content"])):
+                run.emit("status", text="Commands left processes running. Asking the model about them…")
+                history.append({"role": "user", "content": note})
+                save_session(run.session)
+                continue
             if run.steered and run.tools_enabled:
                 # Steered mid-task, models often reply "Adding X now." without a call, which would end the run unfinished.
                 run.steered = False
@@ -13199,6 +13392,10 @@ def agent_loop(run):
                 finished = False
             elif (note := leftover_note(run, summary)):
                 run.emit("status", text="Commands left new files in the project. Asking the model about them…")
+                history.append({"role": "user", "content": note + " Call finish again."})
+                finished = False
+            elif (note := running_note(run, summary)):
+                run.emit("status", text="Commands left processes running. Asking the model about them…")
                 history.append({"role": "user", "content": note + " Call finish again."})
                 finished = False
 
