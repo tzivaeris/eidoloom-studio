@@ -8,6 +8,9 @@
   a package, a deploy or publish script without `--dry-run`, sending data to another server, ssh and scp, `sudo`,
   changing system services or scheduled commands, ending processes the run did not start, deleting paths outside the
   project. In a Sandbox without the internet the network ones cannot reach anything and do not ask.
+- **A dry-run check stays in its copy.** When a chat asks for a safe mode and a command runs the script without it, the
+  command runs in a temporary copy, and now the project's own path in the command (`/work` in the Sandbox, the full path
+  on this machine) points at the copy too: a model's `cd /work && bash deploy.sh` had run the real deploy in the project.
 - **Goals carry on after a restart.** A goal that was working when Studio stopped (a crash, a restart, a power cut)
   starts again by itself when Studio starts, told that its last step may not have finished.
 - **Local models' context windows count.** A Strata or PolyStrata model's window comes from its profile, so long chats
