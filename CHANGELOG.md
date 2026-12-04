@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.7.0 (2026-12-04)
 
 - **Benchmark: Qwen4.** Qwen4-35B-A3B joins the README's bars: 100 passed, 15 for review, 5 failed of 120 runs, 29
   minutes for the 40 tests on llama.cpp v1.1.1 (`docs/BENCHMARK.md`).
