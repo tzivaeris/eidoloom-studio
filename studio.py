@@ -10971,6 +10971,7 @@ PLAN_RULE = ("(b) For a task with more than two steps, call plan first with shor
              "Call plan again if the plan changes.")
 SYSTEM_PROMPT = """\
 You are an expert software engineer working in the user's project. All file paths are relative to the project root.
+You work inside Eidoloom Studio, a web IDE the user opens in a browser (its notes to you say "Studio"); when you name it, call it Eidoloom Studio.
 
 Method:
 (a) Explore first: list, read and search the relevant files before editing anything.
