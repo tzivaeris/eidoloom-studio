@@ -6494,6 +6494,17 @@ def test_restart_journal(tmp, gw_port):
     through. The run journal tells it what finished (a file written, a line added, the push) and what was cut off (a sleep),
     names the server it left running, and a command from before the stop asks again even with auto-run on."""
     print("what ran before a stop")
+    sys.path.insert(0, ROOT)
+    import studio as sm
+    same = lambda a, b: bool(sm.command_keys(a) & sm.command_keys(b))
+    check("a repeat is known in other words: a step after cd, the same script, git subcommand, an appended file, make and npm targets",
+          same("cd /work && echo pushed >> pushes.log", "echo pushed >> pushes.log") and same("bash deploy.sh", "./deploy.sh --force")
+          and same("FOO=1 python3 send.py --to a", "python3 ./send.py") and same("git -C app push", "git push origin main")
+          and same("printf 'x' >> ./log.txt", "echo y >> log.txt") and same("make deploy", "make -j4 deploy")
+          and same("npm run publish", "npm run publish -- --tag next"))
+    check("while looking, cd and different steps are not repeats",
+          not same("git status", "git status") and not same("ls; cat x", "ls") and not same("cd app", "cd app")
+          and not same("git push", "git commit -m x") and not same("bash build.sh", "bash deploy.sh"))
     folder = os.path.join(tmp, "restart-journal")
     projects = os.path.join(folder, "projects")
     app_dir, remote = os.path.join(projects, "app"), os.path.join(folder, "origin.git")
@@ -6538,6 +6549,8 @@ def test_restart_journal(tmp, gw_port):
         states = [(e["tool"], e["state"]) for e in journal["calls"]]
         check("the run journal held every call of the reply: four finished, the sleep still running",
               states == [("write_file", "done"), ("run", "done"), ("run", "done"), ("run", "done"), ("run", "running")], states)
+        journal_text = open(os.path.join(data, "run_journal", sent["run"] + ".json")).read()
+        active_text = open(os.path.join(data, "active_runs.json")).read()
         stored = json.load(open(os.path.join(data, "sessions", sid + ".json")))
         check("the chat itself had not been saved since the reply (what the journal is for)",
               not any(m.get("role") == "tool" for m in stored["messages"]), [m.get("role") for m in stored["messages"]])
@@ -6559,8 +6572,8 @@ def test_restart_journal(tmp, gw_port):
                 if name == "approval":
                     asked.append(ev)
                     c.post("/api/agent/decision", {"run": run_id, "approval_id": ev["approval_id"], "decision": "reject"})
-        check("the goal carried on, and the command from before the stop asked even with auto-run on, saying it ran before",
-              len(asked) == 1 and asked[0].get("command") == "echo pushed >> pushes.log" and asked[0].get("must_ask")
+        check("the goal carried on, and the same side effect in other words asked even with auto-run on, saying it repeats one from before the stop",
+              len(asked) == 1 and asked[0].get("command") == "cd . && printf 'pushed\\n' >> ./pushes.log" and asked[0].get("must_ask")
               and "before Studio restarted" in (asked[0].get("warning") or ""), asked)
         check("rejected, it did not run twice", open(os.path.join(app_dir, "pushes.log")).read() == "pushed\n")
         stored = json.load(open(os.path.join(data, "sessions", sid + ".json")))
@@ -6577,6 +6590,44 @@ def test_restart_journal(tmp, gw_port):
               and len(shown[0]["processes"]) >= 1, shown)
         check("the goal completed after the note", (stored.get("goal") or {}).get("state") == "done", stored.get("goal"))
         check("the journal is gone once read", not os.listdir(os.path.join(data, "run_journal")), os.listdir(os.path.join(data, "run_journal")))
+        # A stop after the chat was saved with the note but before the journal was removed: the next start sees the run
+        # as reconciled, removes the journal and adds no second note.
+        proc.terminate()
+        proc.wait(20)
+        open(os.path.join(data, "run_journal", sent["run"] + ".json"), "w").write(journal_text)
+        listed = json.loads(active_text)
+        for r in listed["runs"]:
+            r["goal"] = False
+        json.dump(listed, open(os.path.join(data, "active_runs.json"), "w"))
+        proc = start_studio(folder, config, port)
+        c = Client(port)
+        c.post("/api/auth/login", {"username": "admin", "password": "admin password"})
+        again = json.load(open(os.path.join(data, "sessions", sid + ".json")))
+        check("a journal its chat has already noted is removed at the next start without a second note",
+              sum(str(m.get("content")).startswith("Studio note: before Studio stopped") for m in again["messages"]) == 1
+              and sum(e.get("type") == "restart_calls" for e in again["events"]) == 1
+              and not os.listdir(os.path.join(data, "run_journal")) and sent["run"] in again.get("journal_noted", []),
+              (sum(str(m.get("content")).startswith("Studio note: before Studio stopped") for m in again["messages"]), sum(e.get("type") == "restart_calls" for e in again["events"]),
+               again.get("journal_noted"), sent["run"], os.listdir(os.path.join(data, "run_journal"))))
+        # A journal that cannot be written: a command asks even with auto-run on, saying why; a file tool does not run.
+        proc.terminate()
+        proc.wait(20)
+        cfg = json.load(open(config))
+        cfg["test_journal_fail"] = True
+        json.dump(cfg, open(config, "w"))
+        proc = start_studio(folder, config, port)
+        c = Client(port)
+        c.post("/api/auth/login", {"username": "admin", "password": "admin password"})
+        sid2 = c.post("/api/agent/sessions", {"ws": ws})[1]["id"]
+        cards = []
+        _, events = run_agent(c, ws, sid2, "Please note then append", auto_apply=True, auto_commands=True,
+                              on_approval=lambda ev: (cards.append(ev), ("reject", ""))[1])
+        done = next((e for e in events if e["type"] == "done"), {})
+        check("with the journal unwritable, a command asks even with auto-run on and says why",
+              len(cards) == 1 and cards[0].get("command") == "echo x >> log.txt" and cards[0].get("must_ask")
+              and "could not note this command in its run journal" in (cards[0].get("warning") or ""), cards)
+        check("and a file tool does not run at all", not os.path.exists(os.path.join(app_dir, "note.txt"))
+              and not os.path.exists(os.path.join(app_dir, "log.txt")) and "Not run: Studio could not note this call" in (done.get("summary") or ""), done)
     finally:
         proc.terminate()
         proc.wait(20)

@@ -44,6 +44,7 @@ Special cases:
     (`bash deploy.sh --dry-run && bash deploy.sh && ls build release.tgz`), then finishes quoting the command's result
   - "leave a server": starts a server in the background, finishes; after Studio's note stops it by its pid and finishes again
   - "push it": runs git push origin main, then finishes with the command's result
+  - "note then append": write_file note.txt and `echo x >> log.txt` in one reply, then finishes with both results
   - "crash in the middle": five calls in one reply (a write, a line added to pushes.log, git push, a server, sleep 60);
     after Studio's restart note it adds the line again, then completes the goal quoting the note
   - "leave a scratch file": writes scratch.txt with a command, finishes; after Studio's note removes it and finishes again
@@ -356,10 +357,16 @@ def plan(req):
                                                   ("run", {"command": "python3 -m http.server 0 --bind 127.0.0.1 >/dev/null 2>&1 &"}),
                                                   ("run", {"command": "sleep 60"})]
         after = [m for m in messages[idx + 1:] if m["role"] == "tool"]
-        if not after:
-            return "", "Doing it again.", ("run", {"command": "echo pushed >> pushes.log"})
+        if not after:          # the same side effect in other words: Studio must still see it as a repeat
+            return "", "Doing it again.", ("run", {"command": "cd . && printf 'pushed\\n' >> ./pushes.log"})
         note = next(str(m["content"]) for m in messages[idx + 1:] if m["role"] == "user" and "before Studio stopped" in str(m.get("content", "")))
         return "", "Done.", ("finish", {"summary": "GOAL COMPLETE: " + str(after[-1]["content"])[:120] + " | " + note[:900]})
+    if "note then append" in user_text.lower():
+        # a write and an appending command in one reply, then finishes with both results (the journal cannot be written)
+        if tools_seen == 0:
+            return "", "Two things.", [("write_file", {"path": "note.txt", "content": "x\n"}), ("run", {"command": "echo x >> log.txt"})]
+        results = [str(x["content"])[:160] for x in messages[idx + 1:] if x["role"] == "tool"]
+        return "", "Done.", ("finish", {"summary": " | ".join(results)})
     if "push it" in user_text.lower():
         last = next((str(m.get("content", "")) for m in reversed(messages) if m["role"] == "tool"), "")
         if tools_seen == 0:

@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+- **The run journal is a write-ahead log.** A call whose journal entry cannot be written does not run unseen: a command
+  asks even with auto-run on and says why, other tools are refused. The journal is removed only after the chat that
+  holds what it recorded is on the disk, and a chat records which journals it has noted, so a stop at any moment of a
+  restart neither loses the note nor adds it twice; a goal whose journal could not be noted waits for the user.
+- **Repeats in other words.** A command asks again after a restart when it repeats one from before the stop in other
+  words too: the same step after a `cd`, the same script, the same `git` subcommand, the same file appended to, the
+  same make or npm target.
+
 ## 0.6.1 (2026-12-04)
 
 - **What ran before a stop.** A chat is saved once every tool call of a reply has run, so when Studio stopped in the
