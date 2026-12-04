@@ -18149,10 +18149,11 @@ JOURNAL_PROCS_NOTE = ("Studio note: processes started before Studio stopped are 
 RESTART_CARD = ("This command repeats one that ran, or was cut off while it ran, before Studio restarted, and whose result never "
                 "reached the chat: running it again may do the same thing twice.")
 RESTART_REJECTED = ("Studio asked because the command repeats one that ran, or was cut off while it ran, before Studio "
-                    "restarted. Unless the user's note says otherwise, take the no as the user's answer that it already "
-                    "took effect: do not run it again in any form (another wording, a retry loop, a direct request to the "
-                    "same service), do the other steps it held that are still to do on their own, and ask the user if you "
-                    "still need to know.")
+                    "restarted, and the user said no: it must not run again as it is, in any form (another wording, a retry "
+                    "loop, a direct request to the same service). Follow the user's note if there is one. If some of its "
+                    "steps may not have run (a command cut off part way), run only those, each on its own, once you have "
+                    "checked they did not (the files, or the service's state you can read without changing it), or ask the "
+                    "user which ones are done.")
 JOURNAL_FAILED_CARD = ("Studio could not note this command in its run journal ({why}), so if Studio stopped while it ran, "
                        "the next start would not know it ran.")
 JOURNAL_FAILED = ("Not run: Studio could not note this call in its run journal ({why}), and it runs no call that changes "

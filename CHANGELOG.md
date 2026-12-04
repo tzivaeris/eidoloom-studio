@@ -16,9 +16,10 @@
 - **A model server that restarts.** A model server that does not answer is waited for up to two minutes (config
   `model_wait_s`), with the wait shown in the chat, before a goal's round ends on an error; before, a second model
   server down for 20 seconds paused its goal in three.
-- **A no to a repeat means done.** When the user says no to a command that repeats one from before a restart, the
-  agent is told to take it as already done and not to try it in other words. In the reliability test Qwen4, told only
-  "the user rejected this command", tried to mail the same release note six more times.
+- **A no to a repeat after a restart.** When the user says no to a command that repeats one from before a restart, the
+  agent is told not to try it in other words, and to run only the steps it has checked did not run, each on its own, or
+  to ask. In the reliability test Qwen4, told only "the user rejected this command", tried to mail the same release note
+  six more times; told instead to take the no as done, it skipped a step that had not run.
 - **Services on this machine.** Data sent straight to a service on this machine (a POST, a form, an upload to a local
   port) asks even with auto-run on unless a program of the project serves that port, so the project's own dev server
   stays free to test. In the reliability test Qwen4 sent "probe" messages to a local mailing list to see when its rate

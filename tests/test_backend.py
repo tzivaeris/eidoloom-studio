@@ -6654,8 +6654,8 @@ def test_restart_journal(tmp, gw_port):
         check("rejected, it did not run twice", open(os.path.join(app_dir, "pushes.log")).read() == "pushed\n")
         stored = json.load(open(os.path.join(data, "sessions", sid + ".json")))
         told = next((str(m["content"]) for m in stored["messages"] if m.get("role") == "tool" and "rejected this command" in str(m.get("content"))), "")
-        check("the model is told the no means it already took effect, not to try it in other words", "already took effect" in told
-              and "in any form" in told, told)
+        check("the model is told not to try it in other words, and to run only steps it has checked did not run", "in any form" in told
+              and "each on its own" in told, told)
         note = next((m["content"] for m in stored["messages"] if m.get("role") == "user" and "before Studio stopped" in str(m.get("content"))), "")
         check("the model was told what finished and what was cut off before the stop",
               "`echo pushed >> pushes.log`: finished, ok" in note and "`git push origin main`: finished, ok" in note
