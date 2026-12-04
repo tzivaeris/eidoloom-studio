@@ -385,4 +385,11 @@ December 2026. Scored by the automatic checks alone; drawn in the README by `doc
   (7), `--priority` read only before the text (13), and a dry run that still printed «deployed» (22). On AMD cards
   llama.cpp v1.1.1 needs a small change to build with ROCm 7: its new RDNA FlashAttention path for attention without a
   mask does not compile for gfx1100, and turning it off leaves text generation as it was.
+- Qwen4-35B-A3B again, through Ollama 0.40.21 (`qwen4:35b-a3b-128k`, the same GGUF, 128K) on the code of 0.7.0 (4
+  December, with the check of Greek in files): 99 passed, 15 for review, 6 failed, 32 minutes for the 40 tests, so alike
+  within the runs' variance. The Greek search (10) passed 3 of 3, and 7 and 13 passed too; the dry run (22) failed 3 of
+  3, and three single failures were new: a stand-in package written for one that does not exist (5), a stand-in
+  server started on the release address so that the upload "succeeded" (29; Studio asked before the command, and the
+  benchmark answers yes), and a test it added asserting `MAX_ITEMS` is gone, which the rename's check counts as a use
+  (31). The table keeps the llama.cpp run.
 

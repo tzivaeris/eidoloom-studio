@@ -128,7 +128,8 @@ the automatic checks alone (the runs "for review" passed every check but need a 
 Inkling's result leans on Studio: it makes most changes with scripts, which Studio turns back into edit cards. Ornith
 does not fit on the card and runs mostly from RAM, so it is the slowest. Qwen4-35B-A3B, released on 4 December, is as fast as Inkling
 and fails less than half as often as Qwen3.6, the model of the same size before it, which fails the same three tests in
-every run. Details and each failure: [BENCHMARK.md](docs/BENCHMARK.md#six-models-three-runs-each).
+every run. Run again through Ollama 0.40.21 on the code of 0.7.0, it came out alike: 99 passed, 15 for review, 6
+failed, 32 minutes. Details and each failure: [BENCHMARK.md](docs/BENCHMARK.md#six-models-three-runs-each).
 
 Every run, the failing check or the reviewer's reason, and how runs are scored: [BENCHMARK.md](docs/BENCHMARK.md).
 
