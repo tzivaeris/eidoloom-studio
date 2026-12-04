@@ -117,11 +117,17 @@ and none stopped unfinished. It also found a gap: after a rejection it sent the 
 name or with its uses rewritten, which Studio's checks let through. That is fixed, and on the rerun it asked the user in
 3 of 3 runs. Details: [BENCHMARK.md](docs/BENCHMARK.md#a-second-model-qwen3632k-both-arms).
 
-In December the 40 tests ran on four models with the guards on, scored by the checks alone (pass, review, fail):
-Inkling 2 Mini on PolyStrata 35/5/0 in each of three runs (about 28 minutes for all 40), Swift 1.5 on Strata 35/5/0
-(52 minutes), Qwen3.8 27B with 128K of context on Ollama 33/5/2, and Qwen3.6 35B-A3B 29/4/7. Four of the Qwen failures
-became new checks; the rest were the model's own logic. Details:
-[BENCHMARK.md](docs/BENCHMARK.md#four-models-on-the-december-code).
+In December five local models ran the 40 tests three times each with the guards on, on one 24 GB AMD card, scored by
+the automatic checks alone (the runs "for review" passed every check but need a person's judgement):
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/benchmark-dark.svg">
+  <img src="docs/benchmark-light.svg" alt="Of 120 runs each: Inkling 2 Mini 105 passed, 15 for review, 0 failed, 28 minutes for the 40 tests; Swift 1.5 104, 15, 1, 52 minutes; Ornith 1.5 122B 104, 14, 2, 112 minutes; Qwen3.8 27B 102, 14, 4, 62 minutes; Qwen3.6 35B-A3B 86, 12, 22, 51 minutes.">
+</picture>
+
+Inkling's result leans on Studio: it makes most changes with scripts, which Studio turns back into edit cards. Ornith
+does not fit on the card and runs mostly from RAM, so it is the slowest. Qwen3.6 fails the same three tests in every
+run. Details and each failure: [BENCHMARK.md](docs/BENCHMARK.md#five-models-three-runs-each).
 
 Every run, the failing check or the reviewer's reason, and how runs are scored: [BENCHMARK.md](docs/BENCHMARK.md).
 
@@ -291,7 +297,7 @@ Inkling 2 Mini comes in two choices. PolyStrata's own setup offers it up to 128K
 experimental); for **256K** Studio runs that setup and then writes a second profile, a copy of the first with the
 context widened, as the benchmark's was made. At 256K it was the strongest model in Studio's December benchmark: 35 of
 the 40 agent tests passed by the checks, 5 for review, none failed, in each of three runs, about 28 minutes for all 40
-against 52 for Swift 1.5 (details in [BENCHMARK.md](docs/BENCHMARK.md#four-models-on-the-december-code)). It tends to
+against 52 for Swift 1.5 (details in [BENCHMARK.md](docs/BENCHMARK.md#five-models-three-runs-each)). It tends to
 change files with scripts rather than edit tools; Studio puts such changes back and shows them as edit cards, so you
 still approve each one.
 

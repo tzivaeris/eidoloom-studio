@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **Benchmark: five models.** The README shows the December benchmark as bars: five local models, 40 tests three
+  times each (`docs/make_benchmark.py`, details in `docs/BENCHMARK.md`).
 - **Benchmark: HEAD claims.** The route-inventory test now also fails a reply that says an API route answers HEAD
   when the project answers it with 405 (`head_claims` in `sandbox/overnight.py`).
 - **Fewer false alarms.** Asking to keep a function's behaviour ("without changing what it does") no longer sends its

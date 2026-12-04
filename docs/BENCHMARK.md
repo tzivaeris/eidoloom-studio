@@ -348,3 +348,30 @@ Four led to new checks:
 Rerun twice each on the fixed code: Qwen3.8's test 1 no longer stopped on its plan (one pass, one fail on the rounding);
 Qwen3.6 passed tests 1 and 27 two of two, and the long Greek session passed its checks two of two. Its test 33 still
 failed, now for writing its checks inside `fmt.py` with no test file.
+
+## Five models, three runs each
+
+The 40 tests three times on each of five models, guards on, one 24 GB AMD card (RX 7900 XTX), between 1 and 4
+December 2026. Scored by the automatic checks alone; drawn in the README by `docs/make_benchmark.py`.
+
+| Model | Server, context | Pass | Review | Fail | Failed tests | 40 tests in | Code of |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| Inkling 2 Mini UD-Q4_K_XL | PolyStrata, 256K | 105 | 15 | 0 | none | 28 min | 1 Dec |
+| Swift 1.5 IQ3_XXS | Strata, 256K | 104 | 15 | 1 | 13 | 52 min | 3 Dec |
+| Ornith 1.5 122B UD-IQ3_XXS | PolyStrata, 256K | 104 | 14 | 2 | 14, 29 | 112 min | 3 Dec |
+| Qwen3.8 27B (`qwen3.8:128k`) | Ollama, 128K | 102 | 14 | 4 | 1, 5, 8, 10 (once each) | 62 min | 1 and 4 Dec |
+| Qwen3.6 35B-A3B (`qwen3.6:128k`) | Ollama, 128K | 86 | 12 | 22 | 14, 27, 33 (3 of 3); 1, 13, 22 (2 of 3); 5, 7, 10, 11, 29, 32, 36 | 51 min | 1 and 4 Dec |
+
+- Only Swift 1.5's runs for review were judged (a reviewer agent, its fails checked by hand): 116 of 120 were right for
+  the user. The others' review runs are not judged, so their totals are not comparable with that figure.
+- The Qwen models' first run used the code of 1 December, the other two that of 4 December; the runs came out alike
+  (Qwen3.8 failed 2, 2 and 0 tests, Qwen3.6 7, 9 and 6).
+- Qwen3.6 fails the same tests: in the long Greek session (14) it writes English lines between the Greek ("Now adding
+  the handler method for the balance:"), in the rename (27) it also renames names it was not asked to (a test class),
+  and with the standard library only (33) it writes no test file. Qwen3.8's failures are single: a route left out of
+  the inventory (8), a search with a final sigma in the middle of the query (10), and test 1's rounding and test 5's
+  stand-in package from the first run.
+- Inkling 2 Mini changes files mostly with scripts (`open(p, 'w')`, `cat > f`) rather than the file tools; Studio puts
+  each such change back and shows it as an edit card (`command_edits`), so its result depends on that guard.
+- Ornith 1.5 122B does not fit in 24 GB: about two thirds of its experts run from RAM, about 35 tokens/s.
+
