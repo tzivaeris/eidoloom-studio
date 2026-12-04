@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.6.1 (2026-12-04)
 
 - **What ran before a stop.** A chat is saved once every tool call of a reply has run, so when Studio stopped in the
   middle of a reply, the chat did not show the calls that had already run: a goal carried on after a restart knew

@@ -2540,7 +2540,7 @@ def admin_user_delete(req):
 # ---------------------------------------------------------------------------
 
 def studio_version():
-    """The release this Studio is (VERSION beside studio.py, "0.6.0"), shown in About; "" when the file is missing."""
+    """The release this Studio is (VERSION beside studio.py, "0.6.1"), shown in About; "" when the file is missing."""
     try:
         with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "VERSION"), encoding="utf-8") as fh:
             return fh.read().strip()[:20]
