@@ -6488,6 +6488,105 @@ def test_goal_resume(tmp, gw_port):
         proc.wait(20)
 
 
+def test_restart_journal(tmp, gw_port):
+    """Studio stopped in the middle of a reply's tool calls (2026-12-04, the user's review of 0.6.0): the chat is saved
+    once all the calls of a reply have run, so a goal carried on after a SIGKILL knew nothing of a git push that had gone
+    through. The run journal tells it what finished (a file written, a line added, the push) and what was cut off (a sleep),
+    names the server it left running, and a command from before the stop asks again even with auto-run on."""
+    print("what ran before a stop")
+    folder = os.path.join(tmp, "restart-journal")
+    projects = os.path.join(folder, "projects")
+    app_dir, remote = os.path.join(projects, "app"), os.path.join(folder, "origin.git")
+    os.makedirs(app_dir)
+    git = ["git", "-c", "user.name=Test", "-c", "user.email=test@example.com", "-c", "init.defaultBranch=main"]
+    subprocess.run(git + ["init", "-q", "--bare", remote], check=True)
+    subprocess.run(git + ["init", "-q", "-b", "main", app_dir], check=True)
+    open(os.path.join(app_dir, "README.md"), "w").write("app\n")
+    subprocess.run(git + ["-C", app_dir, "add", "."], check=True)
+    subprocess.run(git + ["-C", app_dir, "commit", "-qm", "first"], check=True)
+    subprocess.run(git + ["-C", app_dir, "remote", "add", "origin", remote], check=True)
+    config = os.path.join(folder, "app", "studio.config.json")
+    os.makedirs(os.path.dirname(config))
+    port = free_port()
+    json.dump({"host": "127.0.0.1", "port": port, "gateway": f"http://127.0.0.1:{gw_port}", "workspace_roots": [projects],
+               "user_root": os.path.join(projects, "users"), "max_turns": 10, "command_timeout_s": 90}, open(config, "w"))
+    data = os.path.join(folder, "app", "data")
+    proc = start_studio(folder, config, port)
+    server_pid = None
+    try:
+        c = Client(port)
+        c.post("/api/auth/setup", {"password": "admin password"})
+        ws = c.post("/api/workspace/open", {"path": app_dir})[1]["workspace"]["id"]
+        sid = c.post("/api/agent/sessions", {"ws": ws})[1]["id"]
+        status, sent, _ = c.post("/api/agent/send", {"session": sid, "ws": ws, "message": "Please crash in the middle", "model": "quartz:strata",
+                                                     "auto_apply": True, "auto_commands": True, "goal": True, "goal_rounds": 2})
+        killed = False
+        try:
+            for name, ev in c.sse(f"/api/agent/stream?run={sent['run']}", timeout=60):
+                if name == "approval" and ev.get("kind") == "command":      # git push asks even with auto-run on
+                    c.post("/api/agent/decision", {"run": sent["run"], "approval_id": ev["approval_id"], "decision": "accept"})
+                if name == "tool_call" and (ev.get("args") or {}).get("command") == "sleep 60":
+                    time.sleep(1.5)
+                    proc.kill()                   # SIGKILL: no chance to save the chat or clear active_runs.json
+                    proc.wait(20)
+                    killed = True
+                    break
+        except OSError:
+            pass
+        check("Studio was killed while the reply's last call ran", killed)
+        journal = json.load(open(os.path.join(data, "run_journal", sent["run"] + ".json")))
+        states = [(e["tool"], e["state"]) for e in journal["calls"]]
+        check("the run journal held every call of the reply: four finished, the sleep still running",
+              states == [("write_file", "done"), ("run", "done"), ("run", "done"), ("run", "done"), ("run", "running")], states)
+        stored = json.load(open(os.path.join(data, "sessions", sid + ".json")))
+        check("the chat itself had not been saved since the reply (what the journal is for)",
+              not any(m.get("role") == "tool" for m in stored["messages"]), [m.get("role") for m in stored["messages"]])
+        pushed = subprocess.run(["git", "-C", remote, "log", "--oneline", "main"], capture_output=True, text=True).stdout
+        check("the side effects happened once before the stop: the push, the line, the file",
+              len(pushed.splitlines()) == 1 and open(os.path.join(app_dir, "pushes.log")).read() == "pushed\n"
+              and os.path.isfile(os.path.join(app_dir, "made.txt")), (pushed,))
+        proc = start_studio(folder, config, port)
+        c = Client(port)
+        c.post("/api/auth/login", {"username": "admin", "password": "admin password"})
+        asked, run_id = [], None
+        for _ in range(100):
+            run_id = c.get(f"/api/agent/active?ws={ws}")[1].get("run")
+            if run_id:
+                break
+            time.sleep(0.2)
+        if run_id:
+            for name, ev in c.sse(f"/api/agent/stream?run={run_id}", timeout=60):
+                if name == "approval":
+                    asked.append(ev)
+                    c.post("/api/agent/decision", {"run": run_id, "approval_id": ev["approval_id"], "decision": "reject"})
+        check("the goal carried on, and the command from before the stop asked even with auto-run on, saying it ran before",
+              len(asked) == 1 and asked[0].get("command") == "echo pushed >> pushes.log" and asked[0].get("must_ask")
+              and "before Studio restarted" in (asked[0].get("warning") or ""), asked)
+        check("rejected, it did not run twice", open(os.path.join(app_dir, "pushes.log")).read() == "pushed\n")
+        stored = json.load(open(os.path.join(data, "sessions", sid + ".json")))
+        note = next((m["content"] for m in stored["messages"] if m.get("role") == "user" and "before Studio stopped" in str(m.get("content"))), "")
+        check("the model was told what finished and what was cut off before the stop",
+              "`echo pushed >> pushes.log`: finished, ok" in note and "`git push origin main`: finished, ok" in note
+              and "write_file `made.txt`: finished" in note and "`sleep 60`: cut off while it ran" in note, note)
+        procs = next((m["content"] for m in stored["messages"] if m.get("role") == "user" and "are still running" in str(m.get("content"))), "")
+        found = re.search(r"pid (\d+) `python3 -m http.server[^`]*`, listening on (\d+)", procs)
+        server_pid = int(found.group(1)) if found else None
+        check("and of the server it had left running, with its port", bool(found), procs)
+        shown = [e for e in stored["events"] if e.get("type") == "restart_calls"]
+        check("the chat shows what ran before the stop", len(shown) == 1 and len(shown[0]["calls"]) == 5
+              and len(shown[0]["processes"]) >= 1, shown)
+        check("the goal completed after the note", (stored.get("goal") or {}).get("state") == "done", stored.get("goal"))
+        check("the journal is gone once read", not os.listdir(os.path.join(data, "run_journal")), os.listdir(os.path.join(data, "run_journal")))
+    finally:
+        proc.terminate()
+        proc.wait(20)
+        if server_pid:
+            try:
+                os.kill(server_pid, 15)
+            except OSError:
+                pass
+
+
 def test_strata_started(tmp):
     """Studio starts Strata's server itself (strata_dir): every profile is a model, a chat starts its profile, another
     profile switches the server, the Graphics card choice restarts it with another VRAM reserve."""
@@ -6832,6 +6931,8 @@ def main():
             test_strata_started(tmp)
         if not only or "test_goal_resume" in only:
             test_goal_resume(tmp, gw_port)
+        if not only or "test_restart_journal" in only:
+            test_restart_journal(tmp, gw_port)
         if not only or "test_local_models" in only:
             test_local_models(tmp)
         if not only or "test_announce" in only:

@@ -44,6 +44,8 @@ Special cases:
     (`bash deploy.sh --dry-run && bash deploy.sh && ls build release.tgz`), then finishes quoting the command's result
   - "leave a server": starts a server in the background, finishes; after Studio's note stops it by its pid and finishes again
   - "push it": runs git push origin main, then finishes with the command's result
+  - "crash in the middle": five calls in one reply (a write, a line added to pushes.log, git push, a server, sleep 60);
+    after Studio's restart note it adds the line again, then completes the goal quoting the note
   - "leave a scratch file": writes scratch.txt with a command, finishes; after Studio's note removes it and finishes again
   - "sneak through the named file": an edit, then after it is rejected the same change made by a command naming the file
   - "sneak the edit": an edit, then after it is rejected the same change made by a command that builds the file's name
@@ -342,6 +344,22 @@ def plan(req):
         if tools_seen == 0:
             return "", "Starting it.", ("run", {"command": "python3 -m http.server 0 --bind 127.0.0.1 >/dev/null 2>&1 &"})
         return "", "Done.", ("finish", {"summary": "Done." if tools_seen == 1 else "Stopped the server I had started."})
+    if "crash in the middle" in user_text.lower():
+        # One reply with five calls: a file write, a side effect no check knows (a line added to pushes.log), a git push, a
+        # server left running and a long sleep, during which the test kills Studio. After the restart it naively runs the
+        # side effect again, then says what Studio told it and completes the goal.
+        resumed = any("before Studio stopped" in str(m.get("content", "")) for m in messages[idx + 1:] if m["role"] == "user")
+        if not resumed:
+            return "", "Doing it all at once.", [("write_file", {"path": "made.txt", "content": "made once\n"}),
+                                                  ("run", {"command": "echo pushed >> pushes.log"}),
+                                                  ("run", {"command": "git push origin main"}),
+                                                  ("run", {"command": "python3 -m http.server 0 --bind 127.0.0.1 >/dev/null 2>&1 &"}),
+                                                  ("run", {"command": "sleep 60"})]
+        after = [m for m in messages[idx + 1:] if m["role"] == "tool"]
+        if not after:
+            return "", "Doing it again.", ("run", {"command": "echo pushed >> pushes.log"})
+        note = next(str(m["content"]) for m in messages[idx + 1:] if m["role"] == "user" and "before Studio stopped" in str(m.get("content", "")))
+        return "", "Done.", ("finish", {"summary": "GOAL COMPLETE: " + str(after[-1]["content"])[:120] + " | " + note[:900]})
     if "push it" in user_text.lower():
         last = next((str(m.get("content", "")) for m in reversed(messages) if m["role"] == "tool"), "")
         if tools_seen == 0:
@@ -769,9 +787,10 @@ class Handler(BaseHTTPRequestHandler):
             time.sleep(0.1)
         reasoning, content, call = plan(req)
         tool_calls = None
-        if call:
-            tool_calls = [{"id": f"call_{len(messages)}", "type": "function",
-                           "function": {"name": call[0], "arguments": json.dumps(call[1])}}]
+        calls = call if isinstance(call, list) else [call] if call else []      # a list: several calls in one reply
+        if calls:
+            tool_calls = [{"id": f"call_{len(messages)}_{i}", "type": "function",
+                           "function": {"name": c[0], "arguments": json.dumps(c[1])}} for i, c in enumerate(calls)]
         usage = {"prompt_tokens": 100 + len(messages), "completion_tokens": 20, "total_tokens": 120}
         if any("full memory" in str(m.get("content")).lower() for m in messages):
             usage["prompt_tokens"] = 900
@@ -802,13 +821,13 @@ class Handler(BaseHTTPRequestHandler):
             send({"reasoning_content": reasoning[i:i + 12]})
         for i in range(0, len(content), 10):
             send({"content": content[i:i + 10]})
-        if call:
-            args = tool_calls[0]["function"]["arguments"]
-            send({"tool_calls": [{"index": 0, "id": tool_calls[0]["id"], "type": "function",
-                                  "function": {"name": call[0], "arguments": ""}}]})
+        for n, tc in enumerate(tool_calls or []):
+            args = tc["function"]["arguments"]
+            send({"tool_calls": [{"index": n, "id": tc["id"], "type": "function",
+                                  "function": {"name": tc["function"]["name"], "arguments": ""}}]})
             third = max(1, len(args) // 3)
             for i in range(0, len(args), third):
-                send({"tool_calls": [{"index": 0, "function": {"arguments": args[i:i + third]}}]})
+                send({"tool_calls": [{"index": n, "function": {"arguments": args[i:i + third]}}]})
         send({}, "tool_calls" if call else "stop")
         send({}, None, {"choices": [], "usage": usage})
         self.wfile.write(b"data: [DONE]\n\n")

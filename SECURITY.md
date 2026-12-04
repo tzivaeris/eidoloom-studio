@@ -46,6 +46,15 @@ With the sandbox on, the agent's commands and the terminals of that folder run i
 
 Git runs inside the container too, so a hostile repository's hooks and settings cannot reach the host.
 
+## Checks that are reminders, not walls
+
+Some of Studio's checks read what a command says, not what it does. Commands that look like they act outside the project
+(a push, a publish, a deploy script, ssh, `sudo`, a request that sends data to another server) ask even with auto-run
+on, and a `--dry-run` check runs in a temporary copy of the project. A script or program that does the same inside
+itself, or a command written in a way the patterns do not know, is not recognised. Treat these checks as a second look
+for an honest model, never as a security boundary: what keeps a command from your machine is the sandbox (with the
+internet off for folders that must stay local) and what the account Studio runs as is allowed to do.
+
 ## What the sandbox does not protect
 
 - **The project folder itself.** The container can read and change everything in the project, including its `.git`

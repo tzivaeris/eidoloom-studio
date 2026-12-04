@@ -7571,6 +7571,14 @@ function handleEvent(type, d, live) {
     case 'shell': { finishCur(); toolResult(shellCard(d.command), d); break; }
     case 'git_branch': { finishCur(); addBlock(branchBlock(d)); if (live) gitRefresh(); break; }
     case 'error': { finishCur(); addBlock(el('div', { class: 'm-err', text: d.text || 'Error' })); break; }
+    case 'restart_calls': {       // what ran since the chat was last saved when Studio stopped (run_journal)
+      finishCur();
+      const box = el('div', { class: 'm-restart' }, el('div', { class: 'rc-head', text: 'Studio stopped while the agent worked. Since the chat was last saved:' }));
+      for (const c of d.calls || []) box.append(el('div', { class: 'rc-row', text: `${c.tool === 'run' ? '' : c.tool + ' '}${c.what} — ${c.state === 'done' ? (c.ok ? 'finished' : 'failed') : 'cut off while it ran'}` }));
+      for (const p of d.processes || []) box.append(el('div', { class: 'rc-row', text: `still running: pid ${p.pid} ${p.cmd}${p.ports && p.ports.length ? ' (port ' + p.ports.join(', ') + ')' : ''}` }));
+      if ((d.calls || []).some(c => c.tool === 'run')) box.append(el('div', { class: 'rc-foot', text: 'Studio asks before any of these commands runs again.' }));
+      addBlock(box); break;
+    }
     case 'done': {
       finishCur(); if (live) A.lastReason = d.reason || '';
       msgsEl.querySelectorAll('.allow-again').forEach(b => b.remove());      // only while its run works

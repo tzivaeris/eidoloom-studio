@@ -935,6 +935,10 @@ button.sb-item:hover { background: var(--tint-2); color: var(--fg-bright); }
 .undo-chip button:hover { background: rgba(55,148,255,.15); }
 .undo-chip.done button { color: var(--fg-faint); pointer-events: none; }
 
+.m-restart { border-left: 3px solid var(--warn); padding: 6px 10px; font-size: 12.5px; line-height: 1.5; }
+.m-restart .rc-head { color: var(--warn); font-weight: 600; margin-bottom: 3px; }
+.m-restart .rc-row { font-family: var(--mono); white-space: pre-wrap; word-break: break-word; }
+.m-restart .rc-foot { color: var(--fg-dim); margin-top: 3px; }
 .m-err { border: 1px solid rgba(248,81,73,.45); background: rgba(248,81,73,.09); color: var(--err-fg); padding: 7px 10px; border-radius: 6px; white-space: pre-wrap; word-break: break-word; }
 .m-done { border-top: 1px dashed var(--border-strong); padding-top: 8px; color: var(--fg-dim); font-size: 12px; }
 .m-done .sum { margin-top: 6px; padding: 8px 10px; border: 1px solid var(--done-border); border-left: 3px solid var(--ok); background: var(--done-bg); color: var(--fg-text); border-radius: 6px; font-size: 13px; }

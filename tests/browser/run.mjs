@@ -616,9 +616,18 @@ try {
     out.jump = p.states.join(','); out.count = planCount(p);
     const r = planCard({ steps: ['a', 'b', 'c'] }); planShow(r, 3, 'running');
     out.revised = r.states.join(',');
+    handleEvent('restart_calls', { calls: [{ tool: 'run', what: 'git push origin main', state: 'done', ok: true }, { tool: 'run', what: 'sleep 60', state: 'running' }],
+      processes: [{ pid: 4242, cmd: 'python3 -m http.server 8000', ports: [8000] }] }, false);
+    const rc = document.querySelector('.m-restart');
+    out.restart = rc ? rc.innerText : '';
+    out.restartWarn = rc ? getComputedStyle(rc).borderLeftColor : '';
+    rc?.remove();
     localStorage.removeItem('studio.test');
     return out;
   });
+  check('calls from before a stop show in the chat: finished, cut off, still running, and that Studio asks again',
+    /git push origin main — finished/.test(prog.restart) && /sleep 60 — cut off while it ran/.test(prog.restart)
+    && /pid 4242 python3 -m http.server 8000 \(port 8000\)/.test(prog.restart) && prog.restart.includes('Studio asks before') && prog.restartWarn !== '', prog.restart);
   check('a running tool shows in the status line, with a moving bar after 3 s while it has no percentage', prog.early.startsWith('Run command') && prog.earlyBar, JSON.stringify(prog));
   check('its progress shows there too: words, bar, percentage and time', prog.text.includes('Rendering') && prog.width === '42%' && prog.meta.startsWith('42%'), JSON.stringify(prog));
   check('and on its own row', prog.rowBar);
@@ -730,7 +739,9 @@ try {
   await page.fill('#agent-input', 'After the stop'); await page.keyboard.press('Alt+Enter');
   await page.click('#agent-stop'); await ended();
   await page.waitForTimeout(800);
-  check('after Stop, queued messages wait for the user', await page.locator('.queue-item').count() === 1 && (await page.locator('.m-user:not(.guided)').last().innerText()).includes('Please work slowly'));
+  const afterStop = { queued: await page.locator('.queue-item').count(), last: (await page.locator('.m-user:not(.guided)').last().innerText()).slice(0, 80),
+    ends: await page.locator('.m-done').evaluateAll(els => els.map(e => e.innerText.split('\n')[0])) };
+  check('after Stop, queued messages wait for the user', afterStop.queued === 1 && afterStop.last.includes('Please work slowly'), JSON.stringify(afterStop));
   await page.locator('.queue-item .q-btn[aria-label="Edit"]').click();
   check('Edit puts a queued message back in the box', (await page.inputValue('#agent-input')) === 'After the stop' && await page.locator('#queue-row').isHidden());
   await page.fill('#agent-input', '');

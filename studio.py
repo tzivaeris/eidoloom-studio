@@ -232,13 +232,23 @@ def within(path, base):
         return False
 
 
-def write_json_atomic(path, obj, private=False):
+def write_json_atomic(path, obj, private=False, durable=False):
+    """durable: on the disk before it returns, so a power cut cannot lose it (the run journal)."""
     os.makedirs(os.path.dirname(path), exist_ok=True)
     tmp = f"{path}.{secrets.token_hex(4)}.tmp"
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600 if private else 0o644)
     with os.fdopen(fd, "w", encoding="utf-8") as fh:
         json.dump(obj, fh)
+        if durable:
+            fh.flush()
+            os.fsync(fh.fileno())
     os.replace(tmp, path)
+    if durable:
+        dfd = os.open(os.path.dirname(path), os.O_RDONLY)
+        try:
+            os.fsync(dfd)
+        finally:
+            os.close(dfd)
 
 
 def read_json(path, default):
@@ -9054,7 +9064,8 @@ def tool_run(run, args):
             touched = []
         real = real_run(run, command)
         outward = outward_effect(run, command)
-        if not run.auto_commands or touched or outward:
+        again = restart_repeat(run, command)
+        if not run.auto_commands or touched or outward or again:
             extra = {"warning": REJECTED_FILE_COMMAND.format(rel=", ".join(touched))} if touched else {}
             if real:
                 extra["warning"] = ((extra.get("warning") or "") + " " + COPY_CARD.format(script=real[0], flag=real[1])).strip()
@@ -9063,9 +9074,14 @@ def tool_run(run, args):
                 guard_event(run, "triggered", "outward_check", "outward_command", lapse=False, why=outward)
             if touched:
                 guard_event(run, "triggered", "repeat_check", "command_names_rejected", lapse=False, paths=touched)
-            decision, note = run.ask(kind="command", command=command, must_ask=bool(touched or outward), **extra)
+            if again:
+                extra["warning"] = ((extra.get("warning") or "") + " " + RESTART_CARD).strip()
+                guard_event(run, "triggered", "run_journal", "repeat_after_restart", lapse=False)
+            decision, note = run.ask(kind="command", command=command, must_ask=bool(touched or outward or again), **extra)
             if decision != "accept":
                 return False, "Command skipped", "The user rejected this command." + (f" Note: {note}" if note else "")
+            if again:
+                run.after_restart.discard(" ".join(command.split()))      # one yes covers one more run
     run.changed = run.changed or writes_files(command)
     run.ran_command = True
     # Every file with a rejected change is checked after the command, the ones it names too: one command can name one file
@@ -13372,7 +13388,9 @@ def agent_loop(run):
                 ok, summ, out = False, "Invalid arguments", f"Error: invalid JSON arguments ({parse_error})."
             else:
                 made_before = getattr(run, "files_made", 0) + len(getattr(run, "command_made", None) or ())
+                journal_call(run, tc["id"], name, args)
                 ok, summ, out = execute_tool(run, name, args)
+                journal_call(run, tc["id"], name, args, (ok, summ, out))
                 progress_note = progress_check(run, name, args, getattr(run, "files_made", 0) + len(getattr(run, "command_made", None) or ()) > made_before)
                 if progress_note:
                     aside = (aside + "\n\n" + progress_note) if aside else progress_note
@@ -13415,6 +13433,7 @@ def agent_loop(run):
             guard_event(run, "blocked", "turn_guard", "stuck", why=stuck)
             run.stuck = stuck
             save_session(run.session)
+            journal_clear(run)
             return "stuck", None
         if finished:
             why = script_problem(run, f"{said}\n\n{summary}" if said else summary)
@@ -13456,6 +13475,7 @@ def agent_loop(run):
         if finished and (run.inbox or run.notes):
             finished = False
         save_session(run.session)
+        journal_clear(run)
         if finished:
             return "finished", summary
     return "max_turns", None
@@ -14501,6 +14521,7 @@ def agent_main(run):
     if is_codex(run.model):
         return codex_main(run)
     reason, summary = "error", None
+    run.after_restart = set(run.session.pop("after_restart", None) or [])
     try:
         start_run_branch(run)
         if APP.cfg["mcp"] and run.tools_enabled:
@@ -14535,6 +14556,7 @@ def agent_main(run):
             run.closing = True                              # no more guiding messages from here on
         if take_guidance(run, run.session["messages"]):     # stopped first: kept for the next message or Continue
             save_session(run.session)
+        journal_clear(run)
         try:
             finish_run_branch(run)
         except Exception as exc:
@@ -17685,13 +17707,149 @@ GOAL_RESUME_NOTE = ("Studio note: Studio was restarted while you were working on
                     "stand, then carry on with the goal.")
 
 
-def goals_cut_off():
-    """The goal runs active_runs.json lists from before this start."""
+def runs_cut_off():
+    """Every run active_runs.json lists from before this start."""
     try:
         runs = (read_json(os.path.join(APP.data_dir, "active_runs.json"), {}) or {}).get("runs") or []
     except (OSError, ValueError, ApiError):
         return []
-    return [r for r in runs if isinstance(r, dict) and r.get("goal") is True and r.get("session") and r.get("ws") and r.get("owner")]
+    return [r for r in runs if isinstance(r, dict) and r.get("run") and r.get("session") and r.get("ws") and r.get("owner")]
+
+
+def goals_cut_off():
+    """The goal runs active_runs.json lists from before this start."""
+    return [r for r in runs_cut_off() if r.get("goal") is True]
+
+
+# What ran before a stop (2026-12-04, the user's review of 0.6.0: a goal carried on after a restart could do a side effect
+# twice). A chat is saved once all the tool calls of a reply have run, so when Studio stopped in the middle, the chat ended
+# before the reply that made them: a resumed goal saw only "your last step may not have finished" and nothing of a git
+# push that had gone through. Each call that is not only reading is now written to data/run_journal/<run>.json as it starts
+# and again when it ends, and the journal is cleared each time the chat is saved. At the next start, what it still holds
+# goes into the chat as a note (done with its result, or cut off while it ran), with this run's processes still running
+# (STUDIO_RUN), and a command in it asks the user before it runs again, even with auto-run on. Config `run_journal` (on).
+JOURNAL_SKIP = READING_TOOLS | {"ask_user", "save_skill"}
+JOURNAL_NOTE = ("Studio note: before Studio stopped, these calls ran and their results never reached this chat:\n{calls}\n"
+                "Do not run any of them again before checking whether it already took effect (for example git log or git "
+                "status for a push or commit, the file itself for a write, the service or package registry for a deploy or "
+                "publish): a second run may do the same thing twice. Studio asks the user before any of these commands runs "
+                "again.")
+JOURNAL_PROCS_NOTE = ("Studio note: processes started before Studio stopped are still running: {list}. Use them or stop them "
+                      "with kill; do not start a second copy of a server that is already listening.")
+RESTART_CARD = ("This command ran, or was cut off while it ran, before Studio restarted, and its result never reached the chat: "
+                "running it again may do the same thing twice.")
+
+
+def journal_path(run_id):
+    return os.path.join(APP.data_dir, "run_journal", re.sub(r"[^\w-]", "", str(run_id)) + ".json")
+
+
+def journal_what(name, args):
+    if name == "run":
+        return str(args.get("command") or "")[:600]
+    if isinstance(args.get("path"), str):
+        return args["path"][:300]
+    return json.dumps({k: v for k, v in args.items() if k != "progress"}, ensure_ascii=False)[:300]
+
+
+def journal_call(run, tc_id, name, args, result=None):
+    """Writes a call to the run's journal as it starts (result None) or ends ((ok, summary, output))."""
+    if not APP.cfg.get("run_journal", True) or name in JOURNAL_SKIP or not getattr(run, "id", None):
+        return
+    entries = run.__dict__.setdefault("journal", [])
+    if result is None:
+        entries.append({"id": tc_id, "tool": name, "what": journal_what(name, args), "state": "running", "at": time.time()})
+    else:
+        entry = next((e for e in entries if e["id"] == tc_id), None)
+        if entry is None:
+            return
+        ok, summary, out = result
+        entry.update(state="done", ok=bool(ok), summary=str(summary)[:200], tail=str(out or "")[-400:])
+    try:
+        write_json_atomic(journal_path(run.id), {"run": run.id, "session": run.session["id"], "calls": entries}, durable=True)
+    except OSError:
+        pass
+
+
+def journal_clear(run):
+    """The chat now holds these calls' results: the journal starts empty again."""
+    if getattr(run, "journal", None):
+        run.journal = []
+        try:
+            os.remove(journal_path(run.id))
+        except OSError:
+            pass
+
+
+def journal_note(entries):
+    lines = []
+    for e in entries:
+        what = f"{e['tool']} `{e['what']}`" if e["tool"] != "run" else f"`{e['what']}`"
+        if e.get("state") == "done":
+            tail = " ".join(str(e.get("tail") or "").split())[-240:]
+            lines.append(f"- {what}: finished, {'ok' if e.get('ok') else 'failed'} ({e.get('summary') or 'no summary'})"
+                         + (f"; its output ended: {tail}" if tail else ""))
+        else:
+            lines.append(f"- {what}: cut off while it ran; whether it took effect is not known")
+    return JOURNAL_NOTE.format(calls="\n".join(lines))
+
+
+def journal_after_restart(entry, ws, session):
+    """The notes for a run cut off by a stop, from its journal and the processes it left (both may be empty), and the
+    commands that must ask before they run again. Removes the journal."""
+    path = journal_path(entry["run"])
+    data = read_json(path, None) if os.path.isfile(path) else None
+    try:
+        os.remove(path)
+    except OSError:
+        pass
+    calls = [c for c in ((data or {}).get("calls") or []) if isinstance(c, dict) and c.get("what")]
+    if (data or {}).get("session") not in (None, session["id"]):
+        calls = []
+    notes = [journal_note(calls)] if calls else []
+    procs = left_running(types.SimpleNamespace(ws=ws, id=entry["run"])) if ws else None
+    if procs:
+        notes.append(JOURNAL_PROCS_NOTE.format(list=process_list(procs)))
+    again = [" ".join(c["what"].split()) for c in calls if c.get("tool") == "run"]
+    return notes, again, calls, procs or []
+
+
+def note_cut_off_runs(cut):
+    """At start-up: every cut-off chat gets its journal's note, so a goal carried on or a Continue later knows what ran."""
+    for entry in cut:
+        try:
+            ws = APP.workspaces.get(entry["ws"])
+            session = read_json(session_path(entry["session"]), None)
+            if not session or not ws:
+                continue
+            notes, again, calls, procs = journal_after_restart(entry, ws, session)
+            if not notes:
+                continue
+            session["messages"].append({"role": "user", "content": "\n\n".join(notes)})
+            if again:
+                session["after_restart"] = sorted(set(session.get("after_restart") or []) | set(again))
+            events = session.setdefault("events", [])
+            events.append({"type": "restart_calls", "at": time.time(),
+                           "calls": [{k: c.get(k) for k in ("tool", "what", "state", "ok")} for c in calls],
+                           "processes": [{k: p.get(k) for k in ("pid", "cmd", "ports")} for p in procs]})
+            events.append({"type": "guard_recovered", "guard": "run_journal", "case": "after_restart", "lapse": False,
+                           "calls": len(calls), "processes": len(procs), "at": time.time()})
+            save_session(session)
+            print(f"chat {session['id']}: {len(calls)} calls and {len(procs)} processes from before the stop noted", flush=True)
+        except Exception as exc:
+            print(f"chat {entry.get('session')}: journal not read: {exc}", flush=True)
+    folder = os.path.join(APP.data_dir, "run_journal")
+    for name in os.listdir(folder) if os.path.isdir(folder) else []:
+        try:
+            os.remove(os.path.join(folder, name))      # runs no longer listed: nothing to carry on
+        except OSError:
+            pass
+
+
+def restart_repeat(run, command):
+    """True when the command is one that ran or was cut off before a restart and has not been allowed again since."""
+    pending = getattr(run, "after_restart", None)
+    return bool(pending) and " ".join(command.split()) in pending and not looks_only(command, detect_test_command(run.ws["path"]))
 
 
 def resume_goals(cut, wait_s=5):
@@ -18384,7 +18542,9 @@ def main():
     threading.Thread(target=backup_loop, daemon=True).start()
     threading.Thread(target=card_loop, daemon=True).start()
     threading.Thread(target=strata_idle_loop, daemon=True).start()
-    cut = goals_cut_off() if cfg.get("goal_resume", True) else []
+    stopped = runs_cut_off()
+    cut = [r for r in stopped if r.get("goal") is True] if cfg.get("goal_resume", True) else []
+    note_cut_off_runs(stopped)            # what each cut-off run had done since its chat was last saved (run_journal)
     note_active()                         # no run survives a restart, but a goal carries on (resume_goals)
     if cut:
         threading.Thread(target=resume_goals, args=(cut,), daemon=True).start()

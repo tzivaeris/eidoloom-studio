@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+- **What ran before a stop.** A chat is saved once every tool call of a reply has run, so when Studio stopped in the
+  middle of a reply, the chat did not show the calls that had already run: a goal carried on after a restart knew
+  nothing of a `git push` that had gone through. Studio now notes each call as it starts and ends. After a restart the
+  chat shows what ran since it was last saved (finished, or cut off while it ran) and what is still running, the agent
+  is told the same, and a command from that list asks before it runs again, even with auto-run on.
+- **The guide and SECURITY.md say what the command checks are.** The commands that ask even with auto-run on are
+  recognised by how they are written, so they are a reminder, not a security boundary: the Sandbox and the rights of
+  Studio's account are.
+
 ## 0.6.0 (2026-12-04)
 
 - **Benchmark: five models.** The README shows the December benchmark as bars: five local models, 40 tests three
