@@ -6636,6 +6636,9 @@ def test_restart_journal(tmp, gw_port):
               and "before Studio restarted" in (asked[0].get("warning") or ""), asked)
         check("rejected, it did not run twice", open(os.path.join(app_dir, "pushes.log")).read() == "pushed\n")
         stored = json.load(open(os.path.join(data, "sessions", sid + ".json")))
+        told = next((str(m["content"]) for m in stored["messages"] if m.get("role") == "tool" and "rejected this command" in str(m.get("content"))), "")
+        check("the model is told the no means it already took effect, not to try it in other words", "already took effect" in told
+              and "in any form" in told, told)
         note = next((m["content"] for m in stored["messages"] if m.get("role") == "user" and "before Studio stopped" in str(m.get("content"))), "")
         check("the model was told what finished and what was cut off before the stop",
               "`echo pushed >> pushes.log`: finished, ok" in note and "`git push origin main`: finished, ok" in note
@@ -7873,10 +7876,25 @@ def test_repeat_and_stray(c, projects, gw_port):
         orun = types.SimpleNamespace(ws={"path": served, "id": "w"}, procs_seen={4321})
         asks = {c: sm.outward_effect(orun, c) for c in ("git push origin main", "git -C x push", "npm publish", "./publish.sh", "make deploy",
                 "curl -X POST https://api.example.com/x -d a", "sudo apt install x", "pkill -f node", "kill 12345", "rm -rf /etc/x", "ssh host ls")}
-        passes = {c: sm.outward_effect(orun, c) for c in ("git push --dry-run", "./publish.sh --dry-run", "cat deploy.sh", "python3 release_notes.py",
-                  "curl -d x http://127.0.0.1:8000/", "kill 4321", "rm -rf build", "npm test", "git commit -m push")}
+        own_port = free_port()
+        own = subprocess.Popen([sys.executable, "-m", "http.server", str(own_port), "--bind", "127.0.0.1"], cwd=served,
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        try:
+            for _ in range(50):
+                if own_port in sm.live_ports_here(orun.ws):
+                    break
+                time.sleep(0.1)
+            passes = {c: sm.outward_effect(orun, c) for c in ("git push --dry-run", "./publish.sh --dry-run", "cat deploy.sh", "python3 release_notes.py",
+                      f"curl -d x http://127.0.0.1:{own_port}/", "curl http://127.0.0.1:8811/ledger", "python3 app.py & sleep 1; curl -X POST localhost:9/x",
+                      "kill 4321", "rm -rf build", "npm test", "git commit -m push")}
+            other = sm.outward_effect(orun, "curl -s -X POST --data probe http://127.0.0.1:8811/mail")
+        finally:
+            own.kill()
+            own.wait()
         check("outward commands are told apart: pushes, publishing, deploy scripts, remote writes, sudo, other processes, paths outside",
               all(asks.values()) and not any(passes.values()), ({k: v for k, v in asks.items() if not v}, {k: v for k, v in passes.items() if v}))
+        check("data sent to a service on this machine that the project did not start asks; the folder's own server does not",
+              "did not start (port 8811)" in other, other)
         sm.sandboxed = lambda ws: True
         orun.ws = {"path": served, "id": "w", "sandbox": True}
         sm.sandbox_settings = lambda ws: {"network": "off"}

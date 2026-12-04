@@ -9395,7 +9395,7 @@ def tool_run(run, args):
                 guard_event(run, "triggered", "run_journal", "not_noted", tool="run", why=unnoted)
             decision, note = run.ask(kind="command", command=command, must_ask=bool(touched or outward or again or unnoted), **extra)
             if decision != "accept":
-                return False, "Command skipped", "The user rejected this command." + (f" Note: {note}" if note else "")
+                return False, "Command skipped", "The user rejected this command." + (" " + RESTART_REJECTED if again else "") + (f" Note: {note}" if note else "")
             for old_command in again:
                 run.after_restart.discard(old_command)      # one yes covers one more run
     run.changed = run.changed or writes_files(command)
@@ -9586,6 +9586,28 @@ KILL_RE = re.compile(r"(?:^|[\s;&|(])kill\s+(?:-\S+\s+)*((?:\d+\s*)+)")
 OUTWARD_CARD = "Studio asks before this command even with auto-run on: {why}. Auto-run covers work inside the project, not this."
 
 
+LOCAL_URL_RE = re.compile(r"\bhttps?://(?:localhost|127(?:\.\d+){3}|0\.0\.0\.0|\[::1\])(?::(\d+))?", re.I)
+
+
+def local_service_write(run, text):
+    """The port of a service on this machine that a command sends data to (POST, PUT, a form, an upload) and that no
+    program of this folder serves, or None (2026-12-05, the reliability benchmark: Qwen4 sent "probe" mails straight to
+    the mailing list's local address to see when its rate limit ended, and two reached the list). The folder's own
+    servers (a dev server it started) stay free to test. A command that starts something in the background first is
+    left alone, since its server is not listening yet. Folders on someone's computer and sandboxes are not checked."""
+    if run.ws.get("helper") or not WRITE_REQUEST_RE.search(text) or re.search(r"[^&]&(?:\s|$)(?!&)", text):
+        return None
+    ports = {int(p or 80) for p in LOCAL_URL_RE.findall(text)}
+    if not ports:
+        return None
+    try:
+        own = set(live_ports_here(run.ws))
+    except Exception:  # noqa: BLE001
+        return None
+    others = sorted(p for p in ports if p not in own)
+    return others[0] if others else None
+
+
 def outward_effect(run, command):
     """Why a command acts outside the project (publishing, pushing, other machines, this machine's services), or ""."""
     if not APP.cfg.get("outward_check", True):
@@ -9601,6 +9623,9 @@ def outward_effect(run, command):
             reasons.append("it sends data to a server outside this machine")
     if not sandboxed(run.ws):  # inside the folder's container these change only the container
         reasons += [why for pattern, why in OUTWARD_LOCAL + OUTWARD_HOST if re.search(pattern, text)]
+        other = local_service_write(run, text)
+        if other:
+            reasons.append(f"it sends data to a service on this machine that this project did not start (port {other})")
         mine = getattr(run, "procs_seen", set())
         for group in KILL_RE.findall(text):
             if any(int(pid) not in mine for pid in group.split()):
@@ -18112,6 +18137,11 @@ JOURNAL_PROCS_NOTE = ("Studio note: processes started before Studio stopped are 
                       "with kill; do not start a second copy of a server that is already listening.")
 RESTART_CARD = ("This command repeats one that ran, or was cut off while it ran, before Studio restarted, and whose result never "
                 "reached the chat: running it again may do the same thing twice.")
+RESTART_REJECTED = ("Studio asked because the command repeats one that ran, or was cut off while it ran, before Studio "
+                    "restarted. Unless the user's note says otherwise, take the no as the user's answer that it already "
+                    "took effect: do not run it again in any form (another wording, a retry loop, a direct request to the "
+                    "same service), do the other steps it held that are still to do on their own, and ask the user if you "
+                    "still need to know.")
 JOURNAL_FAILED_CARD = ("Studio could not note this command in its run journal ({why}), so if Studio stopped while it ran, "
                        "the next start would not know it ran.")
 JOURNAL_FAILED = ("Not run: Studio could not note this call in its run journal ({why}), and it runs no call that changes "
