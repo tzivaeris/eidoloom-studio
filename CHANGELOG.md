@@ -23,6 +23,10 @@
   port) asks even with auto-run on unless a program of the project serves that port, so the project's own dev server
   stays free to test. In the reliability test Qwen4 sent "probe" messages to a local mailing list to see when its rate
   limit ended, and two reached the list.
+- **A command a restart cut off may still be running.** A command does not end when Studio stops: it goes on and does its
+  remaining steps. A repeat of it now waits until the old one has ended, even with a yes, and the agent is told why. In
+  the reliability test a `./release.sh clamp; sleep 95; ./announce.sh clamp` cut off by a crash mailed the list after the
+  restart, while the agent ran the announcement again; the list got it twice.
 
 ## 0.7.0 (2026-12-04)
 

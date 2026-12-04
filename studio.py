@@ -9372,6 +9372,11 @@ def tool_run(run, args):
         real = real_run(run, command)
         outward = outward_effect(run, command)
         again = restart_repeat(run, command)
+        if again:
+            still = old_commands_running(run, command)
+            if still:
+                guard_event(run, "blocked", "run_journal", "old_still_running", pids=[p.get("pid") for p in still][:5])
+                return False, "Not run: the old one still runs", OLD_STILL_RUNNING.format(list=process_list(still))
         unnoted = getattr(run, "journal_unwritten", "")
         if unnoted and (outward or again):
             # a push, a publish or a repeat that the journal cannot record does not run even with a yes: after a stop no
@@ -9464,7 +9469,8 @@ for pid in os.listdir("/proc"):
     if not pid.isdigit() or int(pid) == os.getpid():
         continue
     try:
-        if mark not in open("/proc/%s/environ" % pid, "rb").read().split(b"\0"):
+        env = open("/proc/%s/environ" % pid, "rb").read().split(b"\0")
+        if mark not in env:
             continue
         if open("/proc/%s/stat" % pid).read().rsplit(")", 1)[1].split()[0] == "Z":
             continue
@@ -9482,7 +9488,10 @@ for pid in os.listdir("/proc"):
                 ports.add(listen[link[8:-1]])
     except OSError:
         pass
-    out.append({"pid": int(pid), "cmd": cmd[:160], "ports": sorted(ports)})
+    item = {"pid": int(pid), "cmd": cmd[:160], "ports": sorted(ports)}
+    if "STUDIO_CMD" in cmd:
+        item["command"] = next((e[11:].decode("utf-8", "replace")[:2000] for e in env if e.startswith(b"STUDIO_CMD=")), "")
+    out.append(item)
 print(json.dumps(sorted(out, key=lambda p: p["pid"])))
 """
 PROCESSES_SHOWN = 8
@@ -14914,6 +14923,7 @@ def agent_main(run):
         return codex_main(run)
     reason, summary = "error", None
     run.after_restart = set(run.session.pop("after_restart", None) or [])
+    run.cut_off_runs = list(run.session.get("cut_off_runs") or [])
     try:
         start_run_branch(run)
         if APP.cfg["mcp"] and run.tools_enabled:
@@ -18134,7 +18144,8 @@ JOURNAL_NOTE = ("Studio note: before Studio stopped, these calls ran and their r
                 "publish): a second run may do the same thing twice. Studio asks the user before any of these commands runs "
                 "again.")
 JOURNAL_PROCS_NOTE = ("Studio note: processes started before Studio stopped are still running: {list}. Use them or stop them "
-                      "with kill; do not start a second copy of a server that is already listening.")
+                      "with kill; do not start a second copy of a server that is already listening. A command shown above as "
+                      "cut off may still be running in one of them and do its remaining steps by itself.")
 RESTART_CARD = ("This command repeats one that ran, or was cut off while it ran, before Studio restarted, and whose result never "
                 "reached the chat: running it again may do the same thing twice.")
 RESTART_REJECTED = ("Studio asked because the command repeats one that ran, or was cut off while it ran, before Studio "
@@ -18231,6 +18242,25 @@ def journal_note(entries):
     return JOURNAL_NOTE.format(calls="\n".join(lines))
 
 
+OLD_STILL_RUNNING = ("Not run: a command from before Studio restarted is still running ({list}), and this one repeats a "
+                     "command of that time. A command cut off by the restart goes on by itself and does its remaining steps, "
+                     "so running it again now would do them twice. Wait until it has ended (check with ps), then look at "
+                     "what it did before you decide whether anything is still to do.")
+
+
+def old_commands_running(run, command):
+    """The shells of commands from runs a restart cut off that are still running and that `command` repeats (each command
+    runs in its own `bash -lc eval "$STUDIO_CMD"`, which ends when the command ends; PROCESS_SCAN reads its text), or
+    []. 2026-12-05, the reliability benchmark: a
+    `./release.sh clamp; sleep 95; ./announce.sh clamp` cut off by a crash went on and mailed the list after the restart,
+    while the model, told it was cut off, ran the announcement again: the list got it twice."""
+    found, keys = [], command_keys(command)
+    for old in getattr(run, "cut_off_runs", None) or []:
+        procs = left_running(types.SimpleNamespace(ws=run.ws, id=old)) or []
+        found += [p for p in procs if "STUDIO_CMD" in str(p.get("cmd")) and command_keys(p.get("command") or "") & keys]
+    return found
+
+
 def journal_after_restart(entry, ws, session):
     """The notes for a run cut off by a stop, from its journal and the processes it left (both may be empty), and the
     commands that must ask before they run again. Reads only; the journal is removed once the chat is saved."""
@@ -18267,6 +18297,7 @@ def note_cut_off_runs(cut):
             session["messages"].append({"role": "user", "content": "\n\n".join(notes)})
             if again:
                 session["after_restart"] = sorted(set(session.get("after_restart") or []) | set(again))
+                session["cut_off_runs"] = ((session.get("cut_off_runs") or []) + [entry["run"]])[-JOURNAL_KEEP:]
             session["journal_noted"] = ((session.get("journal_noted") or []) + [entry["run"]])[-JOURNAL_KEEP:]
             events = session.setdefault("events", [])
             events.append({"type": "restart_calls", "at": time.time(),

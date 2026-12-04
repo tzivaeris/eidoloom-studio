@@ -6561,6 +6561,23 @@ def test_restart_journal(tmp, gw_port):
           and 2.5 <= time.time() - started <= 5 and any("does not answer" in str(kw.get("text")) for _, kw in events), waited)
     fake.stop, down = True, {}
     check("a stopped run does not wait for the model server", not sm.wait_for_server(fake, down))
+    sm.APP.cfg["process_check"] = True
+    saved_sandboxed = sm.sandboxed
+    sm.sandboxed = lambda ws: False
+    old_cmd = "sleep 30; ./announce.sh clamp"
+    orphan = subprocess.Popen(["bash", "-lc", 'eval "$STUDIO_CMD"'], env={**os.environ, "STUDIO_RUN": "oldrun1", "STUDIO_CMD": old_cmd},
+                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    try:
+        time.sleep(0.5)
+        held = types.SimpleNamespace(ws={"path": tmp, "id": "w"}, cut_off_runs=["oldrun1"])
+        same_now = sm.old_commands_running(held, "sleep 95; ./announce.sh clamp")
+        other_now = sm.old_commands_running(held, "./announce.sh leap")
+    finally:
+        orphan.kill()
+        orphan.wait()
+        sm.sandboxed = saved_sandboxed
+    check("a repeat waits while the command from before the restart still runs; another command does not",
+          len(same_now) == 1 and same_now[0].get("command") == old_cmd and not other_now, (same_now, other_now))
     sm.APP = old_app
     check("a script's operands count, its options do not", same("./release.sh slugify", "bash release.sh -v slugify --dry")
           and same("./ping.sh 6 && sleep 12", "./ping.sh 6"))
