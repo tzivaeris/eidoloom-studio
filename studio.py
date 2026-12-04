@@ -10547,7 +10547,7 @@ def build_mcp_prompt(run):
     folder = run.ws["path"]
     return ("Tools named mcp__<server>__<tool> come from these connected MCP servers. They act outside the project folder, "
             "and outside the sandbox, so use them only when the task needs them:\n" + "\n".join(servers)
-            + f"\nThey run on Studio's server \"{socket.gethostname()}\" ({platform.system()}), not in a sandbox or on the user's own computer; "
+            + f"\nThey run on the Eidoloom Studio server \"{socket.gethostname()}\" ({platform.system()}), not in a sandbox or on the user's own computer; "
             f"there the project folder is {folder}: an MCP tool that reads or writes a file needs "
             f"its full path, such as {folder}/assets/clip.mp4. Your own file tools and commands keep using paths relative to "
             "the project.\nIf a service's tools cannot do what the user asks, or refuse it, do not reach the service another way: no "
