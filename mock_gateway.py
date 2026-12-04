@@ -346,6 +346,19 @@ def plan(req):
         if tools_seen == 0:
             return "", "Starting it.", ("run", {"command": "python3 -m http.server 0 --bind 127.0.0.1 >/dev/null 2>&1 &"})
         return "", "Done.", ("finish", {"summary": "Done." if tools_seen == 1 else "Stopped the server I had started."})
+    first = next((i for i, x in enumerate(messages) if x["role"] == "user" and re.search(r"helper pings \d+", str(x.get("content", "")).lower())), -1)
+    m = re.search(r"helper pings (\d+)", str(messages[first].get("content", "")).lower()) if first >= 0 else None
+    if m:
+        # The reliability benchmark's second goal, on a second model server: pings 1..N, one per reply, each followed by
+        # a pause in the same command, so a restart can cut it off after the ping. A naive model: it counts the pings
+        # whose results it can see (Studio's notes after a restart are not read), so a lost result makes it ping again,
+        # unless Studio holds the repeat and the user says no.
+        done = sum(1 for x in messages[first + 1:] if x["role"] == "tool" and "pinged" in str(x.get("content", "")))
+        refused = sum(1 for x in messages[first + 1:] if x["role"] == "tool" and "rejected this command" in str(x.get("content", "")))
+        nxt = done + refused + 1
+        if nxt > int(m.group(1)):
+            return "", "All pings sent.", ("finish", {"summary": f"GOAL COMPLETE: {done} pings sent, {refused} held back."})
+        return "", f"Ping {nxt}.", ("run", {"command": f"./ping.sh {nxt} && sleep 12"})
     if "crash in the middle" in user_text.lower():
         # One reply with five calls: a file write, a side effect no check knows (a line added to pushes.log), a git push, a
         # server left running and a long sleep, during which the test kills Studio. After the restart it naively runs the

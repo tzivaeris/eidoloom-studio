@@ -6547,7 +6547,23 @@ def test_restart_journal(tmp, gw_port):
           and same("npm run publish", "npm run publish -- --tag next"))
     check("while looking, cd and different steps are not repeats",
           not same("git status", "git status") and not same("ls; cat x", "ls") and not same("cd app", "cd app")
-          and not same("git push", "git commit -m x") and not same("bash build.sh", "bash deploy.sh"))
+          and not same("git push", "git commit -m x") and not same("bash build.sh", "bash deploy.sh")
+          and not same("./release.sh slugify", "./release.sh clamp") and not same("./ping.sh 6 && sleep 12", "./ping.sh 7 && sleep 12"))
+    events, waited = [], []
+    fake = types.SimpleNamespace(stop=False, model="m", emit=lambda kind, **kw: events.append((kind, kw)), id="r", ws=None, session={})
+    old_app = sm.APP
+    sm.APP = types.SimpleNamespace(cfg={"model_wait_s": 3})
+    down = {}
+    started = time.time()
+    while sm.wait_for_server(fake, down):
+        waited.append(round(time.time() - started, 1))
+    check("a model server that does not answer is waited for, then the round may end", 1 <= len(waited) <= 3
+          and 2.5 <= time.time() - started <= 5 and any("does not answer" in str(kw.get("text")) for _, kw in events), waited)
+    fake.stop, down = True, {}
+    check("a stopped run does not wait for the model server", not sm.wait_for_server(fake, down))
+    sm.APP = old_app
+    check("a script's operands count, its options do not", same("./release.sh slugify", "bash release.sh -v slugify --dry")
+          and same("./ping.sh 6 && sleep 12", "./ping.sh 6"))
     folder = os.path.join(tmp, "restart-journal")
     projects = os.path.join(folder, "projects")
     app_dir, remote = os.path.join(projects, "app"), os.path.join(folder, "origin.git")

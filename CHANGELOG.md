@@ -9,6 +9,13 @@
   over `http://`, where anyone on the network path can read it.
 - **Greek left in the files.** Before a run ends, the agent is reminded once of the Greek words Studio named in files
   that are still there, and whatever is left when the run ends is listed under the run for the user.
+- **Repeats after a restart, by what they act on.** A script's operands now count when Studio tells whether a command
+  repeats one from before a stop: `./release.sh clamp` after a cut-off `./release.sh slugify` no longer asks as a
+  repeat, while `bash release.sh -v slugify` still does. Found by a new reliability test that kills Studio while an
+  outside service holds its answer.
+- **A model server that restarts.** A model server that does not answer is waited for up to two minutes (config
+  `model_wait_s`), with the wait shown in the chat, before a goal's round ends on an error; before, a second model
+  server down for 20 seconds paused its goal in three.
 
 ## 0.7.0 (2026-12-04)
 

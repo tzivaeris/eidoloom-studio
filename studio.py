@@ -76,6 +76,7 @@ DEFAULT_CONFIG = {
     "default_model": "quartz:strata",
     "max_turns": 40,
     "command_timeout_s": 120,
+    "model_wait_s": 120,          # a model server that does not answer is waited for this long before the round ends on an error
     "sandbox_default": False,
     "sandbox_required": False,
     "sandbox_image": "strata-sandbox:universal",
@@ -11292,6 +11293,30 @@ def studio_gateway_headers():
             **({"X-Studio-No-Planning-Guard": "1"} if APP.cfg["no_planning_guard"] else {})}
 
 
+SERVER_DOWN_NOTE = "The model server does not answer; Studio tries again in {s} s (it has waited {w} s of {limit})."
+
+
+def wait_for_server(run, down):
+    """A model server that does not answer (stopped, restarting, a crash its service manager restarts) is waited for, up to
+    config `model_wait_s` (120 s), before the round ends on an error (2026-12-05, the reliability benchmark: a second
+    model server down for 20 s ended its goal's round in 3 s with three refusals, and the goal waited for a person).
+    Returns False once the wait is over, so the usual error path ends the round."""
+    limit = APP.cfg.get("model_wait_s", 120)
+    now = time.time()
+    first = down.setdefault("since", now)
+    if limit <= 0 or now - first >= limit or run.stop:
+        return False
+    down["tries"] = down.get("tries", 0) + 1
+    pause = min(2 ** down["tries"], 30, max(1, limit - (now - first)))
+    if down["tries"] == 1:
+        guard_event(run, "triggered", "model_wait", "server_down", lapse=False, model=run.model)
+    run.emit("status", text=SERVER_DOWN_NOTE.format(s=int(pause), w=int(now - first), limit=limit))
+    end = now + pause
+    while time.time() < end and not run.stop:
+        time.sleep(0.25)
+    return not run.stop
+
+
 def open_chat(run, payload):
     conn, prefix = gateway_connect(1200)
     run.conn = conn
@@ -13538,6 +13563,7 @@ def agent_loop(run):
     history = run.session["messages"]
     max_turns = APP.cfg["max_turns"]
     errors, retries, last_call, summary, overflowed = 0, 0, None, None, False
+    down = {}                     # since when the model server has not answered (wait_for_server)
     while run.turns < max_turns:
         if run.stop:
             return "stopped", None
@@ -13567,6 +13593,9 @@ def agent_loop(run):
                     save_session(run.session)
                     run.turns -= 1
                     continue
+            if str(exc).startswith("gateway unreachable") and wait_for_server(run, down):
+                run.turns -= 1
+                continue
             errors += 1
             run.emit("error", text=str(exc))
             if errors >= 3:
@@ -13575,6 +13604,7 @@ def agent_loop(run):
             continue
         errors = 0
         overflowed = False
+        down.clear()
         calls = result["tool_calls"]
         if calls:
             # A reply can hold real calls and also more written out as text (a Strata model, 2026-11-15: list_files for real
@@ -18233,6 +18263,22 @@ def note_cut_off_runs(cut):
     return unsettled
 
 
+def script_operands(words):
+    """A script's operands, which say what it acts on: `./release.sh slugify` and `./release.sh clamp` are two releases
+    (2026-12-05, the reliability benchmark: every `./ping.sh N` after a restart read as a repeat of the cut-off one).
+    Options and the word after an option without `=` (its value, as in `--to a`) are left out, so `./deploy.sh --force`
+    is still `bash deploy.sh` again."""
+    out, skip = [], False
+    for w in words:
+        if skip:
+            skip = False
+        elif w.startswith("-"):
+            skip = w.startswith("--") and "=" not in w and len(w) > 2
+        else:
+            out.append(w)
+    return (" " + " ".join(out)) if out else ""
+
+
 def command_keys(command):
     """What a command does, for telling a repeat in other words: each step that is not only looking or a cd, the script
     it runs (bash x.sh, python3 send.py, ./deploy) and make or npm targets."""
@@ -18255,9 +18301,10 @@ def command_keys(command):
         if first in SCRIPT_RUNNERS:
             rest = [w for w in words[1:] if not w.startswith("-")]
             if rest and rest[0] not in ("-c",) and "." in os.path.basename(rest[0]):
-                keys.add("script:" + os.path.normpath(rest[0]).lstrip("./"))
+                at = words.index(rest[0])
+                keys.add("script:" + os.path.normpath(rest[0]).lstrip("./") + script_operands(words[at + 1:]))
         elif "/" in words[0]:
-            keys.add("script:" + os.path.normpath(words[0]).lstrip("./"))
+            keys.add("script:" + os.path.normpath(words[0]).lstrip("./") + script_operands(words[1:]))
         elif first == "git":
             rest, sub = words[1:], ""
             while rest:
