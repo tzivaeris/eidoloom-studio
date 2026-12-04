@@ -6671,6 +6671,16 @@ def test_restart_journal(tmp, gw_port):
               and "could not note this command in its run journal" in (cards[0].get("warning") or ""), cards)
         check("and a file tool does not run at all", not os.path.exists(os.path.join(app_dir, "note.txt"))
               and not os.path.exists(os.path.join(app_dir, "log.txt")) and "Not run: Studio could not note this call" in (done.get("summary") or ""), done)
+        sid3 = c.post("/api/agent/sessions", {"ws": ws})[1]["id"]
+        heads_before = subprocess.run(["git", "-C", remote, "log", "--oneline", "main"], capture_output=True, text=True).stdout
+        pushed_cards = []
+        _, events = run_agent(c, ws, sid3, "Please push it", auto_apply=True, auto_commands=True,
+                              on_approval=lambda ev: (pushed_cards.append(ev), ("accept", ""))[1])
+        done = next((e for e in events if e["type"] == "done"), {})
+        check("with the journal unwritable, a command with an outward effect does not run at all, not even after a yes",
+              not pushed_cards and "Not run: it pushes to a Git remote" in (done.get("summary") or "")
+              and subprocess.run(["git", "-C", remote, "log", "--oneline", "main"], capture_output=True, text=True).stdout == heads_before,
+              (pushed_cards, done.get("summary")))
     finally:
         proc.terminate()
         proc.wait(20)
@@ -7497,6 +7507,21 @@ def test_repeat_and_stray(c, projects, gw_port):
         zrun = types.SimpleNamespace(session={"messages": [{"role": "user", "content": "Add the Chinese names to the comments."}]}, emit=lambda *a, **k: None)
         check("file spelling: other scripts are left alone when the user writes about that language",
               "另一个" not in sm.with_spelling_note(zrun, (True, "Applied zh.py", "Applied."), "zh.py", zh, "")[2])
+        # Before the run ends (the user's review of 0.7.0): named words still in the files get one note, and what is left is
+        # what the user is shown.
+        wrun = types.SimpleNamespace(session=srun.session, emit=lambda *a, **k: None, ws={"id": "w", "path": fdir})
+        sm.with_spelling_note(wrun, (True, "Applied greek.py", "Applied."), "greek.py", py, "")
+        note = sm.file_words_note(wrun)
+        check("file spelling: before the run ends, words named earlier and still in the file get one note",
+              "«κατάστασεις»" in note and "greek.py" in note and sm.file_words_note(wrun) == "", note)
+        check("file spelling: what is still there is listed for the user", sm.file_words_left(wrun) == [("greek.py", ["κατάστασεις"])],
+              sm.file_words_left(wrun))
+        open(py, "w").write(open(py).read().replace("κατάστασεις", "καταστάσεις"))
+        check("file spelling: once corrected, nothing is left", sm.file_words_left(wrun) == [], sm.file_words_left(wrun))
+        check("a key to a server on another machine over plain HTTP is flagged, not to this machine nor over HTTPS",
+              sm.key_in_clear("http://192.168.2.20:8080", "k") and not sm.key_in_clear("http://127.0.0.1:8080", "k")
+              and not sm.key_in_clear("http://localhost:1234/v1", "k") and not sm.key_in_clear("https://gpu.example.com", "k")
+              and not sm.key_in_clear("http://192.168.2.20:8080", ""))
         check("file spelling: an edit that was not applied, or with the check off, gets no note",
               sm.with_spelling_note(frun, (False, "Rejected", "No."), "README.md", md, "") == (False, "Rejected", "No.")
               and sm.with_spelling_note(types.SimpleNamespace(session=srun.session, emit=lambda *a, **k: None),

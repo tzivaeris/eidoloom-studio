@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+- **A command that cannot be recorded does not reach outside.** When the run journal cannot be written, a command with
+  an effect outside the project (a push, a publish, a deploy, a repeat of a command from before a stop) is refused
+  instead of asking, since a yes cannot replace a record of what ran.
+- **Keys over plain HTTP.** Account & settings → Models warns when a model server's key would go to another machine
+  over `http://`, where anyone on the network path can read it.
+- **Greek left in the files.** Before a run ends, the agent is reminded once of the Greek words Studio named in files
+  that are still there, and whatever is left when the run ends is listed under the run for the user.
+
 ## 0.7.0 (2026-12-04)
 
 - **More model servers.** Account & settings → Models → More model servers adds servers beside the main one (config

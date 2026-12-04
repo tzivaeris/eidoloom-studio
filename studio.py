@@ -3562,6 +3562,19 @@ def gateway_same(a, b):
     return norm(a) == norm(b)
 
 
+KEY_IN_CLEAR = ("The key goes to this server over plain HTTP, so anyone on the network path can read it: use https:// "
+                "for a server on another machine, or reach it through an SSH tunnel or a VPN.")
+
+
+def key_in_clear(url, key):
+    """A key that would travel unencrypted: http:// to a host that is not this machine."""
+    if not key:
+        return False
+    parts = urllib.parse.urlsplit((url or "").strip())
+    host = (parts.hostname or "").lower()
+    return parts.scheme == "http" and not (host in ("localhost", "::1") or host.startswith("127.") or host.endswith(".localhost"))
+
+
 def probe_model_server(url, key="", timeout=3):
     """What answers at `url`, read the way Studio reads a gateway: {url, ok, kind, label, models, count, error}.
     The key is only sent there, never returned."""
@@ -3648,7 +3661,8 @@ def api_model_server(req):
         current = pool.submit(probe_model_server, gateway, key)
         found = list(pool.map(lambda g: probe_model_server(g[1], timeout=1.5), guesses))
     others = [{**f, "guess": name} for (name, url), f in zip(guesses, found) if f["ok"] and not gateway_same(url, gateway)]
-    return {"current": {**current.result(), "has_key": bool(key)}, "found": others}
+    return {"current": {**current.result(), "has_key": bool(key), "warning": KEY_IN_CLEAR if key_in_clear(gateway, key) else ""},
+            "found": others}
 
 
 def model_server_key(req):
@@ -3715,7 +3729,7 @@ def api_model_server_save(req):
     with APP.lock:
         APP.models_cache = {"t": 0.0, "models": [], "ok": False}
     models, ok = get_models()
-    return {"server": probe, "models": models, "gateway_ok": ok}
+    return {"server": probe, "models": models, "gateway_ok": ok, "warning": KEY_IN_CLEAR if key_in_clear(gateway, key) else ""}
 
 @route("GET", "/api/admin/model_servers", admin=True)
 def api_model_servers(req):
@@ -3723,7 +3737,9 @@ def api_model_servers(req):
     servers = extra_model_servers()
     with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, min(8, len(servers)))) as pool:
         probes = list(pool.map(lambda sv: probe_model_server(sv["url"], sv["key"], timeout=EXTRA_SERVER_TIMEOUT), servers))
-    return {"servers": [{"name": sv["name"], "url": sv["url"], "has_key": bool(sv["key"]), **{k: p.get(k) for k in ("ok", "label", "count", "error")}}
+    return {"servers": [{"name": sv["name"], "url": sv["url"], "has_key": bool(sv["key"]),
+                         "warning": KEY_IN_CLEAR if key_in_clear(sv["url"], sv["key"]) else "",
+                         **{k: p.get(k) for k in ("ok", "label", "count", "error")}}
                         for sv, p in zip(servers, probes)]}
 
 
@@ -8816,6 +8832,7 @@ def with_spelling_note(run, result, rel, path, old):
     if not unknown and not stray:
         return result
     noted.update(unknown + stray)
+    run.__dict__.setdefault("file_spell_where", {}).setdefault(rel, set()).update(unknown + stray)
     run.file_spell_notes = getattr(run, "file_spell_notes", 0) + 1
     guard_event(run, "triggered", "spell_check", "file_words", path=rel, words=len(unknown), other_script=len(stray))
     parts = []
@@ -8827,6 +8844,40 @@ def with_spelling_note(run, result, rel, path, old):
     return ok, summary, text + (f"\nStudio checked the Greek in the comments, docstrings and text of {rel}: " + "; and ".join(parts)
                                 + ". Correct them in the file: write Greek in the Greek alphabet only; keep any word that is right "
                                 "(a name or a term) as it is.")
+
+
+# The words a run was told about, looked for again before it ends (the user's review of 0.7.0, 2026-12-04: the check named
+# mistakes but nothing made sure they left the files). Once, before the run finishes, the model is told which of them are
+# still there; whatever is left when the run ends is shown to the user under the run (`words_left`).
+FILE_WORDS_NOTE = ("Studio note: Greek words Studio named in files earlier in this run are still there: {list}. Correct them in "
+                   "the files now, or say in your summary which you keep on purpose and why.")
+
+
+def file_words_left(run):
+    """[(rel, [words])] of the words named in this run's file notes that the files still hold."""
+    out = []
+    for rel, words in sorted((getattr(run, "file_spell_where", None) or {}).items()):
+        try:
+            text = current_text(resolve(run.ws, rel)) or ""
+        except (ApiError, OSError):
+            continue
+        present = set(file_greek_words(rel, text)) | set(file_stray(rel, text))
+        left = sorted(w for w in words if w in present)
+        if left:
+            out.append((rel, left))
+    return out
+
+
+def file_words_note(run, summary=""):
+    """Once, before a run ends: the named words still in the files."""
+    if getattr(run, "file_words_noted", False) or not getattr(run, "file_spell_where", None):
+        return ""
+    left = file_words_left(run)
+    if not left:
+        return ""
+    run.file_words_noted = True
+    guard_event(run, "triggered", "spell_check", "file_words_left", words=sum(len(w) for _, w in left))
+    return FILE_WORDS_NOTE.format(list="; ".join(f"{rel}: " + ", ".join(f"«{w}»" for w in words[:FILE_SPELL_SHOWN]) for rel, words in left[:8]))
 
 
 DOCSTRING_SCAN_FILES = 3000             # Python files looked at before a command, at most
@@ -9321,6 +9372,11 @@ def tool_run(run, args):
         outward = outward_effect(run, command)
         again = restart_repeat(run, command)
         unnoted = getattr(run, "journal_unwritten", "")
+        if unnoted and (outward or again):
+            # a push, a publish or a repeat that the journal cannot record does not run even with a yes: after a stop no
+            # one would know it ran (the user's review of 0.7.0, 2026-12-04)
+            guard_event(run, "blocked", "run_journal", "not_noted_outward", why=unnoted)
+            return False, "Not run: not noted", JOURNAL_FAILED_OUTWARD.format(why=unnoted, what=outward or "it repeats a command from before a stop")
         if not run.auto_commands or touched or outward or again or unnoted:
             extra = {"warning": REJECTED_FILE_COMMAND.format(rel=", ".join(touched))} if touched else {}
             if real:
@@ -13587,6 +13643,11 @@ def agent_loop(run):
                 history.append({"role": "user", "content": note})
                 save_session(run.session)
                 continue
+            if (note := file_words_note(run, result["content"])):
+                run.emit("status", text="Misspelled Greek is still in the files. Asking the model about it…")
+                history.append({"role": "user", "content": note})
+                save_session(run.session)
+                continue
             if run.steered and run.tools_enabled:
                 # Steered mid-task, models often reply "Adding X now." without a call, which would end the run unfinished.
                 run.steered = False
@@ -13738,6 +13799,10 @@ def agent_loop(run):
                 finished = False
             elif (note := running_note(run, summary)):
                 run.emit("status", text="Commands left processes running. Asking the model about them…")
+                history.append({"role": "user", "content": note + " Call finish again."})
+                finished = False
+            elif (note := file_words_note(run, summary)):
+                run.emit("status", text="Misspelled Greek is still in the files. Asking the model about it…")
                 history.append({"role": "user", "content": note + " Call finish again."})
                 finished = False
 
@@ -14819,6 +14884,9 @@ def agent_main(run):
             files = run_files(run, before) if run.tools_enabled else []
             if files:
                 run.emit("files", files=files[:SWEEP_SHOWN], total=len(files))
+            left = file_words_left(run) if not run.stop else []
+            if left:                        # what the user should know is still in the files after the run
+                run.emit("words_left", files=[{"path": rel, "words": words[:FILE_SPELL_SHOWN]} for rel, words in left[:12]])
             check_finished_run(run, reason)
     except Exception as exc:
         traceback.print_exc()
@@ -18018,6 +18086,10 @@ JOURNAL_FAILED_CARD = ("Studio could not note this command in its run journal ({
                        "the next start would not know it ran.")
 JOURNAL_FAILED = ("Not run: Studio could not note this call in its run journal ({why}), and it runs no call that changes "
                   "something without noting it first. Tell the user; the disk may be full or Studio's data folder not writable.")
+JOURNAL_FAILED_OUTWARD = ("Not run: {what}, and Studio could not note it in its run journal ({why}). A command with an effect "
+                          "outside the project does not run until the journal works again, even with the user's yes, since after "
+                          "a stop no one would know whether it ran. Tell the user; the disk may be full or Studio's data folder "
+                          "not writable.")
 JOURNAL_KEEP = 200                    # reconciled run ids a chat remembers
 SCRIPT_RUNNERS = {"bash", "sh", "zsh", "python", "python3", "node", "deno", "bun", "ruby", "perl", "php", "pwsh", "powershell"}
 

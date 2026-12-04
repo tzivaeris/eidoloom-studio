@@ -622,9 +622,14 @@ try {
     out.restart = rc ? rc.innerText : '';
     out.restartWarn = rc ? getComputedStyle(rc).borderLeftColor : '';
     rc?.remove();
+    handleEvent('words_left', { files: [{ path: 'docs/README.md', words: ['αλφάβητρο', 'Μετρέπει'] }] }, true);
+    const wl = document.querySelector('.m-words-left');
+    out.wordsLeft = wl ? wl.innerText : '';
+    wl?.remove();
     localStorage.removeItem('studio.test');
     return out;
   });
+  check('Greek words still in the files after a run are listed for the user', prog.wordsLeft.includes('docs/README.md: «αλφάβητρο», «Μετρέπει»'), prog.wordsLeft);
   check('calls from before a stop show in the chat: finished, cut off, still running, and that Studio asks again',
     /git push origin main — finished/.test(prog.restart) && /sleep 60 — cut off while it ran/.test(prog.restart)
     && /pid 4242 python3 -m http.server 8000 \(port 8000\)/.test(prog.restart) && prog.restart.includes('Studio asks before') && prog.restartWarn !== '', prog.restart);

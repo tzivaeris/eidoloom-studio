@@ -1550,6 +1550,7 @@ async function reloadModels() {
 }
 function modelServerCard(onSaved) {
   const status = el('div', { class: 'msrv-now muted', text: 'Looking for model servers…' });
+  const warn = el('div', { class: 'msrv-warn', hidden: '' });
   const found = el('div', { class: 'msrv-found' });
   const addr = el('input', { class: 'dlg-input msrv-addr', type: 'url', placeholder: 'http://127.0.0.1:11434', 'aria-label': 'Model server address', spellcheck: 'false' });
   const key = el('input', { class: 'dlg-input msrv-key', type: 'password', placeholder: 'Key, only if the server asks for one', 'aria-label': 'Key', autocomplete: 'off' });
@@ -1576,12 +1577,13 @@ function modelServerCard(onSaved) {
       el('span', { class: 'grow' }, el('b', { text: c.ok && c.count ? 'Connected' : 'Not connected' }), ' ', el('code', { text: c.url }),
         el('small', { class: 'muted', text: ' · ' + describe(c) })),
       c.has_key ? el('button', { class: 'btn sm', title: 'Remove the saved key', onclick: () => save(addr.value.trim(), '') }, 'Forget key') : null].filter(Boolean));
+    warn.textContent = c.warning || ''; warn.hidden = !c.warning;
     found.replaceChildren(...(d.found.length ? [el('div', { class: 'msrv-sub', text: 'Also running on this machine' }),
       ...d.found.map(f => el('div', { class: 'msrv-row', 'data-url': f.url },
         el('span', { class: 'grow' }, el('b', { text: f.label }), ' ', el('code', { text: f.url }), el('small', { class: 'muted', text: ' · ' + plural(f.count) })),
         el('button', { class: 'btn sm primary', disabled: f.count ? null : '', onclick: () => save(f.url, '') }, 'Use this')))] : []));
   };
-  const card = el('div', { class: 'ac-card msrv' }, el('b', { text: 'Model server' }), status, found,
+  const card = el('div', { class: 'ac-card msrv' }, el('b', { text: 'Model server' }), status, warn, found,
     el('div', { class: 'msrv-sub', text: 'Another address' }),
     el('div', { class: 'msrv-form' }, addr, key),
     el('div', { class: 'msrv-acts' },
@@ -1615,7 +1617,8 @@ function extraServersCard(onSaved) {
   const draw = () => list.replaceChildren(...(servers.length ? servers.map(sv => el('div', { class: 'msrv-row', 'data-url': sv.url },
     el('span', { class: 'msrv-dot ' + (sv.ok && sv.count ? 'ok' : 'err') }),
     el('span', { class: 'grow' }, el('b', { text: sv.name }), ' ', el('code', { text: sv.url }),
-      el('small', { class: 'muted', text: ' · ' + (sv.ok ? plural(sv.count || 0) : (sv.error || 'not answering now')) + (sv.has_key ? ' · key saved' : '') })),
+      el('small', { class: 'muted', text: ' · ' + (sv.ok ? plural(sv.count || 0) : (sv.error || 'not answering now')) + (sv.has_key ? ' · key saved' : '') }),
+      sv.warning ? el('div', { class: 'msrv-warn', text: sv.warning }) : null),
     el('button', { class: 'btn sm', onclick: () => save(servers.filter(o => o.url !== sv.url).map(o => ({ name: o.name, url: o.url })), `Removed ${sv.name}`) }, 'Remove')))
     : [el('small', { class: 'muted', text: 'None yet.' })]));
   const load = async () => {
@@ -6468,7 +6471,7 @@ const A = {
   stick: true, doneSeen: false, retry: 0, stopping: false, lastReason: '', raf: 0, sendBusy: false,
 };
 const msgsEl = $('#msgs');
-const SSE_TYPES = ['user', 'text_fixed', 'status', 'token', 'thinking', 'tool_call', 'tool_result', 'approval', 'approval_resolved', 'rejection_allowed', 'file_changed', 'skill_saved', 'plan', 'page_view', 'open_live', 'open_browser', 'tool_picture', 'tool_progress', 'sent_back', 'usage', 'check', 'git_branch', 'compacted', 'files', 'goal', 'timeskip', 'error', 'done', 'codex_usage'];
+const SSE_TYPES = ['user', 'words_left', 'text_fixed', 'status', 'token', 'thinking', 'tool_call', 'tool_result', 'approval', 'approval_resolved', 'rejection_allowed', 'file_changed', 'skill_saved', 'plan', 'page_view', 'open_live', 'open_browser', 'tool_picture', 'tool_progress', 'sent_back', 'usage', 'check', 'git_branch', 'compacted', 'files', 'goal', 'timeskip', 'error', 'done', 'codex_usage'];
 
 function scrollNow() { msgsEl.scrollTop = msgsEl.scrollHeight; }
 function scrollMaybe() { if (A.stick) scrollNow(); }
@@ -7616,6 +7619,13 @@ function handleEvent(type, d, live) {
     case 'shell': { finishCur(); toolResult(shellCard(d.command), d); break; }
     case 'git_branch': { finishCur(); addBlock(branchBlock(d)); if (live) gitRefresh(); break; }
     case 'error': { finishCur(); addBlock(el('div', { class: 'm-err', text: d.text || 'Error' })); break; }
+    case 'words_left': {          // Greek words named in files during the run that the files still hold (file_spelling)
+      finishCur();
+      const box = el('div', { class: 'm-restart m-words-left' }, el('div', { class: 'rc-head', text: 'Greek in the files that may still need a correction:' }));
+      for (const f of d.files || []) box.append(el('div', { class: 'rc-row', text: `${f.path}: ${(f.words || []).map(w => '«' + w + '»').join(', ')}` }));
+      box.append(el('div', { class: 'rc-foot', text: 'Studio named these to the agent during the run; some may be right (names, terms).' }));
+      addBlock(box); break;
+    }
     case 'restart_calls': {       // what ran since the chat was last saved when Studio stopped (run_journal)
       finishCur();
       const box = el('div', { class: 'm-restart' }, el('div', { class: 'rc-head', text: 'Studio stopped while the agent worked. Since the chat was last saved:' }));
