@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.6.0 (2026-12-04)
 
 - **Benchmark: five models.** The README shows the December benchmark as bars: five local models, 40 tests three
   times each (`docs/make_benchmark.py`, details in `docs/BENCHMARK.md`).
