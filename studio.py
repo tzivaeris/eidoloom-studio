@@ -48,6 +48,7 @@ import sqlite3
 import threading
 import zipfile
 import time
+import tokenize
 import traceback
 import types
 import unicodedata
@@ -8352,8 +8353,8 @@ def tool_write_file(run, args):
     path = resolve(run.ws, rel)
     refuse_git_folder(rel_posix(path, run.ws["path"]))
     old = current_text(path)
-    return with_docstring_note(run, with_check_note(with_mixed_note(apply_edit(run, rel_posix(path, run.ws["path"]), path, old, content), rel, content, old, run), rel, path, old, run),
-                               rel, path, old)
+    return with_spelling_note(run, with_docstring_note(run, with_check_note(with_mixed_note(apply_edit(run, rel_posix(path, run.ws["path"]), path, old, content), rel, content, old, run), rel, path, old, run),
+                                                       rel, path, old), rel, path, old)
 
 
 # Quick checks after an edit (config `edit_checks`): only parsers, never the project's own code, so a typo shows in the
@@ -8576,6 +8577,104 @@ def with_docstring_note(run, result, rel, path, old):
                                 f"{'s' if len(missing) > 1 else ''} without {kind} ({shown}), test functions included. Add them now.")
 
 
+# Greek spelling in the files themselves (2026-12-04, the user's request after the Qwen4 benchmark: its normalize() came
+# with «συνδυασμόροι βρέξεις» in a comment). The spelling checks read only the chat, so misspelled Greek in comments,
+# docstrings and Markdown reached the user's files unseen: over the main benchmark of six models (720 runs) there were 71
+# unknown words in that prose, about 50 of them real mistakes («αλφάβητρο», «Μετρέπει», «εφόμενες», «λεξιμάτια»), in about
+# a third of the files of the Greek tests that held Greek prose. After a write_file or replace_in_file, the words the edit
+# adds to such prose (not strings, which are mostly test data; not words without an accent, nor quoted ones, nor names
+# inside a sentence, nor words of the chat) that neither Greek dictionary knows are named in the result, without a
+# suggestion, since the nearest word was the wrong one for 18 of 41 real mistakes in the Greek review set. A note, never
+# a block: the edit is applied. Config `file_spelling` (on), with `script_check` and `spell_check` (off in the runners).
+FILE_SPELL_SHOWN = 10                   # words named in one note
+FILE_SPELL_NOTES = 6                    # notes in a run, at most
+FILE_PROSE_EXT = (".md", ".markdown", ".txt", ".rst")
+FILE_COMMENT_EXT = (".js", ".mjs", ".cjs", ".ts", ".tsx", ".jsx", ".go", ".rs", ".java", ".kt", ".c", ".h", ".cpp", ".hpp",
+                    ".cs", ".swift", ".php", ".css", ".scss")
+FILE_HASH_EXT = (".sh", ".bash", ".rb", ".toml", ".yaml", ".yml", ".r")
+QUOTED_RE = re.compile(r"«[^»\n]*»|“[^”\n]*”|\"[^\"\n]*\"|'[^'\n]*'|`[^`\n]*`")
+ACCENTED_RE = re.compile(r"[άέήίόύώΐΰΆΈΉΊΌΎΏ]")
+FILE_WORD_RE = re.compile(r"[α-ωάέήίόύώϊϋΐΰςΑ-ΩΆΈΉΊΌΎΏΪΫ]{3,}")
+
+
+def file_prose(rel, text):
+    """The Greek a person reads in a file: comments and docstrings of code, the text of Markdown (no code), as one
+    string per part; strings in code are left out, since they are mostly data."""
+    if not text or not GREEK_RE.search(text):
+        return []
+    low = rel.lower()
+    if low.endswith(FILE_PROSE_EXT):
+        return [re.sub(r"```.*?```|~~~.*?~~~", " ", text, flags=re.S)]
+    if low.endswith((".py", ".pyw")):
+        out = []
+        try:
+            for node in ast.walk(ast.parse(text)):
+                if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Module)):
+                    doc = ast.get_docstring(node, clean=False)
+                    if doc:
+                        out.append(doc)
+        except (SyntaxError, ValueError):
+            pass
+        try:
+            out.extend(tok.string[1:] for tok in tokenize.generate_tokens(io.StringIO(text).readline) if tok.type == tokenize.COMMENT)
+        except (tokenize.TokenError, IndentationError, SyntaxError):
+            pass
+        return out
+    if low.endswith(FILE_COMMENT_EXT):
+        return [m.group(0)[2:] for m in re.finditer(r"//[^\n]*|/\*.*?\*/", text, re.S)]
+    if low.endswith(FILE_HASH_EXT):
+        return [m.group(1) for m in re.finditer(r"(?:^|\s)#\s?([^\n]*)", text)]
+    return []
+
+
+def file_greek_words(rel, text):
+    """Counter of the Greek words a file's prose holds that a spelling check may judge (accented, not quoted, not a name
+    inside a sentence)."""
+    found = collections.Counter()
+    for part in file_prose(rel, text):
+        part = QUOTED_RE.sub(" ", CODE_SPAN_RE.sub(" ", part))
+        for m in FILE_WORD_RE.finditer(part):
+            word = m.group(0)
+            if word.isupper() or not ACCENTED_RE.search(word):
+                continue
+            if part[m.end():m.end() + 1] in ("-", "'", "’") or part[max(0, m.start() - 1):m.start()] in ("-", "'", "’"):
+                continue                    # half of a hyphenated word or an elision: «σύν-εννοια», «να 'ρθεί»
+            before = part[:m.start()].rstrip()
+            if word[0].isupper() and before and before[-1] not in ".!?:;\n#*-•|(>":
+                continue
+            found[word] += 1
+    return found
+
+
+def with_spelling_note(run, result, rel, path, old):
+    """An applied edit whose new comments, docstrings or Markdown hold Greek words neither dictionary knows: named in the
+    result, once each per run."""
+    ok, summary, text = result
+    if (not ok or summary == "No changes" or not APP.cfg.get("file_spelling", True) or not APP.cfg.get("script_check")
+            or not APP.cfg.get("spell_check", True) or getattr(run, "file_spell_notes", 0) >= FILE_SPELL_NOTES
+            or spelling_db() is None):
+        return result
+    try:
+        new = file_greek_words(rel, current_text(path) or "")
+    except (ApiError, OSError):
+        return result
+    if not new:
+        return result
+    before = file_greek_words(rel, old or "")
+    noted = run.__dict__.setdefault("file_spell_seen", set())
+    accepted = spelling_accepted(run)
+    unknown = [w for w, n in new.items() if n > before.get(w, 0) and w not in noted and not spelling_known(w, accepted)]
+    if not unknown:
+        return result
+    noted.update(unknown)
+    run.file_spell_notes = getattr(run, "file_spell_notes", 0) + 1
+    guard_event(run, "triggered", "spell_check", "file_words", path=rel, words=len(unknown))
+    shown = ", ".join(f"«{w}»" for w in unknown[:FILE_SPELL_SHOWN]) + (f" and {len(unknown) - FILE_SPELL_SHOWN} more" if len(unknown) > FILE_SPELL_SHOWN else "")
+    return ok, summary, text + (f"\nStudio checked the Greek in the comments, docstrings and text of {rel}: "
+                                f"{len(unknown)} word{'s' if len(unknown) > 1 else ''} not in the Greek dictionary ({shown}). "
+                                "Correct the misspelled ones in the file; keep any that is right (a name or a term) as it is.")
+
+
 DOCSTRING_SCAN_FILES = 3000             # Python files looked at before a command, at most
 DOCSTRING_SCAN_BYTES = 40 * 1024 * 1024  # and their size in all
 
@@ -8622,7 +8721,8 @@ def docstrings_after_command(run, before):
             path = resolve(run.ws, rel, nofollow=True)
         except ApiError:
             continue
-        text = with_docstring_note(run, (True, "Changed by a command", ""), rel, path, old[2] if old else None)[2]
+        text = with_spelling_note(run, with_docstring_note(run, (True, "Changed by a command", ""), rel, path, old[2] if old else None),
+                                  rel, path, old[2] if old else None)[2]
         if text.strip():
             notes.append(text.strip())
     return notes
@@ -8808,8 +8908,8 @@ def tool_replace_in_file(run, args):
         raise ApiError(400, "old_text was not found (0 matches); read the file and copy the text exactly")
     if count > 1:
         raise ApiError(400, f"old_text matches {count} times; include more surrounding context to make it unique")
-    return with_docstring_note(run, with_check_note(with_mixed_note(apply_edit(run, rel_posix(path, run.ws["path"]), path, text, text.replace(old_text, new_text, 1)),
-                                                                    rel, new_text, old_text, run), rel, path, text, run), rel, path, text)
+    return with_spelling_note(run, with_docstring_note(run, with_check_note(with_mixed_note(apply_edit(run, rel_posix(path, run.ws["path"]), path, text, text.replace(old_text, new_text, 1)),
+                                                                                            rel, new_text, old_text, run), rel, path, text, run), rel, path, text), rel, path, text)
 
 
 WRITING_COMMAND_RE = re.compile(r">|\b(sed\s+-i|tee|mv|cp|rm|mkdir|touch|patch|git\s+apply|npm\s+(install|i)\b|pip\s+install)")
@@ -12313,7 +12413,7 @@ SPELLING_ACCEPTED = ("σεντ", "κεντ", "πρόσθεσ", "κανονικο
                      "τεκμηριωτικ", "προσομοιωτικ", "επικαλυπτόμεν", "αλληλοεπικαλυπτ", "αλληλοκαλυπτ", "μεταγλωττισ",
                      "χρονοσφραγίδ", "ταυτόσημ", "υποκλάσ", "υποεντολ", "επανυπολογισ", "ιχνηλάτησ", "υλοποιημέν",
                      "διασωλήνωσ", "αποσφαλματ", "προεπιλεγμέν", "παραμετροποι", "ενσωματωμέν", "αρθρωτ", "δρομολογ", "ακεραί",
-                     "τριπλέτ",
+                     "τριπλέτ", "αγνόησ", "αποθηκευτ", "νεοδημιουργ", "δημιουργηθ", "εξαψήφι",    # file_spelling, 2026-12-04
                      # the Greek review set (2026-11-30): right, but flagged
                      "χρονόσημ", "χρονοσήμανσ", "διπλοχρέωσ",
                      # right words that a single unknown word now sends back for (the same day)

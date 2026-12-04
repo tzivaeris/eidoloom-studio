@@ -7414,6 +7414,41 @@ def test_repeat_and_stray(c, projects, gw_port):
             check("grammar: without the lexicon nothing is found", sm.grammar_found(srun, gtext) == [])
         finally:
             gg.LEX = saved_lex
+        # Greek spelling in the files themselves (file_spelling, 2026-12-04): words an edit adds to comments, docstrings and
+        # Markdown, named in the result; strings, quotes, names inside a sentence, words without an accent and the chat's
+        # words are left alone, and a word is named once a run.
+        fdir = os.path.join(projects, "file-spelling")
+        os.makedirs(fdir, exist_ok=True)
+        py = os.path.join(fdir, "greek.py")
+        open(py, "w").write('"""Το αρχείο είναι έτοιμο και οι κατάστασεις έχουν αλλάξει."""\n\n\ndef f():\n'
+                            '    # Η διαίρεση δουλεύει, ο Αλέξης το είδε και το «ελενχος» μένουν.\n'
+                            '    # η ζυγαριά επίσης, πέρασα όλα τα τεστ στο αρχειο\n'
+                            '    return "Πέρνασα διαίρεσεις"\n')
+        sm.APP.cfg["script_check"] = True
+        frun = types.SimpleNamespace(session=srun.session, emit=lambda *a, **k: fevents.append((a, k)))
+        fevents = []
+        res = sm.with_spelling_note(frun, (True, "Applied greek.py", "Applied."), "greek.py", py, "")
+        check("file spelling: a misspelled word in a new docstring is named in the edit's result, without a suggestion",
+              "«κατάστασεις»" in res[2] and "καταστάσεις" not in res[2].replace("«κατάστασεις»", "") and res[0] is True
+              and any(k.get("case") == "file_words" for _, k in fevents), res[2])
+        check("file spelling: strings, quoted words, names inside a sentence, words without an accent and the chat's words are left alone",
+              not any(w in res[2] for w in ("Πέρνασα", "διαίρεσεις", "ελενχος", "Αλέξης", "αρχειο", "ζυγαριά")), res[2])
+        again = sm.with_spelling_note(frun, (True, "Applied greek.py", "Applied."), "greek.py", py, "")
+        check("file spelling: a word is named once a run", again[2] == "Applied.", again[2])
+        md = os.path.join(fdir, "README.md")
+        open(md, "w").write("# Οδηγίες\n\nΤο αρχείο είναι έτοιμο. Οι περιπτώσεις έχουν αλλάξει σε όλες τις διαίρεσεις.\n\n"
+                            "```\nπέρνασα κατάστασεις\n```\n\nΟι σύν-εννοιες και το να 'ρθεί μένουν.\n")
+        old_md = "# Οδηγίες\n\nΟι περιπτώσεις έχουν αλλάξει σε όλες τις διαίρεσεις.\n"
+        res = sm.with_spelling_note(frun, (True, "Applied README.md", "Applied."), "README.md", md, old_md)
+        check("file spelling: only words the edit adds are named, not code blocks, hyphenated halves or elisions",
+              res[2] == "Applied.", res[2])
+        open(md, "a").write("\nΤα αρχεία είναι γραμμένο σε λάθη: ο ονοματεπώνυμος κώδικας αλλάζει τις καταστασέις.\n")
+        res = sm.with_spelling_note(frun, (True, "Applied README.md", "Applied."), "README.md", md, old_md)
+        check("file spelling: Markdown text is checked too", "«καταστασέις»" in res[2] and "«ονοματεπώνυμος»" in res[2], res[2])
+        check("file spelling: an edit that was not applied, or with the check off, gets no note",
+              sm.with_spelling_note(frun, (False, "Rejected", "No."), "README.md", md, "") == (False, "Rejected", "No.")
+              and sm.with_spelling_note(types.SimpleNamespace(session=srun.session, emit=lambda *a, **k: None),
+                                        (True, "Applied x.json", "Applied."), "x.json", md, "")[2] == "Applied.")
     finally:
         sm.GREEK_SPELLING, sm.APP, sm.glossary_read = saved_spelling, saved_app, saved_glossary
     folder = os.path.join(projects, "insist")

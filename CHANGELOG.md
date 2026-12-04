@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- **Greek spelling in files.** Misspelled Greek words that an edit adds to comments, docstrings or Markdown are named in
+  the edit's result, so the agent corrects them in the file; before, only its replies in the chat were checked, and
+  words such as «αλφάβητρο» or «συνδυασμόροι» reached the files. Strings, quoted words and names are left alone.
 - **The run journal is a write-ahead log.** A call whose journal entry cannot be written does not run unseen: a command
   asks even with auto-run on and says why, other tools are refused. The journal is removed only after the chat that
   holds what it recorded is on the disk, and a chat records which journals it has noted, so a stop at any moment of a
