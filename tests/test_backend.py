@@ -6320,6 +6320,49 @@ def test_model_servers(tmp):
         check("saving another server takes effect at once, without a restart, and forgets the old key", s == 200 and d["gateway_ok"]
               and d["server"]["kind"] == "ollama" and len(d["models"]) >= 3 and saved["gateway"] == f"http://127.0.0.1:{ollama_port}"
               and "gateway_key" not in saved and admin.get("/api/models")[1]["models"][0]["kind"] in ("strata", "ollama"), [d, saved])
+        # More model servers (model_servers, 2026-12-04): a llama.cpp server beside the gateway, its models in the picker,
+        # its runs sent there with its own key; a name the gateway has stays the gateway's.
+        extra_port = free_port()
+        servers.append(subprocess.Popen([sys.executable, os.path.join(ROOT, "mock_gateway.py"), str(extra_port)], stdout=subprocess.DEVNULL,
+                                        env={**os.environ, "MOCK_OPENAI_ONLY": "1", "MOCK_API_KEY": "sk-extra", "MOCK_MODELS": "qwen4-35b-a3b,llama3.2:3b",
+                                             "MOCK_N_CTX": "131072"}))
+        wait_port(extra_port, servers[-1])
+        extra_url = f"http://127.0.0.1:{extra_port}"
+        s, d, _ = admin.post("/api/admin/model_servers", {"servers": [{"name": "llama.cpp", "url": extra_url + "/", "key": "sk-extra"}]})
+        listed = {m["name"]: m for m in admin.get("/api/models")[1]["models"]}
+        check("an extra model server's models join the picker beside the gateway's, named with the server",
+              s == 200 and listed.get("qwen4-35b-a3b", {}).get("kind") == "openai" and listed["qwen4-35b-a3b"].get("server") == "llama.cpp"
+              and listed["qwen4-35b-a3b"]["label"] == "qwen4-35b-a3b · llama.cpp", listed.get("qwen4-35b-a3b"))
+        check("a model the gateway also has stays the gateway's", listed.get("llama3.2:3b", {}).get("kind") == "ollama", listed.get("llama3.2:3b"))
+        g = admin.get("/api/admin/model_servers")[1]
+        check("the settings list the server as answering, with its models and that a key is saved, never the key",
+              g["servers"] == [{**g["servers"][0], "name": "llama.cpp", "url": extra_url, "has_key": True, "ok": True, "count": 2}]
+              and "sk-extra" not in json.dumps(g) and "sk-extra" in json.dumps(json.load(open(config))), g)
+
+        def chats(p):
+            conn = http.client.HTTPConnection("127.0.0.1", p, timeout=10)
+            conn.request("GET", "/_mock/requests", headers={"Authorization": "Bearer sk-extra"})
+            data = json.loads(conn.getresponse().read())
+            conn.close()
+            return [r for r in data.get("requests", []) if isinstance(r, dict) and r.get("model")]
+        main_before = len(chats(ollama_port))
+        sid2 = admin.post("/api/agent/sessions", {"ws": ws})[1]["id"]
+        _, events = run_agent(admin, ws, sid2, "Please list the files", model="qwen4-35b-a3b", auto_commands=True)
+        names = kinds(events)
+        check("a run on that model goes to that server, with its key, and not to the gateway",
+              "done" in names and "error" not in names and any(r["model"] == "qwen4-35b-a3b" for r in chats(extra_port))
+              and len(chats(ollama_port)) == main_before, names[-6:])
+        s, d, _ = admin.post("/api/admin/model_servers", {"servers": [{"name": "llama.cpp (renamed)", "url": extra_url}]})
+        check("saving the list without a key keeps the server's saved key", s == 200 and d["servers"][0]["ok"] and d["servers"][0]["has_key"]
+              and "qwen4-35b-a3b" in [m["name"] for m in d["models"]], d.get("servers"))
+        check("an address that is not a web address, or the gateway itself, is refused",
+              admin.post("/api/admin/model_servers", {"servers": [{"url": "ftp://x"}]})[0] == 400
+              and admin.post("/api/admin/model_servers", {"servers": [{"url": f"http://127.0.0.1:{ollama_port}"}]})[0] == 400)
+        check("only admins may see or change the extra servers", bob.get("/api/admin/model_servers")[0] == 403
+              and bob.post("/api/admin/model_servers", {"servers": []})[0] == 403)
+        s, d, _ = admin.post("/api/admin/model_servers", {"servers": []})
+        check("removing the server takes its models out of the picker", s == 200 and "qwen4-35b-a3b" not in [m["name"] for m in d["models"]]
+              and json.load(open(config))["model_servers"] == [], d.get("servers"))
     finally:
         for proc in servers + [gw]:
             proc.terminate()

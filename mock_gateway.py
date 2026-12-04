@@ -17,7 +17,8 @@ Special cases:
     engine's loading lines) (/health, /v1/status, /v1/load, /v1/unload, /slots; GET or POST
     /_mock/strata reads or changes its state; MOCK_STRATA_LOAD_S makes the first request load for that long)
   - MOCK_OPENAI_ONLY=1: only the OpenAI API (/v1/models, /v1/chat/completions), like llama.cpp, vLLM or LM Studio;
-    MOCK_API_KEY then requires that key as a Bearer token
+    MOCK_API_KEY then requires that key as a Bearer token, MOCK_MODELS="a,b" lists those models instead of the usual ones,
+    and MOCK_N_CTX answers llama.cpp's /props with that window
   - a message containing "slow load": the engine pretends to load for LOAD_SECONDS first, with its startup lines
   - "work slowly": three `sleep 1` commands, then finish (or answer, "and answer") naming every message the user sent
     while it worked; "slow end" also waits 2 s before that last reply; "only talk" first answers a steer with words only
@@ -651,11 +652,15 @@ class Handler(BaseHTTPRequestHandler):
         if key and self.headers.get("Authorization") != f"Bearer {key}":
             self.send_json({"error": {"message": "Invalid API Key"}}, 401)
             return True
+        if self.command == "GET" and self.path == "/props" and os.environ.get("MOCK_N_CTX"):     # llama.cpp's own settings
+            self.send_json({"default_generation_settings": {"n_ctx": int(os.environ["MOCK_N_CTX"])}, "total_slots": 1})
+            return True
         if not self.path.startswith("/v1/") and not self.path.startswith("/_mock/"):
             self.send_json({"error": "Not Found"}, 404)
             return True
         if self.command == "GET" and self.path == "/v1/models":
-            self.send_json({"object": "list", "data": [{"id": n, "object": "model", "owned_by": "llamacpp"} for n, _ in TAGS]})
+            names = [n for n in os.environ.get("MOCK_MODELS", "").split(",") if n] or [n for n, _ in TAGS]
+            self.send_json({"object": "list", "data": [{"id": n, "object": "model", "owned_by": "llamacpp"} for n in names]})
             return True
         return False
 

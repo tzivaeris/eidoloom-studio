@@ -253,6 +253,11 @@ picture, video, voice, music and sound engines need a graphics card; Tools & set
 
    If the server needs a key (`--api-key`), put it in `gateway_key`. An address ending in `/v1` works too.
 
+   Several servers at once: Account & settings → Models → **More model servers** adds servers beside the one in
+   `gateway` (config `model_servers`, each with a name, an address and an optional key). Their models join the picker,
+   named with their server, and a chat on one of them talks to that server: for example Ollama as the gateway and a
+   `llama-server` for a model Ollama does not have yet.
+
    Each of these was checked with the same agent tests on one Radeon RX 7900 XTX (24 GB) in December 2026: tool calls,
    edits, commands and long chats worked on all of them. llama.cpp was the fastest (105–118 tokens/s with Qwen3.6-35B-A3B);
    vLLM worked but was slow on that card (2–10 tokens/s with a 4-bit 27B model, started with `--enforce-eager`,

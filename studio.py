@@ -943,6 +943,7 @@ class App:
         self.runs = collections.OrderedDict()
         self.active = {}                       # workspace id -> Run
         self.models_cache = {"t": 0.0, "models": [], "ok": False}
+        self.extra_models = {}          # model name -> the extra model server that lists it (model_servers)
         self.strata_models = set()          # models served by Strata's own server (gateway_kind "strata")
         self.gateway_kind = ""            # "ollama" (Ollama or the gateway) or "openai" (llama.cpp, vLLM, LM Studio), from the last model list
         self.stream_chars = 0                  # model text streamed so far, for the dashboard's speed gauge
@@ -1066,15 +1067,54 @@ def is_local_model(model):
     return bool(model) and local_base() is not None and model in strata_profiles()
 
 
+# More model servers (2026-12-04, the user's request: Qwen4-35B-A3B came out on llama.cpp the day it was released, and
+# Studio could reach only one gateway). Config `model_servers`, a list of {name, url, key}: servers with the OpenAI API
+# (llama.cpp's llama-server, LM Studio, vLLM, another Ollama) whose /v1/models are listed beside the gateway's in the
+# picker; a run on one of their models sends its requests there (gateway_for). A name the gateway or a local profile
+# already has keeps going there. Set in Account & settings → Models → More model servers (`/api/admin/model_servers`).
+EXTRA_SERVER_TIMEOUT = 3
+
+
+def extra_model_servers():
+    """The configured extra servers, cleaned: [{name, url, key}]."""
+    out = []
+    for s in (APP.cfg.get("model_servers") or []) if APP is not None else []:
+        if isinstance(s, dict) and isinstance(s.get("url"), str) and re.match(r"^https?://\S+$", s["url"].strip()):
+            url = s["url"].strip().rstrip("/")
+            name = s.get("name") if isinstance(s.get("name"), str) and s["name"].strip() else url
+            out.append({"name": name.strip()[:60], "url": url, "key": s.get("key") if isinstance(s.get("key"), str) else ""})
+    return out
+
+
+def extra_server(model):
+    """The extra model server a model is on, or None."""
+    return (getattr(APP, "extra_models", None) or {}).get(model) if model and APP is not None else None
+
+
 @contextlib.contextmanager
-def gateway_for(model):
-    """Inside, this thread's requests go to the local server when the model is one of its profiles."""
-    prev = getattr(GW_LOCAL, "base", None)
-    GW_LOCAL.base = (local_base() if is_local_model(model) else None) or prev
+def on_server(server):
+    """Inside, this thread's requests go to an extra model server."""
+    prev = (getattr(GW_LOCAL, "base", None), getattr(GW_LOCAL, "extra", None))
+    GW_LOCAL.base, GW_LOCAL.extra = server["url"], server
     try:
         yield
     finally:
-        GW_LOCAL.base = prev
+        GW_LOCAL.base, GW_LOCAL.extra = prev
+
+
+@contextlib.contextmanager
+def gateway_for(model):
+    """Inside, this thread's requests go to the local server when the model is one of its profiles, or to the extra model
+    server that lists it."""
+    prev = (getattr(GW_LOCAL, "base", None), getattr(GW_LOCAL, "extra", None))
+    if is_local_model(model):
+        GW_LOCAL.base, GW_LOCAL.extra = local_base(), None
+    elif extra_server(model):
+        GW_LOCAL.base, GW_LOCAL.extra = extra_server(model)["url"], extra_server(model)
+    try:
+        yield
+    finally:
+        GW_LOCAL.base, GW_LOCAL.extra = prev
 
 
 def gateway_url():
@@ -1083,6 +1123,8 @@ def gateway_url():
 
 def strata_direct_here():
     """Whether this thread talks to a Strata server directly: the gateway is one, or the local server."""
+    if getattr(GW_LOCAL, "extra", None):
+        return False                        # an extra model server is never Studio's Strata
     return APP.gateway_kind == "strata" or bool(getattr(GW_LOCAL, "base", None))
 
 
@@ -1096,7 +1138,8 @@ def gateway_connect(timeout):
 
 
 def gateway_headers():
-    key = "" if getattr(GW_LOCAL, "base", None) else (APP.cfg.get("gateway_key") or "")
+    extra = getattr(GW_LOCAL, "extra", None)
+    key = (extra.get("key") or "") if extra else "" if getattr(GW_LOCAL, "base", None) else (APP.cfg.get("gateway_key") or "")
     return {**GATEWAY_HEADERS, **({"Authorization": f"Bearer {key}"} if key else {})}
 
 
@@ -1221,6 +1264,44 @@ def gateway_models():
     return out
 
 
+def extra_server_models(taken):
+    """The models of the extra model servers that answer, minus names already taken; remembers which server has each."""
+    servers = extra_model_servers()
+    if not servers:
+        APP.extra_models = {}
+        return []
+
+    def listed(server):
+        with on_server(server):
+            try:
+                conn, prefix = gateway_connect(EXTRA_SERVER_TIMEOUT)
+                try:
+                    conn.request("GET", prefix + "/v1/models", None, gateway_headers())
+                    resp = conn.getresponse()
+                    data = json.loads(resp.read()) if resp.status == 200 else {}
+                finally:
+                    conn.close()
+            except (OSError, ValueError, http.client.HTTPException):
+                return None
+        return [m["id"] for m in (data.get("data") or []) if isinstance(m, dict) and isinstance(m.get("id"), str) and m["id"]]
+    with concurrent.futures.ThreadPoolExecutor(max_workers=min(8, len(servers))) as pool:
+        answers = list(pool.map(listed, servers))
+    out, where = [], {}
+    previous = dict(getattr(APP, "extra_models", None) or {})
+    for server, names in zip(servers, answers):
+        if names is None:                   # down now: a run already on one of its models keeps its address
+            where.update({n: server for n, s in previous.items() if s["url"] == server["url"]})
+            continue
+        for name in names:
+            if name in taken or name in where:
+                continue
+            where[name] = server
+            out.append({"name": name, "label": model_label(name, f"{name} · {server['name']}"), "kind": "openai",
+                        "tools": None, "vision": None, "size": None, "server": server["name"]})
+    APP.extra_models = where
+    return out
+
+
 def get_models():
     """Return (models, gateway_ok), cached for 30 s."""
     with APP.lock:
@@ -1231,6 +1312,7 @@ def get_models():
         models, ok = fetch_models(), True
     except (OSError, ValueError, http.client.HTTPException):
         models, ok = [], False
+    models = models + extra_server_models({m["name"] for m in models})
     with APP.lock:
         APP.models_cache = {"t": time.time(), "models": models, "ok": ok}
     return models, ok
@@ -3634,6 +3716,55 @@ def api_model_server_save(req):
         APP.models_cache = {"t": 0.0, "models": [], "ok": False}
     models, ok = get_models()
     return {"server": probe, "models": models, "gateway_ok": ok}
+
+@route("GET", "/api/admin/model_servers", admin=True)
+def api_model_servers(req):
+    """The extra model servers (model_servers), each probed now; keys are never sent, only whether one is saved."""
+    servers = extra_model_servers()
+    with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, min(8, len(servers)))) as pool:
+        probes = list(pool.map(lambda sv: probe_model_server(sv["url"], sv["key"], timeout=EXTRA_SERVER_TIMEOUT), servers))
+    return {"servers": [{"name": sv["name"], "url": sv["url"], "has_key": bool(sv["key"]), **{k: p.get(k) for k in ("ok", "label", "count", "error")}}
+                        for sv, p in zip(servers, probes)]}
+
+
+@route("POST", "/api/admin/model_servers", admin=True)
+def api_model_servers_save(req):
+    """Replaces the list of extra model servers: [{name, url, key?}]. A server whose key is left out keeps the key saved
+    for its address; "" removes it."""
+    given = req.field("servers")
+    if not isinstance(given, list) or len(given) > 20:
+        raise ApiError(400, "servers must be a list of at most 20")
+    saved = {sv["url"]: sv["key"] for sv in extra_model_servers()}
+    out = []
+    for item in given:
+        if not isinstance(item, dict):
+            raise ApiError(400, "each server is {name, url, key}")
+        url, name, key = item.get("url"), item.get("name"), item.get("key")
+        if not isinstance(url, str) or not re.match(r"^https?://[^\s/]+(/\S*)?$", url.strip()) or len(url) > 300:
+            raise ApiError(400, "each server needs an address such as http://127.0.0.1:8080")
+        url = url.strip().rstrip("/")
+        if gateway_same(url, APP.cfg["gateway"]) or any(gateway_same(url, o["url"]) for o in out):
+            raise ApiError(400, f"{url} is listed already")
+        if name is not None and (not isinstance(name, str) or len(name) > 60 or any(c in name for c in "\r\n")):
+            raise ApiError(400, "a server's name is one line of at most 60 characters")
+        if key is None:
+            key = saved.get(url, "")
+        elif not isinstance(key, str) or len(key) > 4096 or any(c in key for c in "\r\n"):
+            raise ApiError(400, "the key must be one line of text")
+        entry = {"name": (name or "").strip() or url, "url": url}
+        if key.strip():
+            entry["key"] = key.strip()
+        out.append(entry)
+    with APP.mcp_edit:
+        stored = read_json(APP.config_path, {}) or {}
+        stored["model_servers"] = out
+        write_json_atomic(APP.config_path, stored, private=bool(stored.get("gateway_key") or any(e.get("key") for e in out)))
+        APP.cfg["model_servers"] = out
+    with APP.lock:
+        APP.models_cache = {"t": 0.0, "models": [], "ok": False}
+    models, ok = get_models()
+    return {**api_model_servers(req), "models": models, "gateway_ok": ok}
+
 
 @route("GET", "/api/model/status")
 def api_model_status(req):
@@ -11283,7 +11414,13 @@ def model_context(model):
     if hit and time.time() - hit[0] < 600:
         return hit[1]
     try:
-        ctx = num_ctx_of(gateway_json("POST", "/api/show", {"model": model}, timeout=5))
+        if extra_server(model):             # llama.cpp says its window in /props; other servers do not say
+            with gateway_for(model):
+                props = gateway_json("GET", "/props", timeout=5)
+            ctx = (props.get("default_generation_settings") or {}).get("n_ctx") or props.get("n_ctx")
+            ctx = int(ctx) if isinstance(ctx, (int, float)) and ctx > 0 else None
+        else:
+            ctx = num_ctx_of(gateway_json("POST", "/api/show", {"model": model}, timeout=5))
     except Exception:
         ctx = None
     MODEL_CONTEXT[model] = (time.time(), ctx)

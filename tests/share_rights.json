@@ -12,6 +12,7 @@
  "/api/admin/model_names": "files",
  "/api/admin/model_server": "files",
  "/api/admin/model_server/test": "files",
+ "/api/admin/model_servers": "files",
  "/api/admin/queue/chat/clear": "files",
  "/api/admin/queue/end": "files",
  "/api/admin/queue/move": "files",

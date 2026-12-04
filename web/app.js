@@ -1594,6 +1594,50 @@ function modelServerCard(onSaved) {
   load();
   return card;
 }
+/* More model servers (config model_servers, 2026-12-04): servers with the OpenAI API whose models join the picker beside
+   the gateway's, such as llama.cpp's llama-server running a model the gateway does not have yet. */
+function extraServersCard(onSaved) {
+  const list = el('div', { class: 'msrv-found' });
+  const name = el('input', { class: 'dlg-input', placeholder: 'Name, such as llama.cpp', 'aria-label': 'Server name', maxlength: '60' });
+  const addr = el('input', { class: 'dlg-input msrv-addr', type: 'url', placeholder: 'http://127.0.0.1:8080', 'aria-label': 'Server address', spellcheck: 'false' });
+  const key = el('input', { class: 'dlg-input msrv-key', type: 'password', placeholder: 'Key, only if the server asks for one', 'aria-label': 'Key', autocomplete: 'off' });
+  const result = el('small', { class: 'msrv-result muted' });
+  const say = (text, kind = 'muted') => { result.textContent = text; result.className = 'msrv-result ' + kind; };
+  let servers = [];
+  const plural = n => `${n} model${n === 1 ? '' : 's'}`;
+  const save = async (next, done) => {
+    say('Saving…');
+    try {
+      const d = await POST('/api/admin/model_servers', { servers: next });
+      servers = d.servers; draw(); say(done, 'ok'); await reloadModels(); if (onSaved) onSaved();
+    } catch (e) { say(e.message, 'err'); }
+  };
+  const draw = () => list.replaceChildren(...(servers.length ? servers.map(sv => el('div', { class: 'msrv-row', 'data-url': sv.url },
+    el('span', { class: 'msrv-dot ' + (sv.ok && sv.count ? 'ok' : 'err') }),
+    el('span', { class: 'grow' }, el('b', { text: sv.name }), ' ', el('code', { text: sv.url }),
+      el('small', { class: 'muted', text: ' · ' + (sv.ok ? plural(sv.count || 0) : (sv.error || 'not answering now')) + (sv.has_key ? ' · key saved' : '') })),
+    el('button', { class: 'btn sm', onclick: () => save(servers.filter(o => o.url !== sv.url).map(o => ({ name: o.name, url: o.url })), `Removed ${sv.name}`) }, 'Remove')))
+    : [el('small', { class: 'muted', text: 'None yet.' })]));
+  const load = async () => {
+    try { servers = (await GET('/api/admin/model_servers')).servers; draw(); } catch (e) { say(e.message, 'err'); }
+  };
+  const card = el('div', { class: 'ac-card msrv msrv-more' }, el('b', { text: 'More model servers' }),
+    el('small', { class: 'muted', text: 'Their models join the picker beside the server above, for a model it does not have: llama.cpp (llama-server), LM Studio, vLLM, another Ollama.' }),
+    list, el('div', { class: 'msrv-sub', text: 'Add a server' }),
+    el('div', { class: 'msrv-form' }, name, addr, key),
+    el('div', { class: 'msrv-acts' },
+      el('button', { class: 'btn sm', onclick: async () => {
+        say('Testing…');
+        try { const p = await POST('/api/admin/model_server/test', { gateway: addr.value.trim(), key: key.value }); say(p.ok ? `${p.label} · ${plural(p.count)}` : p.error, p.ok && p.count ? 'ok' : 'err'); } catch (e) { say(e.message, 'err'); }
+      } }, 'Test'),
+      el('button', { class: 'btn sm primary', onclick: () => {
+        if (!addr.value.trim()) { say('An address is needed', 'err'); return; }
+        const added = { name: name.value.trim(), url: addr.value.trim(), ...(key.value ? { key: key.value } : {}) };
+        save([...servers.map(o => ({ name: o.name, url: o.url })), added], `Added ${added.name || added.url}`).then(() => { name.value = addr.value = key.value = ''; });
+      } }, 'Add'), result));
+  load();
+  return card;
+}
 /* An admin names a model for everyone (config model_names): Quartz for swift-1.5-iq3_xxs. An empty name goes back to
    the default. (Strata without the gateway, 2026-11-24.) */
 async function renameModel(m, after) {
@@ -1647,6 +1691,7 @@ function paneModels(box) {
   box.replaceChildren(...[acHead('Models', 'Choose which models the picker in the top bar shows. Saved for your account, in every browser. Hidden models still answer /model.',
       el('button', { class: 'btn sm', onclick: () => save(all) }, 'Show all')),
     isAdmin() ? modelServerCard(() => paneModels(box)) : null,
+    isAdmin() ? extraServersCard(() => paneModels(box)) : null,
     el('div', { class: 'mdl-tools' }, search, count), list].filter(Boolean));
   draw();
 }
