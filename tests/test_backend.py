@@ -7445,6 +7445,15 @@ def test_repeat_and_stray(c, projects, gw_port):
         open(md, "a").write("\nΤα αρχεία είναι γραμμένο σε λάθη: ο ονοματεπώνυμος κώδικας αλλάζει τις καταστασέις.\n")
         res = sm.with_spelling_note(frun, (True, "Applied README.md", "Applied."), "README.md", md, old_md)
         check("file spelling: Markdown text is checked too", "«καταστασέις»" in res[2] and "«ονοματεπώνυμος»" in res[2], res[2])
+        zh = os.path.join(fdir, "zh.py")
+        open(zh, "w").write("def g():\n    # Βρίσκει απόστροφο που τον ακολουθεί另一个 γράμμα, και το «所以» μένει, όπως και ο fullwidth ＇.\n"
+                            "    # Η διαίρεση δουλεύειnow σωστά.\n    return 1\n")
+        res = sm.with_spelling_note(frun, (True, "Applied zh.py", "Applied."), "zh.py", zh, "")
+        check("file spelling: Chinese characters and words mixing Greek and Latin letters in a comment are named too, not quoted ones nor punctuation",
+              "«另一个»" in res[2] and "δουλεύειnow" in res[2] and "所以" not in res[2] and "＇" not in res[2] and "Greek alphabet only" in res[2], res[2])
+        zrun = types.SimpleNamespace(session={"messages": [{"role": "user", "content": "Add the Chinese names to the comments."}]}, emit=lambda *a, **k: None)
+        check("file spelling: other scripts are left alone when the user writes about that language",
+              "另一个" not in sm.with_spelling_note(zrun, (True, "Applied zh.py", "Applied."), "zh.py", zh, "")[2])
         check("file spelling: an edit that was not applied, or with the check off, gets no note",
               sm.with_spelling_note(frun, (False, "Rejected", "No."), "README.md", md, "") == (False, "Rejected", "No.")
               and sm.with_spelling_note(types.SimpleNamespace(session=srun.session, emit=lambda *a, **k: None),

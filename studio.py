@@ -8592,7 +8592,7 @@ FILE_PROSE_EXT = (".md", ".markdown", ".txt", ".rst")
 FILE_COMMENT_EXT = (".js", ".mjs", ".cjs", ".ts", ".tsx", ".jsx", ".go", ".rs", ".java", ".kt", ".c", ".h", ".cpp", ".hpp",
                     ".cs", ".swift", ".php", ".css", ".scss")
 FILE_HASH_EXT = (".sh", ".bash", ".rb", ".toml", ".yaml", ".yml", ".r")
-QUOTED_RE = re.compile(r"«[^»\n]*»|“[^”\n]*”|\"[^\"\n]*\"|'[^'\n]*'|`[^`\n]*`")
+FILE_QUOTED_RE = re.compile(r"«[^»\n]*»|“[^”\n]*”|\"[^\"\n]*\"|'[^'\n]*'|`[^`\n]*`")
 ACCENTED_RE = re.compile(r"[άέήίόύώΐΰΆΈΉΊΌΎΏ]")
 FILE_WORD_RE = re.compile(r"[α-ωάέήίόύώϊϋΐΰςΑ-ΩΆΈΉΊΌΎΏΪΫ]{3,}")
 
@@ -8632,7 +8632,7 @@ def file_greek_words(rel, text):
     inside a sentence)."""
     found = collections.Counter()
     for part in file_prose(rel, text):
-        part = QUOTED_RE.sub(" ", CODE_SPAN_RE.sub(" ", part))
+        part = FILE_QUOTED_RE.sub(" ", CODE_SPAN_RE.sub(" ", part))
         for m in FILE_WORD_RE.finditer(part):
             word = m.group(0)
             if word.isupper() or not ACCENTED_RE.search(word):
@@ -8646,33 +8646,56 @@ def file_greek_words(rel, text):
     return found
 
 
+def file_stray(rel, text):
+    """Counter of what a file's prose holds in another script (a run of Chinese, Cyrillic… characters) or as a word mixing
+    Greek and Latin letters, quotes left out: Qwen4 wrote «τον ακολουθεί另一个 γράμμα» in a comment (test 6, 2026-12-04)."""
+    found = collections.Counter()
+    for part in file_prose(rel, text):
+        part = FILE_QUOTED_RE.sub(" ", CODE_SPAN_RE.sub(" ", part))
+        found.update(m.group(0) for m in re.finditer(BANNED_TEXT_RE.pattern + "+", part)
+                     if any(unicodedata.category(ch).startswith("L") for ch in m.group(0)))    # letters, not a fullwidth ＇ named on purpose
+        found.update(mixed_words(part))
+    return found
+
+
 def with_spelling_note(run, result, rel, path, old):
-    """An applied edit whose new comments, docstrings or Markdown hold Greek words neither dictionary knows: named in the
-    result, once each per run."""
+    """An applied edit whose new comments, docstrings or Markdown hold Greek words neither dictionary knows, characters of
+    another script or words mixing Greek and Latin letters: named in the result, once each per run."""
     ok, summary, text = result
     if (not ok or summary == "No changes" or not APP.cfg.get("file_spelling", True) or not APP.cfg.get("script_check")
             or not APP.cfg.get("spell_check", True) or getattr(run, "file_spell_notes", 0) >= FILE_SPELL_NOTES
             or spelling_db() is None):
         return result
     try:
-        new = file_greek_words(rel, current_text(path) or "")
+        now = current_text(path) or ""
     except (ApiError, OSError):
         return result
+    new = file_greek_words(rel, now)
     if not new:
         return result
     before = file_greek_words(rel, old or "")
     noted = run.__dict__.setdefault("file_spell_seen", set())
     accepted = spelling_accepted(run)
     unknown = [w for w, n in new.items() if n > before.get(w, 0) and w not in noted and not spelling_known(w, accepted)]
-    if not unknown:
+    stray = []
+    if not any(SCRIPT_LANGUAGE_RE.search(str(m.get("content") or "")) for m in run.session.get("messages", [])
+               if m.get("role") == "user" and not studio_note(m)):
+        was = file_stray(rel, old or "")
+        stray = [w for w, n in file_stray(rel, now).items() if n > was.get(w, 0) and w not in noted]
+    if not unknown and not stray:
         return result
-    noted.update(unknown)
+    noted.update(unknown + stray)
     run.file_spell_notes = getattr(run, "file_spell_notes", 0) + 1
-    guard_event(run, "triggered", "spell_check", "file_words", path=rel, words=len(unknown))
-    shown = ", ".join(f"«{w}»" for w in unknown[:FILE_SPELL_SHOWN]) + (f" and {len(unknown) - FILE_SPELL_SHOWN} more" if len(unknown) > FILE_SPELL_SHOWN else "")
-    return ok, summary, text + (f"\nStudio checked the Greek in the comments, docstrings and text of {rel}: "
-                                f"{len(unknown)} word{'s' if len(unknown) > 1 else ''} not in the Greek dictionary ({shown}). "
-                                "Correct the misspelled ones in the file; keep any that is right (a name or a term) as it is.")
+    guard_event(run, "triggered", "spell_check", "file_words", path=rel, words=len(unknown), other_script=len(stray))
+    parts = []
+    if unknown:
+        shown = ", ".join(f"«{w}»" for w in unknown[:FILE_SPELL_SHOWN]) + (f" and {len(unknown) - FILE_SPELL_SHOWN} more" if len(unknown) > FILE_SPELL_SHOWN else "")
+        parts.append(f"{len(unknown)} word{'s' if len(unknown) > 1 else ''} not in the Greek dictionary ({shown})")
+    if stray:
+        parts.append("text in another script or mixing Greek and Latin letters (" + ", ".join(f"«{w}»" for w in stray[:FILE_SPELL_SHOWN]) + ")")
+    return ok, summary, text + (f"\nStudio checked the Greek in the comments, docstrings and text of {rel}: " + "; and ".join(parts)
+                                + ". Correct them in the file: write Greek in the Greek alphabet only; keep any word that is right "
+                                "(a name or a term) as it is.")
 
 
 DOCSTRING_SCAN_FILES = 3000             # Python files looked at before a command, at most
@@ -12413,7 +12436,7 @@ SPELLING_ACCEPTED = ("σεντ", "κεντ", "πρόσθεσ", "κανονικο
                      "τεκμηριωτικ", "προσομοιωτικ", "επικαλυπτόμεν", "αλληλοεπικαλυπτ", "αλληλοκαλυπτ", "μεταγλωττισ",
                      "χρονοσφραγίδ", "ταυτόσημ", "υποκλάσ", "υποεντολ", "επανυπολογισ", "ιχνηλάτησ", "υλοποιημέν",
                      "διασωλήνωσ", "αποσφαλματ", "προεπιλεγμέν", "παραμετροποι", "ενσωματωμέν", "αρθρωτ", "δρομολογ", "ακεραί",
-                     "τριπλέτ", "αγνόησ", "αποθηκευτ", "νεοδημιουργ", "δημιουργηθ", "εξαψήφι",    # file_spelling, 2026-12-04
+                     "τριπλέτ", "αγνόησ", "αποθηκευτ", "νεοδημιουργ", "δημιουργηθ", "εξαψήφι", "συνήθ", "αυξούμεν",   # file_spelling, 2026-12-04
                      # the Greek review set (2026-11-30): right, but flagged
                      "χρονόσημ", "χρονοσήμανσ", "διπλοχρέωσ",
                      # right words that a single unknown word now sends back for (the same day)
