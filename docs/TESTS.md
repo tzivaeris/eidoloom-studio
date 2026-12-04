@@ -19,7 +19,7 @@ Xvfb, Node with Playwright, and the computer helper built), on 2026-12-04 (relea
 
 | Suite | Passed | Failed | Skipped |
 | --- | --- | --- | --- |
-| Backend | 2120 | 0 | none |
+| Backend | 2128 | 0 | none |
 | Browser | 713 | 0 | none |
 
 ## What the Sandbox keeps a command from

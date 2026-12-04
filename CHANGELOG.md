@@ -1,14 +1,11 @@
 # Changelog
 
-## Unreleased
+## 0.7.0 (2026-12-04)
 
 - **More model servers.** Account & settings → Models → More model servers adds servers beside the main one (config
   `model_servers`: a name, an address, an optional key). Their models join the picker named with their server, and a
   chat on one of them talks to that server, with its key; a model the main server also has stays the main server's.
   Qwen4-35B-A3B came out on llama.cpp the day it was released, before Studio could reach it any other way.
-
-## 0.7.0 (2026-12-04)
-
 - **Benchmark: Qwen4.** Qwen4-35B-A3B joins the README's bars: 100 passed, 15 for review, 5 failed of 120 runs, 29
   minutes for the 40 tests on llama.cpp v1.1.1 (`docs/BENCHMARK.md`).
 - **Greek spelling in files.** Misspelled Greek words that an edit adds to comments, docstrings or Markdown are named in
