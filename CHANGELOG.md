@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **Benchmark: Qwen4.** Qwen4-35B-A3B joins the README's bars: 100 passed, 15 for review, 5 failed of 120 runs, 29
+  minutes for the 40 tests on llama.cpp v1.1.1 (`docs/BENCHMARK.md`).
 - **Greek spelling in files.** Misspelled Greek words that an edit adds to comments, docstrings or Markdown are named in
   the edit's result, so the agent corrects them in the file; before, only its replies in the chat were checked, and
   words such as «αλφάβητρο» or «συνδυασμόροι» reached the files. Strings, quoted words and names are left alone.

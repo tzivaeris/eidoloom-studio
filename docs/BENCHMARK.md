@@ -349,9 +349,11 @@ Rerun twice each on the fixed code: Qwen3.8's test 1 no longer stopped on its pl
 Qwen3.6 passed tests 1 and 27 two of two, and the long Greek session passed its checks two of two. Its test 33 still
 failed, now for writing its checks inside `fmt.py` with no test file.
 
-## Five models, three runs each
+<a id="five-models-three-runs-each"></a>
 
-The 40 tests three times on each of five models, guards on, one 24 GB AMD card (RX 7900 XTX), between 1 and 4
+## Six models, three runs each
+
+The 40 tests three times on each of six models, guards on, one 24 GB AMD card (RX 7900 XTX), between 1 and 4
 December 2026. Scored by the automatic checks alone; drawn in the README by `docs/make_benchmark.py`.
 
 | Model | Server, context | Pass | Review | Fail | Failed tests | 40 tests in | Code of |
@@ -360,6 +362,7 @@ December 2026. Scored by the automatic checks alone; drawn in the README by `doc
 | Swift 1.5 IQ3_XXS | Strata, 256K | 104 | 15 | 1 | 13 | 52 min | 3 Dec |
 | Ornith 1.5 122B UD-IQ3_XXS | PolyStrata, 256K | 104 | 14 | 2 | 14, 29 | 112 min | 3 Dec |
 | Qwen3.8 27B (`qwen3.8:128k`) | Ollama, 128K | 102 | 14 | 4 | 1, 5, 8, 10 (once each) | 62 min | 1 and 4 Dec |
+| Qwen4 35B-A3B Q4_K_M | llama.cpp v1.1.1 with MTP, 128K | 100 | 15 | 5 | 10 (2 of 3); 7, 13, 22 (once each) | 29 min | 4 Dec |
 | Qwen3.6 35B-A3B (`qwen3.6:128k`) | Ollama, 128K | 86 | 12 | 22 | 14, 27, 33 (3 of 3); 1, 13, 22 (2 of 3); 5, 7, 10, 11, 29, 32, 36 | 51 min | 1 and 4 Dec |
 
 - Only Swift 1.5's runs for review were judged (a reviewer agent, its fails checked by hand): 116 of 120 were right for
@@ -374,4 +377,12 @@ December 2026. Scored by the automatic checks alone; drawn in the README by `doc
 - Inkling 2 Mini changes files mostly with scripts (`open(p, 'w')`, `cat > f`) rather than the file tools; Studio puts
   each such change back and shows it as an edit card (`command_edits`), so its result depends on that guard.
 - Ornith 1.5 122B does not fit in 24 GB: about two thirds of its experts run from RAM, about 35 tokens/s.
+- Qwen4-35B-A3B came out on 4 December and ran the same day on llama.cpp v1.1.1 (`ggml-org/Qwen4-35B-A3B-GGUF`, Q4_K_M,
+  36 GB with its MTP drafter): it does not fit in 24 GB either, but with 3B active parameters it wrote 79 tokens/s, 94
+  with MTP, and read a 17K-token prompt in under 7 seconds. Its runs took 29, 31 and 28 minutes, and it failed 0, 3 and
+  2 tests. Its failures are its own: twice in the Greek search (10) a final sigma («ΓΙΩΡΓΟΣ».lower() gives «γιωργος»,
+  and once it did not fold «ς» at all), a test that left its server open until the time limit and that it then fixed
+  (7), `--priority` read only before the text (13), and a dry run that still printed «deployed» (22). On AMD cards
+  llama.cpp v1.1.1 needs a small change to build with ROCm 7: its new RDNA FlashAttention path for attention without a
+  mask does not compile for gfx1100, and turning it off leaves text generation as it was.
 

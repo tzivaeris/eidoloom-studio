@@ -1,4 +1,4 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="900" height="340" viewBox="0 0 900 340" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif">
+<svg xmlns="http://www.w3.org/2000/svg" width="900" height="390" viewBox="0 0 900 390" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif">
 <rect x="170" y="14" width="12" height="12" rx="2" fill="#1a7f37"/>
 <text x="188" y="25" font-size="12.5" font-weight="400" fill="#59636e" text-anchor="start">passed</text>
 <rect x="243.2" y="14" width="12" height="12" rx="2" fill="#bf8700"/>
@@ -6,16 +6,16 @@
 <rect x="345.2" y="14" width="12" height="12" rx="2" fill="#cf222e"/>
 <text x="363.2" y="25" font-size="12.5" font-weight="400" fill="#59636e" text-anchor="start">failed</text>
 <text x="714" y="25" font-size="12.5" font-weight="400" fill="#59636e" text-anchor="start">one run of the 40 tests</text>
-<line x1="170.0" y1="48" x2="170.0" y2="300" stroke="#d1d9e0"/>
-<text x="170.0" y="318" font-size="11.5" font-weight="400" fill="#59636e" text-anchor="middle">0%</text>
-<line x1="300.0" y1="48" x2="300.0" y2="300" stroke="#d1d9e0"/>
-<text x="300.0" y="318" font-size="11.5" font-weight="400" fill="#59636e" text-anchor="middle">25%</text>
-<line x1="430.0" y1="48" x2="430.0" y2="300" stroke="#d1d9e0"/>
-<text x="430.0" y="318" font-size="11.5" font-weight="400" fill="#59636e" text-anchor="middle">50%</text>
-<line x1="560.0" y1="48" x2="560.0" y2="300" stroke="#d1d9e0"/>
-<text x="560.0" y="318" font-size="11.5" font-weight="400" fill="#59636e" text-anchor="middle">75%</text>
-<line x1="690.0" y1="48" x2="690.0" y2="300" stroke="#d1d9e0"/>
-<text x="690.0" y="318" font-size="11.5" font-weight="400" fill="#59636e" text-anchor="middle">100%</text>
+<line x1="170.0" y1="48" x2="170.0" y2="350" stroke="#d1d9e0"/>
+<text x="170.0" y="368" font-size="11.5" font-weight="400" fill="#59636e" text-anchor="middle">0%</text>
+<line x1="300.0" y1="48" x2="300.0" y2="350" stroke="#d1d9e0"/>
+<text x="300.0" y="368" font-size="11.5" font-weight="400" fill="#59636e" text-anchor="middle">25%</text>
+<line x1="430.0" y1="48" x2="430.0" y2="350" stroke="#d1d9e0"/>
+<text x="430.0" y="368" font-size="11.5" font-weight="400" fill="#59636e" text-anchor="middle">50%</text>
+<line x1="560.0" y1="48" x2="560.0" y2="350" stroke="#d1d9e0"/>
+<text x="560.0" y="368" font-size="11.5" font-weight="400" fill="#59636e" text-anchor="middle">75%</text>
+<line x1="690.0" y1="48" x2="690.0" y2="350" stroke="#d1d9e0"/>
+<text x="690.0" y="368" font-size="11.5" font-weight="400" fill="#59636e" text-anchor="middle">100%</text>
 <text x="158" y="69" font-size="13.5" font-weight="600" fill="#1f2328" text-anchor="end">Inkling 2 Mini</text>
 <text x="158" y="85" font-size="11.5" font-weight="400" fill="#59636e" text-anchor="end">PolyStrata · 256K</text>
 <rect x="170.0" y="56" width="455.0" height="30" fill="#1a7f37"/>
@@ -54,15 +54,25 @@
 <text x="696" y="226" font-size="12.5" font-weight="600" fill="#cf222e" text-anchor="start">4</text>
 <rect x="714" y="214" width="66.4" height="14" rx="3" fill="#59636e" opacity="0.55"/>
 <text x="786.4285714285714" y="226" font-size="12" font-weight="400" fill="#59636e" text-anchor="start">62 min</text>
-<text x="158" y="269" font-size="13.5" font-weight="600" fill="#1f2328" text-anchor="end">Qwen3.6 35B-A3B</text>
-<text x="158" y="285" font-size="11.5" font-weight="400" fill="#59636e" text-anchor="end">Ollama · 128K</text>
-<rect x="170.0" y="256" width="372.7" height="30" fill="#1a7f37"/>
-<text x="356.33333333333337" y="276" font-size="12.5" font-weight="600" fill="#ffffff" text-anchor="middle">86</text>
-<rect x="542.7" y="256" width="52.0" height="30" fill="#bf8700"/>
-<text x="568.6666666666667" y="276" font-size="12.5" font-weight="600" fill="#ffffff" text-anchor="middle">12</text>
-<rect x="594.7" y="256" width="95.3" height="30" fill="#cf222e"/>
-<text x="642.3333333333334" y="276" font-size="12.5" font-weight="600" fill="#ffffff" text-anchor="middle">22</text>
-<rect x="714" y="264" width="54.6" height="14" rx="3" fill="#59636e" opacity="0.55"/>
-<text x="774.6428571428571" y="276" font-size="12" font-weight="400" fill="#59636e" text-anchor="start">51 min</text>
-<text x="170" y="334" font-size="11.5" font-weight="400" fill="#59636e" text-anchor="start">120 runs per model (40 tests × 3), guards on, one 24 GB AMD card, December 2026</text>
+<text x="158" y="269" font-size="13.5" font-weight="600" fill="#1f2328" text-anchor="end">Qwen4 35B-A3B</text>
+<text x="158" y="285" font-size="11.5" font-weight="400" fill="#59636e" text-anchor="end">llama.cpp · 128K</text>
+<rect x="170.0" y="256" width="433.3" height="30" fill="#1a7f37"/>
+<text x="386.66666666666663" y="276" font-size="12.5" font-weight="600" fill="#ffffff" text-anchor="middle">100</text>
+<rect x="603.3" y="256" width="65.0" height="30" fill="#bf8700"/>
+<text x="635.8333333333333" y="276" font-size="12.5" font-weight="600" fill="#ffffff" text-anchor="middle">15</text>
+<rect x="668.3" y="256" width="21.7" height="30" fill="#cf222e"/>
+<text x="696" y="276" font-size="12.5" font-weight="600" fill="#cf222e" text-anchor="start">5</text>
+<rect x="714" y="264" width="31.1" height="14" rx="3" fill="#59636e" opacity="0.55"/>
+<text x="751.0714285714286" y="276" font-size="12" font-weight="400" fill="#59636e" text-anchor="start">29 min</text>
+<text x="158" y="319" font-size="13.5" font-weight="600" fill="#1f2328" text-anchor="end">Qwen3.6 35B-A3B</text>
+<text x="158" y="335" font-size="11.5" font-weight="400" fill="#59636e" text-anchor="end">Ollama · 128K</text>
+<rect x="170.0" y="306" width="372.7" height="30" fill="#1a7f37"/>
+<text x="356.33333333333337" y="326" font-size="12.5" font-weight="600" fill="#ffffff" text-anchor="middle">86</text>
+<rect x="542.7" y="306" width="52.0" height="30" fill="#bf8700"/>
+<text x="568.6666666666667" y="326" font-size="12.5" font-weight="600" fill="#ffffff" text-anchor="middle">12</text>
+<rect x="594.7" y="306" width="95.3" height="30" fill="#cf222e"/>
+<text x="642.3333333333334" y="326" font-size="12.5" font-weight="600" fill="#ffffff" text-anchor="middle">22</text>
+<rect x="714" y="314" width="54.6" height="14" rx="3" fill="#59636e" opacity="0.55"/>
+<text x="774.6428571428571" y="326" font-size="12" font-weight="400" fill="#59636e" text-anchor="start">51 min</text>
+<text x="170" y="384" font-size="11.5" font-weight="400" fill="#59636e" text-anchor="start">120 runs per model (40 tests × 3), guards on, one 24 GB AMD card, December 2026</text>
 </svg>

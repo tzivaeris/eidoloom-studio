@@ -12,6 +12,7 @@ MODELS = [
     ("Swift 1.5", "Strata · 256K", 104, 15, 1, 52),
     ("Ornith 1.5 122B", "PolyStrata · 256K", 104, 14, 2, 112),
     ("Qwen3.8 27B", "Ollama · 128K", 102, 14, 4, 62),
+    ("Qwen4 35B-A3B", "llama.cpp · 128K", 100, 15, 5, 29),
     ("Qwen3.6 35B-A3B", "Ollama · 128K", 86, 12, 22, 51),
 ]
 
