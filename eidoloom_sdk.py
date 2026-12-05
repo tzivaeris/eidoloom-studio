@@ -153,8 +153,17 @@ class Studio:
         else:
             studio.close()
             raise StudioError(0, "the private Studio did not start")
+        kept = os.path.join(data_dir, "private-password")       # a data folder used again signs in with the password it was set up with
         if state.get("setup_needed"):
             studio.call("POST", "/api/auth/setup", {"password": password})
+            fd = os.open(kept, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            with os.fdopen(fd, "w") as fh:
+                fh.write(password)
+        elif os.path.exists(kept):
+            studio.login("admin", open(kept).read().strip())
+        else:
+            studio.close()
+            raise StudioError(0, f"{data_dir} was set up without the SDK; give a new data folder or sign in with login()")
         return studio
 
     def close(self):

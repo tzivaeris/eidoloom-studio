@@ -6453,11 +6453,15 @@ def test_cli(tmp, gw_port):
             pool = lsp_mod.LspPool("~/.local/opt/lsp")
             try:
                 old = open(os.path.join(ts_dir, "m.ts")).read()
-                errs = pool.edit_errors(ts_dir, "m.ts", old, old.replace('greet("y")', "greet(5)"))
+                errs = [e[1:] for e in pool.edit_errors(ts_dir, "m.ts", old, old.replace('greet("y")', "greet(5)"))]
+                g_old = open(os.path.join(ts_dir, "g.ts")).read()
+                callers = pool.edit_errors(ts_dir, "g.ts", g_old, g_old.replace("greet(name: string)", "greet(name: string, sep: string)"))
                 refs = pool.references(ts_dir, "g.ts", 1, 17, word="greet") or []
                 ren = pool.rename(ts_dir, "g.ts", 1, 17, "hello", word="greet") or {}
             finally:
                 pool.stop_all()
+            check("a changed signature: the errors it brings in the files that import it come back too (Qwen4 missed such a caller twice)",
+                  callers == [("m.ts", 2, "Expected 2 arguments, but got 1.")], callers)
             check("typescript-language-server: a new type error after an edit, uses in files a project without tsconfig.json has not opened, a rename",
                   errs and "not assignable to parameter of type 'string'" in errs[0][1] and {os.path.basename(p) for p, _, _ in refs} == {"g.ts", "m.ts"}
                   and lsp_mod.apply_text_edits(old, ren.get(os.path.join(ts_dir, "m.ts"), [])) == 'import { hello } from "./g";\nhello("y");\n', (errs, refs, ren))
@@ -6468,6 +6472,13 @@ def test_cli(tmp, gw_port):
         check("a helper that ends with plain text instead of report still hands that text back", sres["reason"] == "finished"
               and "has a README.md" in sres["summary"], sres)
     check("and a private Studio's temporary data is removed when it closes", not os.path.exists(data_dir))
+    kept_dir = os.path.join(tmp, "cli-kept-data")
+    seen = []
+    for _ in range(2):
+        with eidoloom_sdk.Studio.private(gw, folders=[folder], data_dir=kept_dir) as studio:
+            seen.append(bool(studio.models()))
+    check("a private Studio's own data folder used again signs in again (its password kept there, readable only by its owner)",
+          seen == [True, True] and oct(os.stat(os.path.join(kept_dir, "private-password")).st_mode)[-3:] == "600", seen)
 
 
 def test_model_servers(tmp):

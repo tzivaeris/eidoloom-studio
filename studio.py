@@ -9254,13 +9254,22 @@ def with_lsp_note(result, path, old, run):
         return result
     run.lsp_notes = getattr(run, "lsp_notes", 0) + 1
     name = pool.name_of(lsp.LANGS[os.path.splitext(rel)[1].lower()])
-    guard_event(run, "triggered", "lsp", "new_errors", path=rel, errors=len(found), lapse=False)
-    lines = (current_text(path) or "").splitlines()
-    shown = "\n".join(f"  line {line}: {msg}" + (f"   `{lines[line - 1].strip()[:120]}`" if 0 < line <= len(lines) else "")
-                      for line, msg in found[:LSP_SHOWN])
+    guard_event(run, "triggered", "lsp", "new_errors", path=rel, errors=len(found), elsewhere=sum(1 for w, _, _ in found if w != rel), lapse=False)
+    texts = {}
+
+    def shown(where, line, msg):
+        if where not in texts:
+            texts[where] = (current_text(os.path.join(run.ws["path"], where)) or "").splitlines()
+        lines = texts[where]
+        code = f"   `{lines[line - 1].strip()[:120]}`" if 0 < line <= len(lines) and lines[line - 1].strip() else ""
+        return f"  {'' if where == rel else where + ' '}line {line}: {msg}{code}"
+    listed = "\n".join(shown(*f) for f in found[:LSP_SHOWN])
     more = f"\n  … {len(found) - LSP_SHOWN} more" if len(found) > LSP_SHOWN else ""
+    elsewhere = sorted({w for w, _, _ in found if w != rel})
+    where = (" in this file" if not elsewhere else
+             f" in {'this file and ' if any(w == rel for w, _, _ in found) else ''}{len(elsewhere)} file{'s' if len(elsewhere) != 1 else ''} that use it")
     return ok, summary, text + (f"\nStudio checked {rel} with {name}: this edit brought {len(found)} new error{'s' if len(found) != 1 else ''}"
-                                f"{' (the file is new)' if old is None else ''}:\n{shown}{more}\nFix them unless they are expected.")
+                                f"{where}{' (the file is new)' if old is None else ''}:\n{listed}{more}\nFix them unless they are expected.")
 
 
 # Rules the user gave earlier in the chat, checked by Studio where it can (config `rule_checks`, 2026-11-26): the long Greek

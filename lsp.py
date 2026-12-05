@@ -12,6 +12,7 @@ virtualenv for pyright's search paths), so Studio starts one only for folders wh
 """
 import json
 import os
+import re
 import shutil
 import subprocess
 import threading
@@ -243,11 +244,85 @@ class LspClient:
             self.analysed = True
             return list(self.diags.get(u) or [])
 
+    def published_count(self, path):
+        with self.cond:
+            return self.published.get(uri(path), 0)
+
+    def wait_many(self, marks, timeout):
+        """{path: diagnostics} once each document has been published after its mark; the ones still waiting at the
+        timeout keep their last diagnostics (None when they have none)."""
+        end = time.monotonic() + timeout
+        keys = {path: uri(path) for path in marks}
+        with self.cond:
+            while any(self.published.get(u, 0) <= marks[p] for p, u in keys.items()):
+                left = end - time.monotonic()
+                if left <= 0 or not self.alive():
+                    break
+                self.cond.wait(left)
+            settle = time.monotonic() + SETTLE_S
+            counts = {u: self.published.get(u, 0) for u in keys.values()}
+            while time.monotonic() < settle:
+                self.cond.wait(settle - time.monotonic())
+                now = {u: self.published.get(u, 0) for u in keys.values()}
+                if now != counts:
+                    counts, settle = now, time.monotonic() + SETTLE_S
+            if any(self.published.get(u, 0) > marks[p] for p, u in keys.items()):
+                self.analysed = True
+            return {p: (list(self.diags.get(u) or []) if self.published.get(u, 0) > 0 else None) for p, u in keys.items()}
+
     def close_doc(self, path):
         u = uri(path)
         if u in self.opened:
             self.opened.discard(u)
             self.notify("textDocument/didClose", {"textDocument": {"uri": u}})
+
+
+MAX_DEPENDENTS = 30
+IMPORT_LINE_RE = re.compile(r"^\s*(?:import\b|from\b|export\b[^\n]*\bfrom\b)|\brequire\s*\(|\bimport\s*\(", re.M)
+SKIP_DIRS = {"node_modules", ".git", "dist", "build", "__pycache__", ".venv", "venv", ".next", "coverage"}
+
+
+def dependents(root, path, lang, limit=MAX_DEPENDENTS):
+    """Files of the same language that import `path`, directly or through files that do (a re-export, a package's
+    __init__), judged by the module's name in their import lines."""
+    files = []
+    for dirpath, dirnames, filenames in os.walk(root):
+        dirnames[:] = [d for d in dirnames if d not in SKIP_DIRS and not d.startswith(".")]
+        for f in filenames:
+            if LANGS.get(os.path.splitext(f)[1].lower()) == lang:
+                rel = os.path.relpath(os.path.join(dirpath, f), root)
+                if rel != path:
+                    files.append(rel)
+        if len(files) > 3000:
+            break
+    imports = {}
+    for rel in files:
+        try:
+            if os.path.getsize(os.path.join(root, rel)) > 1_000_000:
+                continue
+            text = open(os.path.join(root, rel), encoding="utf-8", errors="replace").read()
+        except OSError:
+            continue
+        lines = [m.string[m.start():m.string.find("\n", m.start())] for m in IMPORT_LINE_RE.finditer(text)]
+        imports[rel] = " ".join(lines)
+
+    def names(rel):            # a package's __init__ or index is imported by its folder's name too
+        base = os.path.splitext(os.path.basename(rel))[0]
+        folder = os.path.basename(os.path.dirname(rel))
+        return [n for n in ([base, folder] if base in ("__init__", "index") else [base]) if n and n != "__init__"]
+    found, queue = [], [path]
+    while queue and len(found) < limit:
+        targets = names(queue.pop(0))
+        if not targets:
+            continue
+        word = re.compile(r"(?<![\w-])(?:" + "|".join(re.escape(t) for t in targets) + r")(?![\w-])")
+        for rel, line in imports.items():
+            if rel not in found and rel != path and word.search(line):
+                found.append(rel)
+                queue.append(rel)
+                if len(found) >= limit:
+                    break
+    return found
 
 
 def errors_of(diags):
@@ -339,36 +414,56 @@ class LspPool:
 
     # -- what Studio asks -------------------------------------------------------------------------------------------
     def edit_errors(self, root, path, old, new):
-        """Errors the language server finds in `new` that `old` did not have (by message, wherever the line), or None when
-        no server answers in time. old None means a new file: every error counts."""
+        """Errors the language server finds after an edit that were not there before (matched by message, wherever the
+        line), in the edited file and in the files that import it (directly or through others, at most MAX_DEPENDENTS),
+        as [(rel, line, message)]; None when no server answers in time. old None means a new file: its errors all count.
+        A changed signature breaks its callers, not itself: Qwen4 gave slugify a required argument and missed a caller
+        behind a re-export in 2 of 2 runs (2026-12-06)."""
         c = self.client(root, path)
         if not c:
             return None
         full = os.path.join(root, path)
+        users = dependents(root, path, c.lang)
+        texts = {}
+        for rel in users:
+            try:
+                texts[rel] = open(os.path.join(root, rel), encoding="utf-8", errors="replace").read()
+            except OSError:
+                pass
         wait = WAIT_S if c.analysed else FIRST_WAIT_S
-        before_errors = []
-        if old is not None:
-            mark = c.show(full, old)
-            got = c.wait_diags(full, mark, wait)
-            if got is None:
+        before = {}
+        try:
+            marks = {path: c.show(full, old if old is not None else new)}
+            for rel, text in texts.items():
+                marks[rel] = c.show(os.path.join(root, rel), text)
+            got = c.wait_many({os.path.join(root, r): m for r, m in marks.items()}, wait)
+            if got.get(full) is None:
                 return None
-            before_errors = errors_of(got)
-            wait = WAIT_S
-        mark = c.show(full, new)
-        got = c.wait_diags(full, mark, wait)
-        c.close_doc(full)
-        if got is None:
-            return None
-        seen = {}
-        for _, msg, code in before_errors:
-            seen[(msg, code)] = seen.get((msg, code), 0) + 1
-        fresh = []
-        for line, msg, code in errors_of(got):
-            if seen.get((msg, code), 0) > 0:
-                seen[(msg, code)] -= 1
-                continue
-            fresh.append((line, msg))
-        return fresh
+            if old is not None:
+                before = {r: errors_of(got.get(os.path.join(root, r))) for r in marks}
+                marks = {r: c.published_count(os.path.join(root, r)) for r in marks}
+                marks[path] = c.show(full, new)
+                got = c.wait_many({os.path.join(root, r): m for r, m in marks.items()}, WAIT_S)
+                if got.get(full) is None:
+                    return None
+            fresh = []
+            for rel in [path] + [r for r in texts if r != path]:
+                after = got.get(os.path.join(root, rel))
+                if after is None:
+                    continue
+                seen = {}
+                for _, msg, code in before.get(rel, []):
+                    seen[(msg, code)] = seen.get((msg, code), 0) + 1
+                for line, msg, code in errors_of(after):
+                    if seen.get((msg, code), 0) > 0:
+                        seen[(msg, code)] -= 1
+                        continue
+                    fresh.append((rel, line, msg))
+            return fresh
+        finally:
+            c.close_doc(full)
+            for rel in texts:
+                c.close_doc(os.path.join(root, rel))
 
     def _at(self, root, path, line, column, method, extra=None, timeout=20, word=None):
         c = self.client(root, path)
