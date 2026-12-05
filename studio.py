@@ -1163,7 +1163,15 @@ def openai_models():
     data = gateway_json("GET", "/v1/models").get("data")
     if not isinstance(data, list):
         raise ValueError("no model list")
-    return [{"name": m["id"]} for m in data if isinstance(m, dict) and isinstance(m.get("id"), str) and m["id"]]
+    return [{"name": m["id"], "vision": listed_vision(m)} for m in data if isinstance(m, dict) and isinstance(m.get("id"), str) and m["id"]]
+
+
+def listed_vision(entry):
+    """Whether a /v1/models entry takes pictures, when the server says: llama.cpp (and OpenRouter-style servers) list
+    `architecture.input_modalities`, so a llama-server started with --mmproj is a model that sees (2026-12-05, the
+    Qwen4 castle trial: without it Studio never sent the model its view_page screenshots). None when not said."""
+    mods = (entry.get("architecture") or {}).get("input_modalities") if isinstance(entry.get("architecture"), dict) else None
+    return ("image" in mods) if isinstance(mods, list) else None
 
 
 def strata_label(name):
@@ -1239,7 +1247,7 @@ def gateway_models():
             return [{"name": m["name"], "label": model_label(m["name"], strata_direct_label(m["name"])), "kind": "strata", "tools": True,
                      "vision": vision, "size": None, "direct": True} for m in listed]
         APP.gateway_kind = "openai"
-        return [{"name": m["name"], "label": model_label(m["name"], m["name"]), "kind": "openai", "tools": None, "vision": None, "size": None}
+        return [{"name": m["name"], "label": model_label(m["name"], m["name"]), "kind": "openai", "tools": None, "vision": m.get("vision"), "size": None}
                 for m in listed]
     APP.gateway_kind = "ollama"
 
@@ -1284,7 +1292,7 @@ def extra_server_models(taken):
                     conn.close()
             except (OSError, ValueError, http.client.HTTPException):
                 return None
-        return [m["id"] for m in (data.get("data") or []) if isinstance(m, dict) and isinstance(m.get("id"), str) and m["id"]]
+        return [(m["id"], listed_vision(m)) for m in (data.get("data") or []) if isinstance(m, dict) and isinstance(m.get("id"), str) and m["id"]]
     with concurrent.futures.ThreadPoolExecutor(max_workers=min(8, len(servers))) as pool:
         answers = list(pool.map(listed, servers))
     out, where = [], {}
@@ -1293,12 +1301,12 @@ def extra_server_models(taken):
         if names is None:                   # down now: a run already on one of its models keeps its address
             where.update({n: server for n, s in previous.items() if s["url"] == server["url"]})
             continue
-        for name in names:
+        for name, vision in names:
             if name in taken or name in where:
                 continue
             where[name] = server
             out.append({"name": name, "label": model_label(name, f"{name} · {server['name']}"), "kind": "openai",
-                        "tools": None, "vision": None, "size": None, "server": server["name"]})
+                        "tools": None, "vision": vision, "size": None, "server": server["name"]})
     APP.extra_models = where
     return out
 

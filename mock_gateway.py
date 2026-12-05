@@ -673,7 +673,10 @@ class Handler(BaseHTTPRequestHandler):
             return True
         if self.command == "GET" and self.path == "/v1/models":
             names = [n for n in os.environ.get("MOCK_MODELS", "").split(",") if n] or [n for n, _ in TAGS]
-            self.send_json({"object": "list", "data": [{"id": n, "object": "model", "owned_by": "llamacpp"} for n in names]})
+            seeing = [n for n in os.environ.get("MOCK_VISION_MODELS", "").split(",") if n]      # llama.cpp started with --mmproj
+            self.send_json({"object": "list", "data": [{"id": n, "object": "model", "owned_by": "llamacpp",
+                                                        **({"architecture": {"input_modalities": ["text", "image"] if n in seeing else ["text"]}} if seeing else {})}
+                                                       for n in names]})
             return True
         return False
 

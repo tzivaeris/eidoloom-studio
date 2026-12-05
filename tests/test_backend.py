@@ -6248,7 +6248,7 @@ def test_model_servers(tmp):
         fh.write("hello\n")
     gw_port, port = free_port(), free_port()
     gw = subprocess.Popen([sys.executable, os.path.join(ROOT, "mock_gateway.py"), str(gw_port)], stdout=subprocess.DEVNULL,
-                          env={**os.environ, "MOCK_OPENAI_ONLY": "1", "MOCK_API_KEY": "sk-local-test"})
+                          env={**os.environ, "MOCK_OPENAI_ONLY": "1", "MOCK_API_KEY": "sk-local-test", "MOCK_VISION_MODELS": "llama3.2:3b"})
     app = os.path.join(folder, "app")
     os.makedirs(app)
     example = json.load(open(os.path.join(ROOT, "studio.config.example.json")))
@@ -6286,6 +6286,8 @@ def test_model_servers(tmp):
         models = admin.get("/api/models")[1].get("models") or []
         check("the models come from /v1/models, as a Model server group that may use tools",
               len(models) >= 3 and all(m["kind"] == "openai" and m["tools"] is None for m in models) and "llama3.2:3b" in [m["name"] for m in models], models)
+        check("a model whose server lists pictures among its inputs (llama.cpp with --mmproj) sees; one listed with text only does not",
+              [m["vision"] for m in models if m["name"] == "llama3.2:3b"] == [True] and all(m["vision"] is False for m in models if m["name"] != "llama3.2:3b"), models)
         st = admin.get("/api/model/status?model=llama3.2:3b&full=1")[1]
         check("the dashboard says the model is ready, not that the gateway is offline", st.get("state") == "idle" and st.get("label") == "Ready"
               and st.get("server") == "openai", st)
