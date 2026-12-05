@@ -2483,7 +2483,12 @@ def test_plan_mode(c, projects):
                         ("git branch new", False), ("git -c core.pager=x log", False), ("ls; rm x", False), ("npm test", False), ("uniq a b", False),
                         ("grep -rn foo . 2>&1 | head", True), ("cat a 2>&1 > b", False), ("echo 2>&1x", False),
                         ("pwd; ls -la", True), ("cd src && ls", True), ("ls || pwd", True), ("ls; rm -rf x", False), ("ls & rm x", False), ("cd src && npm i", False),
-                        ('grep -rn TODO . 2>/dev/null | head -20; echo "exit=$?"', True), ("ls > /dev/null", True), ("ls > notes.txt", False), ("echo $(rm x)", False), ("cat /dev/null > a", False)):
+                        ('grep -rn TODO . 2>/dev/null | head -20; echo "exit=$?"', True), ("ls > /dev/null", True), ("ls > notes.txt", False), ("echo $(rm x)", False), ("cat /dev/null > a", False),
+                        # a helper's reading on Qwen4 (2026-12-05): line ranges by sed -n, and patterns quoted with \| or ;
+                        ("sed -n '9950,10000p' /home/x/studio.py", True), ("sed -n 1,5p a.py | head", True), ('grep -n "def a\\|def b" studio.py', True),
+                        ("grep -n 'a;b' f", True), ("sed -i 's/a/b/' f", False), ("sed -n '1w out' f", False), ("sed -n '1e rm x' f", False),
+                        ("sed s/a/b/ f", False), ('grep "$(rm x)" f', False), ('grep "`rm x`" f', False), ("grep 'a;b' f && rm -rf x", False),
+                        ("cat 'f' | tee out", False), ("awk '{print}' f", False), ("grep 'a' f > out", False)):
         check(f"{command!r} {'only looks' if ok else 'could change things'}", sm.looks_only(command) is ok)
     english_with_greek = ("All three pieces are done. The search now treats sigma forms alike, so a prefix works. " * 6
                           + "Checks: «Φόνισ», «φόνισσα», «φόνις», «Η ΦΟΝΙΣΣΑ», «καπλανι», «ΚΑΠΛΑΝΑΣ», «πριγκιπας», «Η Φόνισσα», «Το Καπλάνι της Βιτρίνας».")

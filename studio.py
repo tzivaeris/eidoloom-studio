@@ -9755,32 +9755,61 @@ def looks_only(command, test_command=None):
     command = re.sub(r"\s2>&1(?=\s|\||$)", " ", command)
     command = re.sub(r"\s(?:[12]?>>?|&>)\s*/dev/null(?=\s|\||;|&|$)", " ", command)     # discarding output changes nothing
     command = command.replace("$?", "")                                                   # the last exit code; $(…) stays refused
+    # Quoted text cannot run anything ('…' never, "…" without $ or `), so `grep -n "def a\|def b" f` looks: it is set aside
+    # before the checks for separators and shell characters, and put back for each program's words.
+    quoted = []
+
+    def keep(m):
+        quoted.append(m.group(0))
+        return f"\x00{len(quoted) - 1}\x00"
+    command = re.sub(r"'[^']*'|\"[^\"$`\\]*(?:\\.[^\"$`\\]*)*\"", keep, command)
+    if quoted:
+        def back(text):
+            return re.sub(r"\x00(\d+)\x00", lambda m: quoted[int(m.group(1))], text)
+        steps = [back(step) for step in re.split(r"\s*(?:&&|\|\||;)\s*", command.strip()) if step]
+        if len(steps) > 1:
+            return all(looks_only(step, test_command) for step in steps)
+        if re.search(r"[;&<>`$(){}\\\n]", command):
+            return False
+        parts = [back(part) for part in command.split("|")]
+        return all(looks_part(part, index, test_command) for index, part in enumerate(parts))
     steps = [step for step in re.split(r"\s*(?:&&|\|\||;)\s*", command.strip()) if step]
     if len(steps) > 1:                       # `pwd; ls -la` or `cd src && ls`: every step must only look
         return all(looks_only(step, test_command) for step in steps)
     if re.search(r"[;&<>`$(){}\\\n]", command):
         return False
-    for index, part in enumerate(command.split("|")):
-        if index == 0 and test_command and part.strip() == test_command.strip():
-            continue
-        try:
-            words = shlex.split(part)
-        except ValueError:
+    return all(looks_part(part, index, test_command) for index, part in enumerate(command.split("|")))
+
+
+SED_PRINT_RE = re.compile(r"^(?:\$|\d+)(?:,(?:\$|\d+|\+\d+))?p$|^/[^/]*/(?:,/[^/]*/)?p$")
+
+
+def looks_part(part, index=0, test_command=None):
+    """One program of a pipe that only reads (looks_only)."""
+    if index == 0 and test_command and part.strip() == test_command.strip():
+        return True
+    try:
+        words = shlex.split(part)
+    except ValueError:
+        return False
+    if not words:
+        return False
+    program, rest = os.path.basename(words[0]), words[1:]
+    if program == "sed":         # only `sed -n 'A,Bp' file`: printing lines; no -i, no w or e commands
+        opts, args = [w for w in rest if w.startswith("-")], [w for w in rest if not w.startswith("-")]
+        return bool(args) and all(o in ("-n", "-E", "-r", "--quiet") for o in opts) and "-n" in opts + ["-n" if "--quiet" in opts else ""] \
+            and bool(SED_PRINT_RE.match(args[0]))
+    if program == "git":
+        sub = next((w for w in rest if not w.startswith("-")), "")
+        if sub not in LOOK_GIT or (sub in ("branch", "tag", "remote") and len([w for w in rest if w != sub]) > (1 if sub == "remote" else 0)
+                                   and not all(w in ("-v", "-a", "-l", "--list", "-r", "--all") for w in rest if w != sub)):
             return False
-        if not words:
-            return False
-        program, rest = os.path.basename(words[0]), words[1:]
-        if program == "git":
-            sub = next((w for w in rest if not w.startswith("-")), "")
-            if sub not in LOOK_GIT or (sub in ("branch", "tag", "remote") and len([w for w in rest if w != sub]) > (1 if sub == "remote" else 0)
-                                       and not all(w in ("-v", "-a", "-l", "--list", "-r", "--all") for w in rest if w != sub)):
-                return False
-        elif program not in LOOK_COMMANDS:
-            return False
-        if program in WRITING_FLAGS and any(WRITING_FLAGS[program].match(w) for w in rest):
-            return False
-        if program == "uniq" and len([w for w in rest if not w.startswith("-")]) > 1:      # uniq IN OUT writes OUT
-            return False
+    elif program not in LOOK_COMMANDS:
+        return False
+    if program in WRITING_FLAGS and any(WRITING_FLAGS[program].match(w) for w in rest):
+        return False
+    if program == "uniq" and len([w for w in rest if not w.startswith("-")]) > 1:      # uniq IN OUT writes OUT
+        return False
     return True
 
 
@@ -12269,7 +12298,9 @@ def tool_delegate(run, args):
                 if name not in SUB_TOOLS:
                     ok, summ, out = False, "Not for a helper", f"A helper agent has only {', '.join(sorted(SUB_TOOLS))} and report."
                 elif name == "run" and not looks_only(str(cargs.get("command") or ""), detect_test_command(run.ws["path"])):
-                    ok, summ, out = False, "Only commands that look", "A helper agent runs only commands that look (ls, cat, grep, git log, the tests); it cannot change anything."
+                    ok, summ, out = False, "Only commands that look", ("A helper agent runs only commands that only read (ls, cat, head, grep, sed -n 'A,Bp', "
+                                                                       "git log, the tests), with no redirections or $(…); it cannot change anything. To read "
+                                                                       "lines use read_file with start_line and end_line; to find text use search or find_symbol.")
                 else:
                     ok, summ, out = execute_tool(sub, name, cargs if isinstance(cargs, dict) else {})
                 sub.emit("tool_result", id=f"s{sub_id}-{tc['id']}", name=name, ok=ok, summary=summ, output=str(out)[:4000])
