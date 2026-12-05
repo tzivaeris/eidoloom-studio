@@ -6286,6 +6286,13 @@ def test_event_types():
     check("the page listens for each event type the server emits", emitted and not emitted - listened, sorted(emitted - listened))
 
 
+def wait_port_open(port):
+    """Whether something listens on this port of this machine now."""
+    with socket.socket() as sock:
+        sock.settimeout(0.5)
+        return sock.connect_ex(("127.0.0.1", port)) == 0
+
+
 def test_model_servers(tmp):
     """llama.cpp, vLLM and LM Studio: only the OpenAI API, maybe with a key, and the gateway written with /v1."""
     print("model servers with only the OpenAI API (llama.cpp, vLLM, LM Studio)")
@@ -6456,7 +6463,14 @@ def test_model_servers(tmp):
         gone = next((sv for sv in admin.get("/api/admin/model_servers")[1]["servers"] if sv["url"] == start_url), {})
         check("a chat on another local model stops the server Studio started, so the card is free for it",
               "done" in kinds(events) and any(t.startswith("Stopping the model server starter") for t in said) and gone.get("ok") is False, said[:4])
-        admin.post("/api/admin/model_servers/power", {"url": start_url, "action": "stop"})
+        admin.post("/api/admin/model_servers/power", {"url": start_url, "action": "start"})
+        for _ in range(100):
+            if next((sv for sv in admin.get("/api/admin/model_servers")[1]["servers"] if sv["url"] == start_url), {}).get("ok"):
+                break
+            time.sleep(0.2)
+        s, d, _ = admin.post("/api/admin/model_servers", {"servers": [{"name": "llama.cpp (renamed)", "url": extra_url}]})
+        time.sleep(0.5)
+        check("removing a server Studio started stops it, so it is not left holding the card", s == 200 and not wait_port_open(start_port))
         s, d, _ = admin.post("/api/admin/model_servers", {"servers": []})
         check("removing the server takes its models out of the picker", s == 200 and "qwen4-35b-a3b" not in [m["name"] for m in d["models"]]
               and json.load(open(config))["model_servers"] == [], d.get("servers"))

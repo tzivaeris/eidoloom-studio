@@ -1652,7 +1652,13 @@ function extraServersCard(onSaved) {
       sv.warning ? el('div', { class: 'msrv-warn', text: sv.warning }) : null),
     sv.command && !sv.ok && !sv.starting ? el('button', { class: 'btn sm', onclick: () => power(sv, 'start') }, 'Start') : null,
     sv.command && sv.started_by_studio && !sv.stopping ? el('button', { class: 'btn sm', onclick: () => power(sv, 'stop') }, sv.starting ? 'Cancel' : 'Stop') : null,
-    el('button', { class: 'btn sm', onclick: () => save(servers.filter(o => o.url !== sv.url).map(kept), `Removed ${sv.name}`) }, 'Remove')))
+    el('button', { class: 'btn sm', onclick: async () => {
+      const text = [`${sv.name} (${sv.url}) leaves the list, and its models leave the picker.`,
+        sv.started_by_studio || sv.starting ? 'Studio started it, so it is stopped now and the graphics card is freed.' : sv.command ? 'Studio will no longer start it.' : 'The server itself keeps running; Studio only stops reaching it.',
+        sv.has_key ? 'Its saved key is forgotten.' : ''].filter(Boolean).join('\n\n');
+      if (!(await confirmBox(`Remove ${sv.name}?`, text, 'Remove', true))) return;
+      save(servers.filter(o => o.url !== sv.url).map(kept), `Removed ${sv.name}`);
+    } }, 'Remove')))
     : [el('small', { class: 'muted', text: 'None yet.' })]));
   const load = async () => {
     try { servers = (await GET('/api/admin/model_servers')).servers; draw(); follow(); } catch (e) { say(e.message, 'err'); }

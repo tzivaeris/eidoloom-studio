@@ -4052,6 +4052,12 @@ def api_model_servers_save(req):
         if command and command.strip():
             entry["command"] = command.strip()
         out.append(entry)
+    for gone in extra_model_servers():
+        if not any(gateway_same(gone["url"], o["url"]) for o in out):
+            if extra_in_use(gone):
+                raise ApiError(409, f"{gone['name']} is in use by a run; remove it when the run has ended")
+            EXTRA_STARTS.pop(gone["url"], None)
+            extra_stop(gone)                    # a server Studio started is not left running with no one to stop it
     with APP.mcp_edit:
         stored = read_json(APP.config_path, {}) or {}
         stored["model_servers"] = out
