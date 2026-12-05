@@ -6410,6 +6410,44 @@ def test_model_servers(tmp):
               and admin.post("/api/admin/model_servers", {"servers": [{"url": f"http://127.0.0.1:{ollama_port}"}]})[0] == 400)
         check("only admins may see or change the extra servers", bob.get("/api/admin/model_servers")[0] == 403
               and bob.post("/api/admin/model_servers", {"servers": []})[0] == 403)
+        # A server Studio starts itself (2026-12-05, the user's request): a start command, started when a chat needs one of
+        # its models, stopped when another local model needs the card; its models stay in the picker while it is down.
+        start_port = free_port()
+        start_url = f"http://127.0.0.1:{start_port}"
+        command = f"env MOCK_OPENAI_ONLY=1 MOCK_MODELS=startme-7b {sys.executable} {os.path.join(ROOT, 'mock_gateway.py')} {start_port}"
+        s, d, _ = admin.post("/api/admin/model_servers", {"servers": [{"name": "llama.cpp (renamed)", "url": extra_url},
+                                                                       {"name": "starter", "url": start_url, "command": command}]})
+        starter = next((sv for sv in d.get("servers", []) if sv["url"] == start_url), {})
+        check("a server may carry a start command, saved and shown; it is not started by saving",
+              s == 200 and starter.get("command") == command and starter.get("ok") is False and not starter.get("started_by_studio")
+              and json.load(open(config))["model_servers"][1]["command"] == command, d.get("servers"))
+        check("a start command must be one readable line", admin.post("/api/admin/model_servers", {"servers": [{"url": start_url, "command": "a\nb"}]})[0] == 400
+              and admin.post("/api/admin/model_servers", {"servers": [{"url": start_url, "command": "run 'unclosed"}]})[0] == 400)
+        s, d, _ = admin.post("/api/admin/model_servers/power", {"url": start_url, "action": "start"})
+        starter = next((sv for sv in d.get("servers", []) if sv["url"] == start_url), {})
+        check("Start runs the command and waits until the server answers; its models join the picker",
+              s == 200 and starter.get("ok") and starter.get("started_by_studio") and "startme-7b" in [m["name"] for m in admin.get("/api/models")[1]["models"]], d)
+        s, d, _ = admin.post("/api/admin/model_servers/power", {"url": start_url, "action": "stop"})
+        starter = next((sv for sv in d.get("servers", []) if sv["url"] == start_url), {})
+        check("Stop ends it, and its models stay in the picker, so a chat can start it again",
+              s == 200 and starter.get("ok") is False and "startme-7b" in [m["name"] for m in admin.get("/api/models")[1]["models"]], d)
+        check("only admins may start or stop a server, and only a known one",
+              bob.post("/api/admin/model_servers/power", {"url": start_url, "action": "start"})[0] == 403
+              and admin.post("/api/admin/model_servers/power", {"url": "http://127.0.0.1:1", "action": "start"})[0] == 404
+              and admin.post("/api/admin/model_servers/power", {"url": extra_url, "action": "start"})[0] == 400)
+        sid3 = admin.post("/api/agent/sessions", {"ws": ws})[1]["id"]
+        _, events = run_agent(admin, ws, sid3, "Please list the files", model="startme-7b", auto_commands=True)
+        said = [e.get("text") or "" for e in events if e["type"] == "status"]
+        check("a chat on one of its models starts the server itself and goes on",
+              "done" in kinds(events) and "error" not in kinds(events) and any(t.startswith("Starting the model server starter") for t in said)
+              and any(r["model"] == "startme-7b" for r in chats(start_port)), (kinds(events)[-5:], said[:4]))
+        sid4 = admin.post("/api/agent/sessions", {"ws": ws})[1]["id"]
+        _, events = run_agent(admin, ws, sid4, "Please list the files", model="llama3.2:3b", auto_commands=True)
+        said = [e.get("text") or "" for e in events if e["type"] == "status"]
+        gone = next((sv for sv in admin.get("/api/admin/model_servers")[1]["servers"] if sv["url"] == start_url), {})
+        check("a chat on another local model stops the server Studio started, so the card is free for it",
+              "done" in kinds(events) and any(t.startswith("Stopping the model server starter") for t in said) and gone.get("ok") is False, said[:4])
+        admin.post("/api/admin/model_servers/power", {"url": start_url, "action": "stop"})
         s, d, _ = admin.post("/api/admin/model_servers", {"servers": []})
         check("removing the server takes its models out of the picker", s == 200 and "qwen4-35b-a3b" not in [m["name"] for m in d["models"]]
               and json.load(open(config))["model_servers"] == [], d.get("servers"))

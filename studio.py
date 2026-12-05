@@ -1083,8 +1083,191 @@ def extra_model_servers():
         if isinstance(s, dict) and isinstance(s.get("url"), str) and re.match(r"^https?://\S+$", s["url"].strip()):
             url = s["url"].strip().rstrip("/")
             name = s.get("name") if isinstance(s.get("name"), str) and s["name"].strip() else url
-            out.append({"name": name.strip()[:60], "url": url, "key": s.get("key") if isinstance(s.get("key"), str) else ""})
+            command = s.get("command") if isinstance(s.get("command"), str) and s["command"].strip() else ""
+            out.append({"name": name.strip()[:60], "url": url, "key": s.get("key") if isinstance(s.get("key"), str) else "",
+                        "command": command.strip()})
     return out
+
+
+# Servers Studio starts (2026-12-05, the user's request: "I should be able to start llama.cpp from Studio itself").
+# A server in model_servers may carry `command`, a program an admin sets (such as ~/.local/opt/models/qwen4/serve.sh
+# mtp vision). When a run needs one of its models and it does not answer, Studio frees the card (an idle Strata through
+# the Manager, Studio's own local server, idle Ollama models, the tool engines), starts the command and waits for
+# /v1/models; when a run needs another local model, a server Studio started is stopped first; after
+# model_server_idle_minutes (15) with no run on it, it is stopped. Its models stay in the picker while it is down
+# (data/model_servers/seen.json). Output in data/model_servers/<name>.log.
+EXTRA_PROCS = {}                       # url -> {"proc", "pid", "started", "used"}
+EXTRA_LOCK = threading.RLock()
+
+
+def extra_seen_path():
+    return os.path.join(APP.data_dir, "model_servers", "seen.json")
+
+
+def extra_seen(url=None, names=None):
+    """The model ids each server with a command was last seen to list ({url: [ids]}); with names, records them."""
+    data = read_json(extra_seen_path(), {}) or {}
+    if url is not None and names is not None and data.get(url) != names:
+        data[url] = names
+        os.makedirs(os.path.dirname(extra_seen_path()), exist_ok=True)
+        write_json_atomic(extra_seen_path(), data)
+    return data
+
+
+def extra_running(server):
+    """Whether Studio's own process for this server still runs."""
+    entry = EXTRA_PROCS.get(server["url"])
+    return bool(entry) and entry["proc"].poll() is None
+
+
+def extra_answers(server, timeout=3):
+    with on_server(server):
+        try:
+            return isinstance(gateway_json("GET", "/v1/models", timeout=timeout).get("data"), list)
+        except (OSError, ValueError, http.client.HTTPException, GatewayStatus):
+            return False
+
+
+def extra_start(server, run=None, wait_s=None):
+    """Starts the server's command and waits until it answers; raises ModelError when it does not."""
+    wait_s = float(wait_s or APP.cfg.get("model_server_start_s") or 300)
+    with EXTRA_LOCK:
+        if extra_answers(server):
+            return
+        if not extra_running(server):
+            free_card_for(server, run)
+            argv = shlex.split(server["command"])
+            argv[0] = os.path.expanduser(argv[0])
+            if argv[0].endswith(".sh") and not os.access(argv[0], os.X_OK):
+                argv = ["bash"] + argv
+            folder = os.path.join(APP.data_dir, "model_servers")
+            os.makedirs(folder, exist_ok=True)
+            log = open(os.path.join(folder, re.sub(r"[^\w.-]", "_", server["name"]) + ".log"), "ab")
+            try:
+                proc = subprocess.Popen(argv, stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, start_new_session=True)
+            except OSError as exc:
+                raise ModelError(f"could not start {server['name']}: {exc.strerror or exc}")
+            finally:
+                log.close()
+            EXTRA_PROCS[server["url"]] = {"proc": proc, "pid": proc.pid, "started": time.time(), "used": time.time()}
+            print(f"model server {server['name']} started (pid {proc.pid}): {server['command']}", flush=True)
+        if run is not None:
+            run.emit("status", text=f"Starting the model server {server['name']}…")
+        started = time.monotonic()
+        while time.monotonic() - started < wait_s:
+            if run is not None and run.stop:
+                raise Stopped()
+            if extra_answers(server, timeout=2):
+                if run is not None:
+                    run.emit("status", text=f"{server['name']} is up after {time.monotonic() - started:.0f} s.")
+                return
+            if not extra_running(server):
+                code = EXTRA_PROCS.pop(server["url"])["proc"].returncode
+                raise ModelError(f"the model server {server['name']} stopped while starting (exit {code}); see data/model_servers/{server['name']}.log")
+            time.sleep(1)
+        raise ModelError(f"the model server {server['name']} did not answer within {wait_s:.0f} s")
+
+
+def extra_stop(server):
+    """Stops the server's process, if Studio started it."""
+    with EXTRA_LOCK:
+        entry = EXTRA_PROCS.pop(server["url"], None)
+        if not entry or entry["proc"].poll() is not None:
+            return False
+        try:
+            os.killpg(entry["pid"], signal.SIGTERM)
+            entry["proc"].wait(20)
+        except (OSError, subprocess.TimeoutExpired):
+            try:
+                os.killpg(entry["pid"], signal.SIGKILL)
+                entry["proc"].wait(10)
+            except (OSError, subprocess.TimeoutExpired):
+                pass
+        print(f"model server {server['name']} stopped", flush=True)
+        return True
+
+
+def extra_in_use(server, but=None):
+    return any(r is not but and not getattr(r, "finished", False) and extra_server(r.model) and extra_server(r.model)["url"] == server["url"]
+               for r in list(APP.active.values()))
+
+
+@contextlib.contextmanager
+def on_main_gateway():
+    """Inside, this thread's requests go to the main gateway (call_model's gateway_for may point them elsewhere)."""
+    prev = (getattr(GW_LOCAL, "base", None), getattr(GW_LOCAL, "extra", None))
+    GW_LOCAL.base, GW_LOCAL.extra = None, None
+    try:
+        yield
+    finally:
+        GW_LOCAL.base, GW_LOCAL.extra = prev
+
+
+def free_card_for(server, run=None):
+    """Room on the card before a model server starts: the other servers Studio started, Studio's own local server, an
+    idle Strata through the Manager, Ollama's loaded models and the idle tool engines. Nothing another run uses."""
+    with on_main_gateway():
+        free_card_here(server, run)
+
+
+def free_card_here(server, run):
+    others_busy = any(r is not run for r in list(APP.active.values()))
+    for other in extra_model_servers():
+        if other["url"] != server["url"] and extra_running(other) and not extra_in_use(other, run):
+            extra_stop(other)
+    if others_busy:
+        return
+    if strata_dir() and strata_running_pid():
+        with STRATA_PROC["lock"]:
+            strata_stop()
+    pool = card_pool() if not strata_dir() else None
+    if pool and pool.get("running") and not pool.get("busy"):
+        try:
+            gateway_json("POST", "/api/strata/stop", {}, timeout=120)
+            if run is not None:
+                run.emit("status", text="Unloaded Strata to make room on the graphics card…")
+        except (OSError, ValueError, http.client.HTTPException, GatewayStatus):
+            pass
+    try:
+        for m in (gateway_json("GET", "/api/ps", timeout=5).get("models") or []):
+            if isinstance(m, dict) and m.get("name") and "strata" not in m["name"]:
+                gateway_json("POST", "/api/generate", {"model": m["name"], "keep_alive": 0}, timeout=60)
+    except (OSError, ValueError, http.client.HTTPException, GatewayStatus):
+        pass
+    free_tool_memory(wait_s=30, min_held=COMFY_HELD_LIMIT)
+
+
+def extra_ensure(run):
+    """Before a request: a model on a server with a command has it running; a run on another local model first stops a
+    server Studio started, so the card is free for it."""
+    server = extra_server(run.model)
+    if server and server.get("command"):
+        extra_start(server, run)
+        EXTRA_PROCS.get(server["url"], {})["used"] = time.time()
+        return
+    if is_codex(run.model) or not EXTRA_PROCS:
+        return
+    for other in extra_model_servers():
+        if extra_running(other) and not extra_in_use(other, run):
+            run.emit("status", text=f"Stopping the model server {other['name']} so {run.model} has the graphics card…")
+            extra_stop(other)
+
+
+def extra_idle_loop():
+    """Stops a server Studio started after model_server_idle_minutes with no run on it."""
+    while True:
+        time.sleep(30)
+        minutes = float(APP.cfg.get("model_server_idle_minutes") or 0)
+        if minutes <= 0:
+            continue
+        for server in extra_model_servers():
+            entry = EXTRA_PROCS.get(server["url"])
+            if not entry or not extra_running(server):
+                continue
+            if extra_in_use(server):
+                entry["used"] = time.time()
+            elif time.time() - entry["used"] > minutes * 60:
+                extra_stop(server)
 
 
 def extra_server(model):
@@ -1297,7 +1480,12 @@ def extra_server_models(taken):
         answers = list(pool.map(listed, servers))
     out, where = [], {}
     previous = dict(getattr(APP, "extra_models", None) or {})
+    seen = extra_seen() if any(sv.get("command") for sv in servers) else {}
     for server, names in zip(servers, answers):
+        if names is None and server.get("command"):        # Studio starts it when a run needs one of its models
+            names = [(n, None) for n in seen.get(server["url"]) or []]
+        elif names is not None and server.get("command"):
+            extra_seen(server["url"], [n for n, _ in names])
         if names is None:                   # down now: a run already on one of its models keeps its address
             where.update({n: server for n, s in previous.items() if s["url"] == server["url"]})
             continue
@@ -3746,7 +3934,8 @@ def api_model_servers(req):
     servers = extra_model_servers()
     with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, min(8, len(servers)))) as pool:
         probes = list(pool.map(lambda sv: probe_model_server(sv["url"], sv["key"], timeout=EXTRA_SERVER_TIMEOUT), servers))
-    return {"servers": [{"name": sv["name"], "url": sv["url"], "has_key": bool(sv["key"]),
+    return {"servers": [{"name": sv["name"], "url": sv["url"], "has_key": bool(sv["key"]), "command": sv["command"],
+                         "started_by_studio": extra_running(sv),
                          "warning": KEY_IN_CLEAR if key_in_clear(sv["url"], sv["key"]) else "",
                          **{k: p.get(k) for k in ("ok", "label", "count", "error")}}
                         for sv, p in zip(servers, probes)]}
@@ -3776,9 +3965,19 @@ def api_model_servers_save(req):
             key = saved.get(url, "")
         elif not isinstance(key, str) or len(key) > 4096 or any(c in key for c in "\r\n"):
             raise ApiError(400, "the key must be one line of text")
+        command = item.get("command")
+        if command is not None and (not isinstance(command, str) or len(command) > 500 or any(c in command for c in "\r\n")):
+            raise ApiError(400, "the start command is one line of at most 500 characters")
+        if command and command.strip():
+            try:
+                shlex.split(command)
+            except ValueError as exc:
+                raise ApiError(400, f"the start command cannot be read: {exc}")
         entry = {"name": (name or "").strip() or url, "url": url}
         if key.strip():
             entry["key"] = key.strip()
+        if command and command.strip():
+            entry["command"] = command.strip()
         out.append(entry)
     with APP.mcp_edit:
         stored = read_json(APP.config_path, {}) or {}
@@ -3789,6 +3988,34 @@ def api_model_servers_save(req):
         APP.models_cache = {"t": 0.0, "models": [], "ok": False}
     models, ok = get_models()
     return {**api_model_servers(req), "models": models, "gateway_ok": ok}
+
+
+@route("POST", "/api/admin/model_servers/power", admin=True)
+def api_model_servers_power(req):
+    """Starts or stops a model server that has a start command: {url, action: start|stop}."""
+    url, action = req.field("url"), req.field("action")
+    server = next((sv for sv in extra_model_servers() if isinstance(url, str) and gateway_same(url, sv["url"])), None)
+    if not server:
+        raise ApiError(404, "no such model server")
+    if action == "start":
+        if not server["command"]:
+            raise ApiError(400, "this server has no start command; Studio only reaches it")
+        if any(r for r in list(APP.active.values()) if not extra_server(r.model) or extra_server(r.model)["url"] != server["url"]):
+            raise ApiError(409, "not while a run uses another model: starting this server frees the graphics card")
+        try:
+            extra_start(server)
+        except ModelError as exc:
+            raise ApiError(502, str(exc))
+        with APP.lock:
+            APP.models_cache = {"t": 0.0, "models": [], "ok": False}
+    elif action == "stop":
+        if extra_in_use(server):
+            raise ApiError(409, "a run is using it")
+        if not extra_stop(server):
+            raise ApiError(400, "Studio did not start this server, so it does not stop it")
+    else:
+        raise ApiError(400, "action is start or stop")
+    return api_model_servers(req)
 
 
 @route("GET", "/api/model/status")
@@ -11961,6 +12188,7 @@ def call_model_here(run, messages):
     if run.stop:
         raise Stopped()
     release_engines(run)
+    extra_ensure(run)
     strata_ensure(run)
     cache_restore(run)
     run.emit("status", text="Waiting for the model (it may be loading)…")
@@ -19242,6 +19470,7 @@ def main():
     threading.Thread(target=backup_loop, daemon=True).start()
     threading.Thread(target=card_loop, daemon=True).start()
     threading.Thread(target=strata_idle_loop, daemon=True).start()
+    threading.Thread(target=extra_idle_loop, daemon=True).start()
     stopped = runs_cut_off()
     unsettled = note_cut_off_runs(stopped)       # what each cut-off run had done since its chat was last saved (run_journal)
     # a goal whose journal could not be put in its chat waits for the user: carried on blind, it could repeat a step

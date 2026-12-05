@@ -1603,10 +1603,19 @@ function extraServersCard(onSaved) {
   const name = el('input', { class: 'dlg-input', placeholder: 'Name, such as llama.cpp', 'aria-label': 'Server name', maxlength: '60' });
   const addr = el('input', { class: 'dlg-input msrv-addr', type: 'url', placeholder: 'http://127.0.0.1:8080', 'aria-label': 'Server address', spellcheck: 'false' });
   const key = el('input', { class: 'dlg-input msrv-key', type: 'password', placeholder: 'Key, only if the server asks for one', 'aria-label': 'Key', autocomplete: 'off' });
+  const command = el('input', { class: 'dlg-input msrv-cmd', placeholder: 'Start command, if Studio should start it (such as ~/models/serve.sh)', 'aria-label': 'Start command', spellcheck: 'false' });
   const result = el('small', { class: 'msrv-result muted' });
   const say = (text, kind = 'muted') => { result.textContent = text; result.className = 'msrv-result ' + kind; };
   let servers = [];
   const plural = n => `${n} model${n === 1 ? '' : 's'}`;
+  const kept = o => ({ name: o.name, url: o.url, ...(o.command ? { command: o.command } : {}) });     // the key stays on the server
+  const power = async (sv, action) => {
+    say(action === 'start' ? `Starting ${sv.name}… (it frees the graphics card first; this can take a few minutes)` : `Stopping ${sv.name}…`);
+    try {
+      servers = (await POST('/api/admin/model_servers/power', { url: sv.url, action })).servers; draw();
+      say(action === 'start' ? `${sv.name} is running` : `${sv.name} is stopped`, 'ok'); await reloadModels();
+    } catch (e) { say(e.message, 'err'); }
+  };
   const save = async (next, done) => {
     say('Saving…');
     try {
@@ -1617,17 +1626,20 @@ function extraServersCard(onSaved) {
   const draw = () => list.replaceChildren(...(servers.length ? servers.map(sv => el('div', { class: 'msrv-row', 'data-url': sv.url },
     el('span', { class: 'msrv-dot ' + (sv.ok && sv.count ? 'ok' : 'err') }),
     el('span', { class: 'grow' }, el('b', { text: sv.name }), ' ', el('code', { text: sv.url }),
-      el('small', { class: 'muted', text: ' · ' + (sv.ok ? plural(sv.count || 0) : (sv.error || 'not answering now')) + (sv.has_key ? ' · key saved' : '') }),
+      el('small', { class: 'muted', text: ' · ' + (sv.ok ? plural(sv.count || 0) : (sv.command ? 'stopped; Studio starts it when a chat needs it' : (sv.error || 'not answering now'))) + (sv.has_key ? ' · key saved' : '') }),
+      sv.command ? el('div', { class: 'msrv-cmdline' }, el('small', { class: 'muted', text: 'Starts with ' }), el('code', { text: sv.command })) : null,
       sv.warning ? el('div', { class: 'msrv-warn', text: sv.warning }) : null),
-    el('button', { class: 'btn sm', onclick: () => save(servers.filter(o => o.url !== sv.url).map(o => ({ name: o.name, url: o.url })), `Removed ${sv.name}`) }, 'Remove')))
+    sv.command && !sv.ok ? el('button', { class: 'btn sm', onclick: () => power(sv, 'start') }, 'Start') : null,
+    sv.command && sv.started_by_studio ? el('button', { class: 'btn sm', onclick: () => power(sv, 'stop') }, 'Stop') : null,
+    el('button', { class: 'btn sm', onclick: () => save(servers.filter(o => o.url !== sv.url).map(kept), `Removed ${sv.name}`) }, 'Remove')))
     : [el('small', { class: 'muted', text: 'None yet.' })]));
   const load = async () => {
     try { servers = (await GET('/api/admin/model_servers')).servers; draw(); } catch (e) { say(e.message, 'err'); }
   };
   const card = el('div', { class: 'ac-card msrv msrv-more' }, el('b', { text: 'More model servers' }),
-    el('small', { class: 'muted', text: 'Their models join the picker beside the server above, for a model it does not have: llama.cpp (llama-server), LM Studio, vLLM, another Ollama.' }),
+    el('small', { class: 'muted', text: 'Their models join the picker beside the server above, for a model it does not have: llama.cpp (llama-server), LM Studio, vLLM, another Ollama. With a start command, Studio starts the server when a chat needs one of its models (freeing the graphics card first), stops it when another local model needs the card, and after 15 minutes unused. Adding an address that is listed already replaces it.' }),
     list, el('div', { class: 'msrv-sub', text: 'Add a server' }),
-    el('div', { class: 'msrv-form' }, name, addr, key),
+    el('div', { class: 'msrv-form' }, name, addr, key, command),
     el('div', { class: 'msrv-acts' },
       el('button', { class: 'btn sm', onclick: async () => {
         say('Testing…');
@@ -1635,8 +1647,8 @@ function extraServersCard(onSaved) {
       } }, 'Test'),
       el('button', { class: 'btn sm primary', onclick: () => {
         if (!addr.value.trim()) { say('An address is needed', 'err'); return; }
-        const added = { name: name.value.trim(), url: addr.value.trim(), ...(key.value ? { key: key.value } : {}) };
-        save([...servers.map(o => ({ name: o.name, url: o.url })), added], `Added ${added.name || added.url}`).then(() => { name.value = addr.value = key.value = ''; });
+        const added = { name: name.value.trim(), url: addr.value.trim(), ...(key.value ? { key: key.value } : {}), ...(command.value.trim() ? { command: command.value.trim() } : {}) };
+        save([...servers.filter(o => o.url !== added.url).map(kept), added], `Saved ${added.name || added.url}`).then(() => { name.value = addr.value = key.value = command.value = ''; });
       } }, 'Add'), result));
   load();
   return card;
