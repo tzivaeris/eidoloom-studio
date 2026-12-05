@@ -6490,6 +6490,25 @@ def test_model_servers(tmp):
             if next((sv for sv in admin.get("/api/admin/model_servers")[1]["servers"] if sv["url"] == start_url), {}).get("ok"):
                 break
             time.sleep(0.2)
+        # Studio killed with SIGKILL outside a service manager: the server it started goes on; the next start stops it.
+        servers[0].kill()
+        servers[0].wait(10)
+        check("a server Studio started outlives a Studio killed with SIGKILL (no service manager to end it)", wait_port_open(start_port))
+        servers[0] = start_studio(folder, config, port)
+        for _ in range(60):
+            if not wait_port_open(start_port):
+                break
+            time.sleep(0.25)
+        check("and the next start of Studio stops it, so it does not hold the graphics card with no one to stop it", not wait_port_open(start_port))
+        admin = Client(port)
+        admin.post("/api/auth/login", {"username": "admin", "password": "admin password"})
+        bob = Client(port)
+        bob.post("/api/auth/login", {"username": "bob", "password": "member password"})
+        admin.post("/api/admin/model_servers/power", {"url": start_url, "action": "start"})
+        for _ in range(100):
+            if next((sv for sv in admin.get("/api/admin/model_servers")[1]["servers"] if sv["url"] == start_url), {}).get("ok"):
+                break
+            time.sleep(0.2)
         s, d, _ = admin.post("/api/admin/model_servers", {"servers": [{"name": "llama.cpp (renamed)", "url": extra_url}]})
         time.sleep(0.5)
         check("removing a server Studio started stops it, so it is not left holding the card", s == 200 and not wait_port_open(start_port))

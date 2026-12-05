@@ -1106,6 +1106,57 @@ SERVER_STEPS = (("load_model: loading model", "Loading the model", 10), ("load_t
                 ("load_model: initializing", "Preparing the context", 88), ("warming up", "Warming up", 92), ("listening on", "Ready", 100))
 
 
+def extra_running_path():
+    return os.path.join(APP.data_dir, "model_servers", "running.json")
+
+
+def process_start(pid):
+    """When a process started (clock ticks since boot, /proc/<pid>/stat), so a pid used again by another program is told apart."""
+    try:
+        with open(f"/proc/{pid}/stat") as fh:
+            return int(fh.read().rsplit(")", 1)[1].split()[19])
+    except (OSError, IndexError, ValueError):
+        return None
+
+
+def extra_note_running(server, pid):
+    """Records (or with None forgets) the server process Studio started, on the disk: a Studio that dies without its service
+    manager ending its children (a SIGKILL outside systemd, a foreground python3 studio.py) finds it at its next start."""
+    with EXTRA_LOCK:
+        data = read_json(extra_running_path(), {}) or {}
+        if pid:
+            data[server["url"]] = {"pid": pid, "start": process_start(pid), "name": server["name"]}
+        else:
+            data.pop(server["url"], None)
+        os.makedirs(os.path.dirname(extra_running_path()), exist_ok=True)
+        write_json_atomic(extra_running_path(), data)
+
+
+def stop_orphan_servers():
+    """At start-up: model servers an earlier Studio started and left running are stopped (the same process, by its start
+    time), so none holds the graphics card with no one to stop it. 2026-12-05, the user's review."""
+    data = read_json(extra_running_path(), {}) or {}
+    for url, item in list(data.items()):
+        pid = item.get("pid") if isinstance(item, dict) else None
+        if pid and pid_alive(pid) and item.get("start") is not None and process_start(pid) == item["start"]:
+            try:
+                os.killpg(pid, signal.SIGTERM)
+                for _ in range(40):
+                    if not pid_alive(pid):
+                        break
+                    time.sleep(0.25)
+                if pid_alive(pid):
+                    os.killpg(pid, signal.SIGKILL)
+                print(f"model server {item.get('name') or url} (pid {pid}) left by an earlier Studio was stopped", flush=True)
+            except OSError as exc:
+                print(f"model server {item.get('name') or url} (pid {pid}) could not be stopped: {exc}", flush=True)
+    if data:
+        try:
+            os.remove(extra_running_path())
+        except OSError:
+            pass
+
+
 def extra_up(server):
     """A server that answers: its models are remembered for when it is down, and the model list is read again."""
     with on_server(server):
@@ -1197,6 +1248,7 @@ def extra_start(server, run=None, wait_s=None):
             finally:
                 log.close()
             EXTRA_PROCS[server["url"]] = {"proc": proc, "pid": proc.pid, "started": time.time(), "used": time.time()}
+            extra_note_running(server, proc.pid)
             print(f"model server {server['name']} started (pid {proc.pid}): {server['command']}", flush=True)
         if run is not None:
             run.emit("status", text=f"Starting the model server {server['name']}…")
@@ -1240,6 +1292,7 @@ def extra_stop(server):
     """Stops the server's process, if Studio started it."""
     with EXTRA_LOCK:
         entry = EXTRA_PROCS.pop(server["url"], None)
+        extra_note_running(server, None)
         if not entry or entry["proc"].poll() is not None:
             return False
         try:
@@ -19644,6 +19697,7 @@ def main():
     threading.Thread(target=card_loop, daemon=True).start()
     threading.Thread(target=strata_idle_loop, daemon=True).start()
     threading.Thread(target=extra_idle_loop, daemon=True).start()
+    stop_orphan_servers()          # before any goal is carried on, so a new start's record is never removed
     stopped = runs_cut_off()
     unsettled = note_cut_off_runs(stopped)       # what each cut-off run had done since its chat was last saved (run_journal)
     # a goal whose journal could not be put in its chat waits for the user: carried on blind, it could repeat a step
