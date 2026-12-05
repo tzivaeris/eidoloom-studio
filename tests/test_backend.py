@@ -6567,11 +6567,11 @@ def test_restart_journal(tmp, gw_port):
     saved_sandboxed = sm.sandboxed
     sm.sandboxed = lambda ws: False
     old_cmd = "sleep 30; ./announce.sh clamp"
-    orphan = subprocess.Popen(["bash", "-lc", 'eval "$STUDIO_CMD"'], env={**os.environ, "STUDIO_RUN": "oldrun1", "STUDIO_CMD": old_cmd},
+    orphan = subprocess.Popen(["bash", "-lc", 'eval "$STUDIO_CMD"'], env={**os.environ, "STUDIO_RUN": f"oldrun{os.getpid()}", "STUDIO_CMD": old_cmd},
                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     try:
         time.sleep(0.5)
-        held = types.SimpleNamespace(ws={"path": tmp, "id": "w"}, cut_off_runs=["oldrun1"])
+        held = types.SimpleNamespace(ws={"path": tmp, "id": "w"}, cut_off_runs=[f"oldrun{os.getpid()}"])
         same_now = sm.old_commands_running(held, "sleep 95; ./announce.sh clamp")
         other_now = sm.old_commands_running(held, "./announce.sh leap")
     finally:
@@ -8756,6 +8756,18 @@ def test_all(c, tmp, sample, outside, gw_port, cfg_path, st_port):
     _, ev_retry = run_agent(c, ws, leak_sess, "A garbled once test", auto_apply=True, auto_commands=True)
     check("a garbled tool call is sent back, and the run goes on", ev_retry[-1]["reason"] == "finished" and not any(e["type"] == "error" for e in ev_retry), ev_retry[-2:])
     check("a reply that stays cut off still stops the run, after two more tries", sum(e["type"] == "usage" for e in ev_cut) == 3, [e for e in ev_cut if e["type"] == "usage"])
+    _, ev_cutcall = run_agent(c, ws, leak_sess, "A cut call once test", auto_apply=True, auto_commands=True)
+    cut_guard = [e for e in ev_cutcall if e["type"] == "guard_triggered" and e.get("case") == "cut_call"]
+    check("a tool call cut off by the reply's length limit does not run as invalid arguments: the model is told why and writes smaller parts",
+          ev_cutcall[-1]["reason"] == "finished" and len(cut_guard) == 1
+          and [e["name"] for e in ev_cutcall if e["type"] == "tool_call"][:2] == ["write_file", "finish"]
+          and not any("invalid JSON" in json.dumps(e) for e in ev_cutcall), ev_cutcall[-4:])
+    import studio as sm_cut
+    check("only a call whose arguments cannot be read after the length limit counts as cut off",
+          sm_cut.cut_call({"finish_reason": "length"}, [{"function": {"arguments": '{"path": "a.js", "content": "x'}}])
+          and not sm_cut.cut_call({"finish_reason": "length"}, [{"function": {"arguments": '{"path": "a.js"}'}}])
+          and not sm_cut.cut_call({"finish_reason": "tool_calls"}, [{"function": {"arguments": '{"path'}}])
+          and "split it into several smaller files" in sm_cut.CUT_CALL_NOTE)
     _, ev_bare = run_agent(c, ws, leak_sess, "A bare call test", auto_apply=True, auto_commands=True)
     check("a bare JSON tool call runs, and the run goes on", [e["name"] for e in ev_bare if e["type"] == "tool_call"][0] == "list_files" and ev_bare[-1]["reason"] == "finished", ev_bare[-1])
     check("the weekend runners leave both off", all('"retry_cut_off": False, "text_tool_calls": False' in open(os.path.join(ROOT, "sandbox", name), encoding="utf-8").read() for name in ("overnight.py", "arena.py", "feature_night.py")))

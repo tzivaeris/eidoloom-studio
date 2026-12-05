@@ -163,6 +163,13 @@ def plan(req):
         return "", f"Asked: {asked} A red pixel on a transparent background; nothing covers it.", None    # Studio's picture reader
     if not req.get("tools") or ("hello" in user_text.lower() and tools_seen == 0):
         return "The user greets me.", "Hello! I am the mock model. How can I help?", None
+    if "cut call once" in user_text.lower():
+        # a reply that reaches max_tokens inside a write_file's arguments (Qwen4's castle, 2026-12-05), then smaller parts
+        if not any("reached the limit of" in str(m.get("content", "")) for m in messages):
+            return "", "", ("write_file", RawArgs('{"path": "castle.js", "content": "const voxels = [1, 2, 3'))
+        if tools_seen == 0:
+            return "", "", ("write_file", {"path": "castle.js", "content": "const voxels = [1, 2, 3];\n"})
+        return "", "Done.", ("finish", {"summary": "Wrote castle.js in parts."})
     if "truncated call" in user_text.lower():
         return "", "<tool_call>\n<function=write_file>\n<parameter=content>\nhalf a fi", None
     if "garbled once" in user_text.lower():
@@ -818,7 +825,7 @@ class Handler(BaseHTTPRequestHandler):
         calls = call if isinstance(call, list) else [call] if call else []      # a list: several calls in one reply
         if calls:
             tool_calls = [{"id": f"call_{len(messages)}_{i}", "type": "function",
-                           "function": {"name": c[0], "arguments": json.dumps(c[1])}} for i, c in enumerate(calls)]
+                           "function": {"name": c[0], "arguments": str(c[1]) if isinstance(c[1], RawArgs) else json.dumps(c[1])}} for i, c in enumerate(calls)]
         usage = {"prompt_tokens": 100 + len(messages), "completion_tokens": 20, "total_tokens": 120}
         if any("full memory" in str(m.get("content")).lower() for m in messages):
             usage["prompt_tokens"] = 900
@@ -856,10 +863,14 @@ class Handler(BaseHTTPRequestHandler):
             third = max(1, len(args) // 3)
             for i in range(0, len(args), third):
                 send({"tool_calls": [{"index": n, "function": {"arguments": args[i:i + third]}}]})
-        send({}, "tool_calls" if call else "stop")
+        send({}, "length" if any(isinstance(c[1], RawArgs) for c in calls) else "tool_calls" if call else "stop")
         send({}, None, {"choices": [], "usage": usage})
         self.wfile.write(b"data: [DONE]\n\n")
         self.wfile.flush()
+
+
+class RawArgs(str):
+    """Tool call arguments sent as they are, not as JSON: a call cut off by the length limit."""
 
 
 def main():

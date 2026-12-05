@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- **Pictures from llama.cpp models.** A model whose server lists pictures among its inputs (llama.cpp started with `--mmproj`) counts as one that sees, so `view_page` screenshots reach it.
+- **A tool call cut off by the reply limit.** When a reply reaches its token limit inside a tool call, the model is told why nothing ran and to split the file into smaller parts, instead of getting "invalid JSON arguments"; the limit is config `max_reply_tokens` (8192). Qwen4 had sent the same whole-castle `write_file` four times.
+- **WebGL in page checks.** The agent's browser and `view_page`'s Chromium draw WebGL with Vulkan on a graphics card, or in software without one; before, every Three.js page they checked was blank.
 - **Operation ids.** Every command gets `STUDIO_OP_ID`, an id for that one call, and a command that repeats one a stop cut off runs with the cut-off command's id again, so a project's script that sends it as an `Idempotency-Key` to a service that honours one is not done twice even when nobody can check whether the first run took effect (config `op_ids`). A repeat the user has not allowed yet now stays known in the chat for later runs; before, it was forgotten after the first run following the restart.
 - **A command that cannot be recorded does not reach outside.** When the run journal cannot be written, a command with
   an effect outside the project (a push, a publish, a deploy, a repeat of a command from before a stop) is refused

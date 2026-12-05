@@ -150,6 +150,9 @@ class ProxyHandler(socketserver.BaseRequestHandler):
 
 
 # ------------------------------------------------------------------ Chromium
+WEBGL_FLAGS = ("--use-angle=vulkan", "--enable-features=Vulkan", "--ignore-gpu-blocklist", "--enable-unsafe-swiftshader")
+
+
 def chromium():
     path = os.environ.get("STUDIO_CHROMIUM")
     if path:
@@ -180,6 +183,11 @@ def launch(profile, port, proxy_url, sandbox):
                              f"--user-data-dir={profile}", f"--proxy-server={proxy_url}", "--proxy-bypass-list=<-loopback>",
                              "--force-webrtc-ip-handling-policy=disable_non_proxied_udp", "--no-first-run", "--no-default-browser-check",
                              "--disable-background-networking", "--disable-sync", "--window-size=1280,800", "--lang=el-GR,en-US",
+                             # WebGL: headless Chromium has none here otherwise, and every Three.js page view_page
+                             # checked in this browser was blank with "A WebGL context could not be created" (Qwen4's
+                             # castle, 2026-12-05). Vulkan draws on a graphics card (here the RX 550, 24 fps for a voxel
+                             # castle); without one, SwiftShader in software, which was too slow for a screenshot of it.
+                             *WEBGL_FLAGS,
                              *([] if sandbox else ["--no-sandbox"]), "about:blank"],
                             stdout=subprocess.DEVNULL, stderr=open(os.path.join(STATE, "chromium.log"), "w"), preexec_fn=die_with_parent)
 

@@ -24,7 +24,7 @@ let browser = null, shared = false;
 if (job.cdp) {
   try { browser = await chromium.connectOverCDP(job.cdp, { timeout: 8000 }); shared = true; } catch { browser = null; }
 }
-if (!browser) browser = await chromium.launch();
+if (!browser) browser = await chromium.launch({ args: ['--use-angle=vulkan', '--enable-features=Vulkan', '--ignore-gpu-blocklist', '--enable-unsafe-swiftshader'] });   // WebGL on a graphics card, else in software, as in the agent's browser
 const ownLive = u => u.origin === start.origin && (u.pathname === prefix || u.pathname.startsWith(prefix + '/'));
 async function relay(route) {
   const req = route.request();

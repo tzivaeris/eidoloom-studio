@@ -11601,7 +11601,7 @@ def fit_context(run, history, ctx=None, fixed=None, force=False):
         fixed = prompt_chars(build_system_prompt(run)) + prompt_chars(tool_list(run))
     ratio = run.session.get("ctx_ratio") or 1.5           # tokens per 4 characters, measured after each request
     size = lambda: (fixed + prompt_chars(history)) / 4 * ratio
-    room = ctx - min(8192, ctx // 4)                      # what is left once the reply's room is set aside
+    room = ctx - min(reply_tokens(), ctx // 4)                      # what is left once the reply's room is set aside
     if size() <= room * CONTEXT_TRIM_AT and not force:
         return False
     before = round(size())
@@ -11640,13 +11640,13 @@ def compact_in_run(run, history, ctx, before, why=None):
     start = real[-1] if real else len(history)
     lead = COMPACT_INTRO + summary
     ratio = run.session.get("ctx_ratio") or 1.5
-    if prompt_chars(history[start:]) / 4 * ratio > (ctx - min(8192, ctx // 4)) * 0.4:      # too big to keep whole
+    if prompt_chars(history[start:]) / 4 * ratio > (ctx - min(reply_tokens(), ctx // 4)) * 0.4:      # too big to keep whole
         latest = history[start]["content"] if real else ""
         lead += "\n\nThe user's latest message, in full:\n" + latest[:8000]
         steps = [i for i, m in enumerate(history) if m.get("role") == "assistant" and i > start]
         start = steps[-1] if steps else len(history)
     tail = history[start:]
-    lead += requests_verbatim(run, lead, tail, int((ctx - min(8192, ctx // 4)) * 0.15 * 4 / ratio))
+    lead += requests_verbatim(run, lead, tail, int((ctx - min(reply_tokens(), ctx // 4)) * 0.15 * 4 / ratio))
     new = [{"role": "user", "content": lead}]
     if not tail or tail[0].get("role") != "assistant":
         new.append({"role": "assistant", "content": "Understood. I will carry on from this summary."})
@@ -11929,7 +11929,7 @@ def call_model(run, messages):
 
 
 def call_model_here(run, messages):
-    payload = {"model": run.model, "messages": wire_messages(run.session["id"], messages), "max_tokens": 8192}
+    payload = {"model": run.model, "messages": wire_messages(run.session["id"], messages), "max_tokens": reply_tokens()}
     if run.session.get("effort") in EFFORTS:      # the chat's own choice; otherwise the gateway's profile decides
         payload["reasoning_effort"] = run.session["effort"]
     if run.tools_enabled:
@@ -12056,6 +12056,32 @@ def recover_bare_tool_calls(content, extra=()):
 GARBLED_CALL_RE = re.compile(r'<tool_call>\s*(?:<function=|\{\s*"name")')
 LOOP_NOTES = ("You repeated", "Studio note:")
 RETRY_NOTE = "Studio note: your last reply was cut off or held an incomplete tool call, so nothing ran. Send it again in full. If a file is too long for one reply, write it in smaller parts."
+# A reply ends at max_reply_tokens. When it ends inside a tool call's arguments, the call cannot be read: before
+# 2026-12-05 it ran as "invalid JSON arguments (Unterminated string…)", which never told the model why, and Qwen4 sent
+# the same whole-castle write_file four times (the Reddit castle trial).
+CUT_CALL_NOTE = ("Studio note: your last reply reached the limit of {n} tokens a reply may have while you were writing a tool "
+                 "call, so its arguments were cut off and nothing ran. A file this long does not fit in one reply: split it "
+                 "into several smaller files (modules), or write the first part with write_file and add the rest with "
+                 "further replace_in_file calls, each well under the limit.")
+
+
+def reply_tokens():
+    """The most tokens one reply may have (config `max_reply_tokens`, 8192 by default)."""
+    try:
+        return max(1024, int(APP.cfg.get("max_reply_tokens") or 8192))
+    except (TypeError, ValueError):
+        return 8192
+
+
+def cut_call(result, calls):
+    """True when a reply that hit the length limit ends in a tool call whose arguments cannot be read."""
+    if result.get("finish_reason") != "length" or not calls:
+        return False
+    try:
+        json.loads(calls[-1]["function"].get("arguments") or "{}")
+        return False
+    except (ValueError, KeyError, TypeError):
+        return True
 MAX_CUT_OFF_RETRIES = 2
 REWRITE_PLAINLY = (" Rewrite it plainly, as if for the first time: do not mark or mention what you corrected (no «διορθωμένο:» "
                    "or «διόρθωση:»).")
@@ -13667,12 +13693,13 @@ def agent_loop(run):
         if calls and not result["tool_calls"]:        # the chat showed the calls as text while they streamed
             run.emit("text_fixed", text=result["content"])
             guard_event(run, "recovered", "text_tool_calls", "calls_in_text", calls=len(calls))
-        if not calls and (was_cut_off(result) or (APP.cfg["retry_cut_off"] and has_garbled_call(result["content"]))):
+        call_cut = APP.cfg["retry_cut_off"] and cut_call(result, calls)
+        if call_cut or (not calls and (was_cut_off(result) or (APP.cfg["retry_cut_off"] and has_garbled_call(result["content"])))):
             if APP.cfg["retry_cut_off"] and retries < MAX_CUT_OFF_RETRIES:
                 retries += 1
-                guard_event(run, "triggered", "retry_cut_off", "cut_off", attempt=retries)
+                guard_event(run, "triggered", "retry_cut_off", "cut_call" if call_cut else "cut_off", attempt=retries)
                 run.emit("status", text="The model's reply was incomplete. Asking it to send it again…")
-                history.append({"role": "user", "content": RETRY_NOTE})
+                history.append({"role": "user", "content": CUT_CALL_NOTE.format(n=reply_tokens()) if call_cut else RETRY_NOTE})
                 save_session(run.session)
                 continue
             history.append({"role": "assistant", "content": result["content"]})
