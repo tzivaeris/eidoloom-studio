@@ -1098,6 +1098,50 @@ def extra_model_servers():
 # (data/model_servers/seen.json). Output in data/model_servers/<name>.log.
 EXTRA_PROCS = {}                       # url -> {"proc", "pid", "started", "used"}
 EXTRA_LOCK = threading.RLock()
+EXTRA_STARTS = {}                      # url -> {"at", "log", "offset", "state": starting|failed, "error"} while it starts
+# llama-server's own log lines, in the order a start goes through them: (text in the line, what the page says, percent)
+SERVER_STEPS = (("loading model", "Loading the model", 10), ("load_tensors", "Reading the weights", 30),
+                ("offload", "Placing the weights", 45), ("loaded multimodal", "Loading the picture encoder", 80),
+                ("initializing", "Preparing the context", 88), ("warming up", "Warming up", 92), ("listening on", "Ready", 100))
+
+
+def extra_up(server):
+    """A server that answers: its models are remembered for when it is down, and the model list is read again."""
+    with on_server(server):
+        try:
+            ids = [m["id"] for m in gateway_json("GET", "/v1/models", timeout=5).get("data") or [] if isinstance(m, dict) and isinstance(m.get("id"), str)]
+        except (OSError, ValueError, http.client.HTTPException, GatewayStatus):
+            ids = []
+    if ids:
+        extra_seen(server["url"], ids)
+    with APP.lock:
+        APP.models_cache = {"t": 0.0, "models": [], "ok": False}
+
+
+def extra_log_path(server):
+    return os.path.join(APP.data_dir, "model_servers", re.sub(r"[^\w.-]", "_", server["name"]) + ".log")
+
+
+def extra_progress(server):
+    """{percent, step, elapsed} of a start under way, or None: the server's log lines set a floor, and the time against
+    its last start (data/model_servers/start_times.json) moves the bar between them, below 100 until it answers."""
+    job = EXTRA_STARTS.get(server["url"])
+    if not job or job.get("state") != "starting":
+        return None
+    elapsed = time.time() - job["at"]
+    expected = float((read_json(os.path.join(APP.data_dir, "model_servers", "start_times.json"), {}) or {}).get(server["url"]) or 60)
+    percent, step = min(90.0, elapsed / max(expected, 1) * 90), job.get("step") or "Starting"
+    try:
+        with open(job["log"], "rb") as fh:
+            fh.seek(job["offset"])
+            text = fh.read(512 * 1024).decode("utf-8", "replace").lower()
+        for needle, words, floor in SERVER_STEPS:
+            if needle in text:
+                step, percent = words, max(percent, float(floor))
+    except OSError:
+        pass
+    job["step"] = step
+    return {"percent": round(min(percent, 99.0)), "step": step, "elapsed": round(elapsed)}
 
 
 def extra_seen_path():
@@ -1142,7 +1186,9 @@ def extra_start(server, run=None, wait_s=None):
                 argv = ["bash"] + argv
             folder = os.path.join(APP.data_dir, "model_servers")
             os.makedirs(folder, exist_ok=True)
-            log = open(os.path.join(folder, re.sub(r"[^\w.-]", "_", server["name"]) + ".log"), "ab")
+            log_path = extra_log_path(server)
+            log = open(log_path, "ab")
+            EXTRA_STARTS[server["url"]] = {"at": time.time(), "log": log_path, "offset": log.tell(), "state": "starting"}
             try:
                 proc = subprocess.Popen(argv, stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, start_new_session=True)
             except OSError as exc:
@@ -1154,18 +1200,35 @@ def extra_start(server, run=None, wait_s=None):
         if run is not None:
             run.emit("status", text=f"Starting the model server {server['name']}…")
         started = time.monotonic()
-        while time.monotonic() - started < wait_s:
-            if run is not None and run.stop:
-                raise Stopped()
-            if extra_answers(server, timeout=2):
-                if run is not None:
-                    run.emit("status", text=f"{server['name']} is up after {time.monotonic() - started:.0f} s.")
-                return
-            if not extra_running(server):
-                code = EXTRA_PROCS.pop(server["url"])["proc"].returncode
-                raise ModelError(f"the model server {server['name']} stopped while starting (exit {code}); see data/model_servers/{server['name']}.log")
-            time.sleep(1)
-        raise ModelError(f"the model server {server['name']} did not answer within {wait_s:.0f} s")
+        try:
+            while time.monotonic() - started < wait_s:
+                if run is not None and run.stop:
+                    raise Stopped()
+                if extra_answers(server, timeout=2):
+                    extra_up(server)
+                    job = EXTRA_STARTS.pop(server["url"], None)
+                    if job:
+                        times = read_json(os.path.join(APP.data_dir, "model_servers", "start_times.json"), {}) or {}
+                        times[server["url"]] = round(time.time() - job["at"], 1)
+                        write_json_atomic(os.path.join(APP.data_dir, "model_servers", "start_times.json"), times)
+                    if run is not None:
+                        run.emit("status", text=f"{server['name']} is up after {time.monotonic() - started:.0f} s.")
+                    return
+                if not extra_running(server):
+                    code = EXTRA_PROCS.pop(server["url"])["proc"].returncode
+                    raise ModelError(f"the model server {server['name']} stopped while starting (exit {code}); see data/model_servers/{os.path.basename(extra_log_path(server))}")
+                progress = extra_progress(server)
+                if run is not None and progress:
+                    run.emit("status", text=f"Starting the model server {server['name']}: {progress['step']}…", load=progress)
+                time.sleep(1)
+            raise ModelError(f"the model server {server['name']} did not answer within {wait_s:.0f} s")
+        except ModelError as exc:
+            if server["url"] in EXTRA_STARTS:
+                EXTRA_STARTS[server["url"]].update(state="failed", error=str(exc))
+            raise
+        except Stopped:
+            EXTRA_STARTS.pop(server["url"], None)
+            raise
 
 
 def extra_stop(server):
@@ -3934,8 +3997,13 @@ def api_model_servers(req):
     servers = extra_model_servers()
     with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, min(8, len(servers)))) as pool:
         probes = list(pool.map(lambda sv: probe_model_server(sv["url"], sv["key"], timeout=EXTRA_SERVER_TIMEOUT), servers))
+    for sv, p in zip(servers, probes):
+        if p.get("ok") and p.get("count") and (EXTRA_STARTS.get(sv["url"]) or {}).get("state") == "starting":
+            EXTRA_STARTS.pop(sv["url"], None)           # it answers: the start is over, whatever its thread has seen yet
+            extra_up(sv)
     return {"servers": [{"name": sv["name"], "url": sv["url"], "has_key": bool(sv["key"]), "command": sv["command"],
-                         "started_by_studio": extra_running(sv),
+                         "started_by_studio": extra_running(sv), "starting": extra_progress(sv),
+                         "start_error": (EXTRA_STARTS.get(sv["url"]) or {}).get("error") or "",
                          "warning": KEY_IN_CLEAR if key_in_clear(sv["url"], sv["key"]) else "",
                          **{k: p.get(k) for k in ("ok", "label", "count", "error")}}
                         for sv, p in zip(servers, probes)]}
@@ -4002,12 +4070,22 @@ def api_model_servers_power(req):
             raise ApiError(400, "this server has no start command; Studio only reaches it")
         if any(r for r in list(APP.active.values()) if not extra_server(r.model) or extra_server(r.model)["url"] != server["url"]):
             raise ApiError(409, "not while a run uses another model: starting this server frees the graphics card")
-        try:
-            extra_start(server)
-        except ModelError as exc:
-            raise ApiError(502, str(exc))
-        with APP.lock:
-            APP.models_cache = {"t": 0.0, "models": [], "ok": False}
+        if not extra_progress(server):
+            log_path = extra_log_path(server)
+            EXTRA_STARTS[server["url"]] = {"at": time.time(), "log": log_path, "offset": os.path.getsize(log_path) if os.path.isfile(log_path) else 0,
+                                           "state": "starting", "step": "Freeing the graphics card"}
+
+            def start():
+                try:
+                    extra_start(server)
+                    if (EXTRA_STARTS.get(server["url"]) or {}).get("state") == "starting":
+                        EXTRA_STARTS.pop(server["url"], None)        # it was answering already
+                except (ModelError, Stopped) as exc:
+                    print(f"model server {server['name']} did not start: {exc}", flush=True)
+                with APP.lock:
+                    APP.models_cache = {"t": 0.0, "models": [], "ok": False}
+            threading.Thread(target=start, daemon=True).start()
+            time.sleep(0.2)
     elif action == "stop":
         if extra_in_use(server):
             raise ApiError(409, "a run is using it")

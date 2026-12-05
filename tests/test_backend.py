@@ -6414,7 +6414,7 @@ def test_model_servers(tmp):
         # its models, stopped when another local model needs the card; its models stay in the picker while it is down.
         start_port = free_port()
         start_url = f"http://127.0.0.1:{start_port}"
-        command = f"env MOCK_OPENAI_ONLY=1 MOCK_MODELS=startme-7b {sys.executable} {os.path.join(ROOT, 'mock_gateway.py')} {start_port}"
+        command = f"sh -c 'sleep 2; exec env MOCK_OPENAI_ONLY=1 MOCK_MODELS=startme-7b {sys.executable} {os.path.join(ROOT, 'mock_gateway.py')} {start_port}'"
         s, d, _ = admin.post("/api/admin/model_servers", {"servers": [{"name": "llama.cpp (renamed)", "url": extra_url},
                                                                        {"name": "starter", "url": start_url, "command": command}]})
         starter = next((sv for sv in d.get("servers", []) if sv["url"] == start_url), {})
@@ -6424,9 +6424,18 @@ def test_model_servers(tmp):
         check("a start command must be one readable line", admin.post("/api/admin/model_servers", {"servers": [{"url": start_url, "command": "a\nb"}]})[0] == 400
               and admin.post("/api/admin/model_servers", {"servers": [{"url": start_url, "command": "run 'unclosed"}]})[0] == 400)
         s, d, _ = admin.post("/api/admin/model_servers/power", {"url": start_url, "action": "start"})
-        starter = next((sv for sv in d.get("servers", []) if sv["url"] == start_url), {})
-        check("Start runs the command and waits until the server answers; its models join the picker",
-              s == 200 and starter.get("ok") and starter.get("started_by_studio") and "startme-7b" in [m["name"] for m in admin.get("/api/models")[1]["models"]], d)
+        first = next((sv for sv in d.get("servers", []) if sv["url"] == start_url), {})
+        seen_progress = [first.get("starting")]
+        for _ in range(100):
+            starter = next((sv for sv in admin.get("/api/admin/model_servers")[1]["servers"] if sv["url"] == start_url), {})
+            seen_progress.append(starter.get("starting"))
+            if starter.get("ok"):
+                break
+            time.sleep(0.2)
+        check("Start answers at once with the start's progress (a step and a percentage), then the server comes up",
+              s == 200 and isinstance(first.get("starting"), dict) and "step" in first["starting"] and 0 <= first["starting"]["percent"] < 100
+              and starter.get("ok") and starter.get("started_by_studio") and starter.get("starting") is None, (first, starter))
+        check("and its models join the picker", "startme-7b" in [m["name"] for m in admin.get("/api/models")[1]["models"]])
         s, d, _ = admin.post("/api/admin/model_servers/power", {"url": start_url, "action": "stop"})
         starter = next((sv for sv in d.get("servers", []) if sv["url"] == start_url), {})
         check("Stop ends it, and its models stay in the picker, so a chat can start it again",

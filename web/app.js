@@ -1609,11 +1609,25 @@ function extraServersCard(onSaved) {
   let servers = [];
   const plural = n => `${n} model${n === 1 ? '' : 's'}`;
   const kept = o => ({ name: o.name, url: o.url, ...(o.command ? { command: o.command } : {}) });     // the key stays on the server
+  let polling = null;
+  const follow = () => {        // while a server starts, its row shows the bar; the list is read again every 1.5 s
+    clearTimeout(polling);
+    if (!servers.some(sv => sv.starting) || !card.isConnected) return;
+    polling = setTimeout(async () => {
+      const was = servers.filter(sv => sv.starting).map(sv => sv.url);
+      try { servers = (await GET('/api/admin/model_servers')).servers; draw(); } catch (e) { say(e.message, 'err'); return; }
+      for (const url of was) {
+        const sv = servers.find(o => o.url === url);
+        if (sv && !sv.starting) { sv.ok ? say(`${sv.name} is running`, 'ok') : say(sv.start_error || `${sv.name} did not start`, 'err'); if (sv.ok) reloadModels(); }
+      }
+      follow();
+    }, 1500);
+  };
   const power = async (sv, action) => {
-    say(action === 'start' ? `Starting ${sv.name}… (it frees the graphics card first; this can take a few minutes)` : `Stopping ${sv.name}…`);
+    say(action === 'start' ? `Starting ${sv.name}…` : `Stopping ${sv.name}…`);
     try {
       servers = (await POST('/api/admin/model_servers/power', { url: sv.url, action })).servers; draw();
-      say(action === 'start' ? `${sv.name} is running` : `${sv.name} is stopped`, 'ok'); await reloadModels();
+      if (action === 'stop') { say(`${sv.name} is stopped`, 'ok'); await reloadModels(); } else { say(''); follow(); }
     } catch (e) { say(e.message, 'err'); }
   };
   const save = async (next, done) => {
@@ -1628,13 +1642,17 @@ function extraServersCard(onSaved) {
     el('span', { class: 'grow' }, el('b', { text: sv.name }), ' ', el('code', { text: sv.url }),
       el('small', { class: 'muted', text: ' · ' + (sv.ok ? plural(sv.count || 0) : (sv.command ? 'stopped; Studio starts it when a chat needs it' : (sv.error || 'not answering now'))) + (sv.has_key ? ' · key saved' : '') }),
       sv.command ? el('div', { class: 'msrv-cmdline' }, el('small', { class: 'muted', text: 'Starts with ' }), el('code', { text: sv.command })) : null,
+      sv.starting ? el('div', { class: 'msrv-start', role: 'progressbar', 'aria-valuemin': '0', 'aria-valuemax': '100', 'aria-valuenow': String(sv.starting.percent) },
+        el('div', { class: 'msrv-bar' }, el('span', { style: `width:${Math.max(4, sv.starting.percent)}%` })),
+        el('small', { class: 'muted', text: `${sv.starting.step}… ${sv.starting.percent}% · ${sv.starting.elapsed} s` })) : null,
+      !sv.starting && sv.start_error ? el('div', { class: 'msrv-warn', text: sv.start_error }) : null,
       sv.warning ? el('div', { class: 'msrv-warn', text: sv.warning }) : null),
-    sv.command && !sv.ok ? el('button', { class: 'btn sm', onclick: () => power(sv, 'start') }, 'Start') : null,
+    sv.command && !sv.ok && !sv.starting ? el('button', { class: 'btn sm', onclick: () => power(sv, 'start') }, 'Start') : null,
     sv.command && sv.started_by_studio ? el('button', { class: 'btn sm', onclick: () => power(sv, 'stop') }, 'Stop') : null,
     el('button', { class: 'btn sm', onclick: () => save(servers.filter(o => o.url !== sv.url).map(kept), `Removed ${sv.name}`) }, 'Remove')))
     : [el('small', { class: 'muted', text: 'None yet.' })]));
   const load = async () => {
-    try { servers = (await GET('/api/admin/model_servers')).servers; draw(); } catch (e) { say(e.message, 'err'); }
+    try { servers = (await GET('/api/admin/model_servers')).servers; draw(); follow(); } catch (e) { say(e.message, 'err'); }
   };
   const card = el('div', { class: 'ac-card msrv msrv-more' }, el('b', { text: 'More model servers' }),
     el('small', { class: 'muted', text: 'Their models join the picker beside the server above, for a model it does not have: llama.cpp (llama-server), LM Studio, vLLM, another Ollama. With a start command, Studio starts the server when a chat needs one of its models (freeing the graphics card first), stops it when another local model needs the card, and after 15 minutes unused. Adding an address that is listed already replaces it.' }),
