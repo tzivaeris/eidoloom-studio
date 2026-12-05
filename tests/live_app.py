@@ -45,6 +45,10 @@ class Handler(BaseHTTPRequestHandler):
         elif self.path == "/busy":       # never goes quiet: a game or dashboard that keeps fetching
             self.send(200, "text/html; charset=utf-8", b"<!doctype html><title>Busy page</title><p>Still fetching</p>"
                       b"<script>setInterval(() => fetch('/api/echo?busy=1'), 150)</script>")
+        elif self.path == "/cdn":        # three.js from a public CDN, as a "three.js from cdn" prompt asks
+            self.send(200, "text/html; charset=utf-8", b"<!doctype html><title>CDN page</title><body>waiting</body><script type=module>"
+                      b"import * as T from 'https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js';"
+                      b"document.body.textContent = 'three ' + T.REVISION;</script>")
         elif self.path == "/form":
             self.send(200, "text/html; charset=utf-8", b'<!doctype html><title>Form</title><meta name="viewport" content="width=device-width"><body style="margin:0"><form action="/result"><input id="q" name="q"></form><div style="height:3000px">tall</div>')
         elif self.path == "/keys":

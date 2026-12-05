@@ -59,6 +59,8 @@ try {
     const u = new URL(route.request().url());
     if (ownLive(u)) return shared ? relay(route).catch(() => route.abort('failed').catch(() => {})) : route.continue();
     if (u.protocol === 'data:' || u.protocol === 'blob:') return route.continue();
+    // a library or a font from a public CDN the page names (Studio's page_cdns): fetched, never sent anything
+    if (u.protocol === 'https:' && route.request().method() === 'GET' && (job.cdns || []).includes(u.hostname)) return route.continue();
     if (out.blocked.length < 20) out.blocked.push(u.href);
     return route.abort('blockedbyclient');
   });

@@ -3395,6 +3395,8 @@ def test_live(c, projects, st_port):
         check("the shim makes framework cookie probes safe in the opaque sandbox", 'defineProperty(document,"cookie"' in page)
         check("programmatic full-page navigation stays in the Live address", "window.__studioAssign('/result?q=state')" in page)
         check("it runs sandboxed, away from Studio's origin", "sandbox allow-scripts" in (resp.getheader("Content-Security-Policy") or "") and resp.getheader("X-Frame-Options") is None)
+        check("and may load libraries and fonts from the public CDNs, and nothing else outside", "https://cdn.jsdelivr.net" in (resp.getheader("Content-Security-Policy") or "")
+              and "https://unpkg.com" in (resp.getheader("Content-Security-Policy") or "") and "*" not in (resp.getheader("Content-Security-Policy") or ""))
         check("the app's cookies are not exposed on Studio's origin", resp.getheader("Set-Cookie") is None)
         status, echo, _ = c.get(url + "api/echo?x=1")
         check("requests reach the app at its own path", status == 200 and echo["path"] == "/api/echo?x=1" and echo["method"] == "GET", echo)
@@ -3452,6 +3454,9 @@ def test_live(c, projects, st_port):
             held = sm.render_page(f"http://127.0.0.1:{st_port}{url}keys", [{"press": "KeyW", "hold_ms": 700}], "", 1280, False)
             check("a key can be held down, as games need", "held KeyW long" in (held.get("text") or ""), held.get("text"))
             check("warnings are kept apart from errors", sm.page_errors(held) == 1 and len(held["console"]) == 2, held.get("console"))
+            cdn = sm.render_page(f"http://127.0.0.1:{st_port}{url}cdn", [], "", 1280, False)
+            check("a page may load three.js from a public CDN (needs the internet), and nothing is blocked",
+                  "three 170" in (cdn.get("text") or "") and not cdn.get("blocked"), {k: cdn.get(k) for k in ("text", "blocked", "console")})
             # In the agent's own Chromium (the Browser tab watches it): the live page comes through the relay, the rest stays blocked.
             exe = subprocess.run(["node", "-e", "const {createRequire}=require('module');const r=createRequire(process.argv[1]);console.log(r('playwright').chromium.executablePath())",
                                   os.path.join(ROOT, "tests", "browser", "package.json")], capture_output=True, text=True).stdout.strip()

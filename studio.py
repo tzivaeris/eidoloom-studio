@@ -2001,7 +2001,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 if low == "location":
                     value = live_location(value, prefix, entry["port"])
                 self.send_header(name, value)
-            self.send_header("Content-Security-Policy", LIVE_POLICY)
+            self.send_header("Content-Security-Policy", live_policy())
             self.send_header("Access-Control-Allow-Origin", "null")
             self.send_header("Access-Control-Allow-Credentials", "true")
             self.send_header("Referrer-Policy", "no-referrer")
@@ -2237,8 +2237,25 @@ def preview_file(token, rel):
 # ---------------------------------------------------------------------------
 
 LIVE_TOKEN_S = 3600
-LIVE_POLICY = ("sandbox allow-scripts allow-forms allow-modals allow-popups; default-src 'self' 'unsafe-inline' 'unsafe-eval' data: blob:; "
-               "base-uri 'self'; form-action 'self'; frame-ancestors 'self'")
+# Public CDNs a page may load libraries and fonts from, in the Live tab and in view_page's Chromium (2026-12-05: a prompt
+# that asks for "three.js from cdn" made a page that neither could run, since only the page's own server was allowed).
+# Only these hosts, only to fetch: config `page_cdns` replaces the list ([] turns it off).
+PAGE_CDNS = ("cdn.jsdelivr.net", "unpkg.com", "cdnjs.cloudflare.com", "esm.sh", "ga.jspm.io", "cdn.skypack.dev",
+             "fonts.googleapis.com", "fonts.gstatic.com")
+
+
+def page_cdns():
+    given = APP.cfg.get("page_cdns") if APP is not None else None
+    hosts = given if isinstance(given, list) else PAGE_CDNS
+    return [h for h in hosts if isinstance(h, str) and re.fullmatch(r"[a-z0-9.-]+\.[a-z]{2,}", h)]
+
+
+def live_policy():
+    cdns = " ".join("https://" + h for h in page_cdns())
+    return ("sandbox allow-scripts allow-forms allow-modals allow-popups; default-src 'self' 'unsafe-inline' 'unsafe-eval' data: blob:"
+            + (" " + cdns if cdns else "") + "; base-uri 'self'; form-action 'self'; frame-ancestors 'self'")
+
+
 # Studio's cookie and the browser's view of Studio never reach the app; compression is turned off so pages can be rewritten.
 LIVE_DROP_REQUEST = {"connection", "keep-alive", "proxy-authorization", "te", "trailer", "transfer-encoding", "upgrade", "host",
                      "cookie", "referer", "origin", "content-length", "accept-encoding"}
@@ -8818,7 +8835,7 @@ def render_page(url, actions, shot, width=1280, full_page=False, cdp=None):
         return None
     try:
         result = subprocess.run([node, VIEW_PAGE_SCRIPT, json.dumps({"url": url, "actions": actions, "shot": shot, "width": width, "full_page": full_page,
-                                                                       **({"cdp": cdp} if cdp else {})})],
+                                                                       "cdns": page_cdns(), **({"cdp": cdp} if cdp else {})})],
                                 capture_output=True, text=True, timeout=90)
     except subprocess.TimeoutExpired:
         return {"status": 0, "console": ["the browser took longer than 90 s"], "text": ""}
