@@ -6379,6 +6379,49 @@ def test_cli(tmp, gw_port):
               and one["message"].startswith("Please list the files"), one)
         check("the SDK runs the same: a private Studio, a run, its summary with tokens", result["reason"] == "finished" and result["tokens_out"] > 0
               and studio.chat(run.session)["model"] == "quartz:strata", result)
+        # helper agents (the delegate tool, 2026-12-05): read-only tools, its calls marked, only its report back
+        events = []
+        hrun = studio.send(ws, "Please delegate to a helper", "quartz:strata")
+        hres = hrun.wait(on_event=events.append)
+        subs = [e for e in events if e.get("type") == "subagent"]
+        done = [e for e in subs if e.get("state") == "done"]
+        sub_calls = [e for e in events if e.get("type") == "tool_call" and e.get("sub")]
+        sub_results = {e.get("name"): e for e in events if e.get("type") == "tool_result" and e.get("sub")}
+        check("delegate starts a helper agent: a start and a done event with its steps, tokens, time and findings",
+              subs and subs[0].get("state") == "start" and "Helper task" in subs[0].get("task", "") and done and done[0].get("turns", 0) >= 3
+              and done[0].get("tokens_out", 0) > 0 and "README.md" in done[0].get("findings", ""), subs)
+        check("the helper has only list_files, read_file, search, run, repo_map and find_symbol (no edits, no delegate of its own)",
+              "find_symbol, list_files, read_file, repo_map, report, run, search." in done[0].get("findings", "") if done else False, done)
+        check("its calls carry the helper's id; a command that changes something and an edit tool are refused, the file stays",
+              [e.get("name") for e in sub_calls] == ["list_files", "run", "write_file"] and all(e.get("sub") == "1" for e in sub_calls)
+              and sub_results.get("run", {}).get("ok") is False and sub_results.get("write_file", {}).get("ok") is False
+              and os.path.exists(os.path.join(folder, "README.md")) and not os.path.exists(os.path.join(folder, "x.txt")), sub_calls)
+        check("the main run gets only the report as the delegate result and finishes; the helper's tokens are not its own usage",
+              hres["reason"] == "finished" and "Found README.md" in hres["summary"] and hres["turns"] in (2, 3), hres)
+        htraj = (studio.call("GET", f"/api/agent/session/trajectory?id={hrun.session}").get("runs") or [{}])[-1]
+        hsteps = htraj.get("steps") or []
+        check("step by step shows the helper's calls (marked) and a helper step whose tokens count in the run's totals",
+              any(st["kind"] == "helper" and st["tokens_out"] > 0 for st in hsteps) and any(st.get("sub") for st in hsteps if st["kind"] == "tool")
+              and htraj["totals"].get("helper_tokens", 0) > 0 and htraj["totals"]["requests"] >= 5, htraj)
+        found = [os.path.join(d, f) for d, _, fs in os.walk(studio.data_dir) for f in fs if f == hrun.session + ".json"]
+        wire = json.dumps(json.load(open(found[0])).get("messages", [])) if found else ""
+        check("the helper's own conversation stays out of the chat's messages (only its report)", "rm -f README.md" not in wire and "Found README.md" in wire, wire[-400:])
+        os.makedirs(os.path.join(folder, "pkg"), exist_ok=True)
+        open(os.path.join(folder, "pkg", "greeting.py"), "w").write("class Greeter:\n    def greet(self, name):\n        return 'hi ' + name\n\n\ndef greet(name):\n    return Greeter().greet(name)\n")
+        open(os.path.join(folder, "main.py"), "w").write("from pkg.greeting import greet\n\nprint(greet('x'))\n")
+        open(os.path.join(folder, "web.js"), "w").write("export function greetAll(names) {\n  return names.map(greet);\n}\nclass Box {\n  open(lid) {\n    return lid;\n  }\n}\n")
+        mres = studio.send(ws, "Please map the code", "quartz:strata").wait()
+        out = mres["summary"]
+        check("repo_map: the project's files with their classes, functions and methods and line numbers, ranked for the focus",
+              "pkg/greeting.py:" in out and "class Greeter" in out and "method greet(self, name)" in out and "def greet(name)" in out
+              and "function greetAll" in out and "method open(lid)" in out and out.index("pkg/greeting.py") < out.index("web.js"), out[:600])
+        check("find_symbol: definitions (the function and the method) and every use with file:line",
+              "Definitions of greet:" in out and "pkg/greeting.py:6: def greet(name)" in out and "(in Greeter)" in out
+              and "main.py:1: from pkg.greeting import greet" in out and "web.js:2:" in out, out[-700:])
+        srun = studio.send(ws, "Please delegate to a helper, silent", "quartz:strata")
+        sres = srun.wait()
+        check("a helper that ends with plain text instead of report still hands that text back", sres["reason"] == "finished"
+              and "has a README.md" in sres["summary"], sres)
     check("and a private Studio's temporary data is removed when it closes", not os.path.exists(data_dir))
 
 

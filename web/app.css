@@ -937,6 +937,19 @@ button.sb-item:hover { background: var(--tint-2); color: var(--fg-bright); }
 .undo-chip button:hover { background: rgba(55,148,255,.15); }
 .undo-chip.done button { color: var(--fg-faint); pointer-events: none; }
 
+.m-helper { border: 1px solid var(--border); border-left: 3px solid var(--accent); border-radius: 6px; padding: 4px 8px; font-size: 12.5px; }
+.m-helper > summary { display: flex; gap: 6px; align-items: baseline; cursor: pointer; list-style: none; min-width: 0; }
+.m-helper > summary::-webkit-details-marker { display: none; }
+.m-helper[open] > summary .chev { transform: rotate(90deg); }
+.m-helper .hp-title { font-weight: 600; color: var(--accent); flex: none; }
+.m-helper .hp-task { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--fg); }
+.m-helper .hp-meta { flex: none; color: var(--fg-dim); font-size: 11.5px; }
+.m-helper.working .hp-meta::before { content: "● "; color: var(--accent); }
+.m-helper.failed { border-left-color: var(--err, var(--warn)); }
+.m-helper .hp-body { display: flex; flex-direction: column; gap: 4px; margin-top: 6px; }
+.tr-sub { padding-left: 18px; }
+.m-helper-report { border-left: 3px solid var(--accent); padding: 4px 10px; font-size: 13px; }
+.m-helper-report .hp-label { color: var(--fg-dim); font-size: 11.5px; margin-bottom: 2px; }
 .m-restart { border-left: 3px solid var(--warn); padding: 6px 10px; font-size: 12.5px; line-height: 1.5; }
 .m-restart .rc-head { color: var(--warn); font-weight: 600; margin-bottom: 3px; }
 .m-restart .rc-row { font-family: var(--mono); white-space: pre-wrap; word-break: break-word; }

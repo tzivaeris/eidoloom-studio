@@ -260,6 +260,17 @@ try {
   await page.locator('.tab.active .t-close').click();
   await page.reload(); await page.waitForSelector('#app:not(.hidden)');
   await page.waitForSelector('.m-tool.has-change .diff-row', { state: 'attached', timeout: 8000 }).then(() => check('cards and diffs survive a reload', true)).catch(() => check('cards and diffs survive a reload', false));
+  await send('Please delegate to a helper');
+  await page.waitForSelector('.m-helper-report', { timeout: 15000 }).catch(() => {});
+  await ended();
+  const helperHead = await page.locator('.m-helper > summary').last().innerText().catch(() => '');
+  check('a helper agent shows as one card: its task and its steps, tokens and time, its calls folded inside', helperHead.includes('Helper') && helperHead.includes('Helper task')
+    && /\d+ steps/.test(helperHead) && await page.locator('.m-helper').last().locator('.m-tool').count() === 3
+    && !(await page.locator('.m-helper').last().getAttribute('open') !== null), helperHead);
+  check('then its report, and the delegate call itself is not a row of its own', (await page.locator('.m-helper-report').last().innerText()).includes('Found README.md')
+    && await page.locator('#msgs > .m-tool .t-name:text-is("Helper")').count() === 0);
+  await page.reload(); await page.waitForSelector('#app:not(.hidden)');
+  await page.waitForSelector('.m-helper .m-tool', { state: 'attached', timeout: 8000 }).then(() => check('the helper card and its calls come back after a reload', true)).catch(() => check('the helper card and its calls come back after a reload', false));
   await page.evaluate(() => { const b = document.querySelector('#tg-apply'); if (b.getAttribute('aria-checked') === 'true') b.click(); const c = document.querySelector('#tg-cmd'); if (c.getAttribute('aria-checked') === 'true') c.click(); });
   await page.waitForTimeout(200);
 

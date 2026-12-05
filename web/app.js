@@ -522,8 +522,10 @@ function traceRun(r, open) {
   const rows = r.steps.map((s, i) => el('tr', { class: s.kind === 'tool' && s.ok === false ? 'tr-fail' : '' },
     el('td', { class: 'n', text: String(i + 1) }),
     el('td', { html: ico(s.kind === 'model' ? 'brain' : 'plug', 13) }),
-    el('td', { class: 'tr-what' }, s.kind === 'model' ? el('span', { text: `model · turn ${s.turn ?? ''}` }) : el('span', {}, el('b', { text: s.name }), ' ', el('code', { text: s.what || '' }), s.summary ? el('small', { class: 'muted', text: ' · ' + s.summary }) : null)),
-    el('td', { class: 'n', text: s.kind === 'model' ? `${fmtK(s.tokens_in)} → ${fmtK(s.tokens_out)}` : (s.ok === false ? 'failed' : '') }),
+    el('td', { class: 'tr-what' + (s.sub ? ' tr-sub' : '') }, s.kind === 'model' ? el('span', { text: `model · turn ${s.turn ?? ''}` })
+      : s.kind === 'helper' ? el('span', { text: `helper ${s.id} · ${s.turns} model steps of its own` })
+      : el('span', {}, s.sub ? el('small', { class: 'muted', text: 'helper · ' }) : null, el('b', { text: s.name }), ' ', el('code', { text: s.what || '' }), s.summary ? el('small', { class: 'muted', text: ' · ' + s.summary }) : null)),
+    el('td', { class: 'n', text: s.kind === 'model' || s.kind === 'helper' ? `${fmtK(s.tokens_in)} → ${fmtK(s.tokens_out)}` : (s.ok === false ? 'failed' : '') }),
     el('td', { class: 'n tr-dur' }, el('span', { class: 'tr-dbar ' + (s.kind === 'model' ? 'm' : 't'), style: `width:${s.seconds ? Math.max(2, 60 * s.seconds / maxS) : 0}px` }), ' ', fmtS(s.seconds))));
   const body = el('div', { class: 'tr-body' },
     el('div', { class: 'tr-stats' }, stat('Time', fmtS(tot.seconds)), stat('Model requests', String(tot.requests)), stat('Tokens read', fmtK(tot.tokens_in)),
@@ -6579,11 +6581,11 @@ function mdToHtml(src) {
 /* ------------------------------------------------------------------ agent panel */
 const A = {
   session: null, sessions: [], run: null, es: null, lastSeq: 0, running: false, t0: 0, timer: null,
-  turn: 0, maxTurns: 0, pTok: 0, cTok: 0, statusText: '', cur: null, plan: null, step: null, tools: new Map(), approvals: new Map(), pending: 0,
+  turn: 0, maxTurns: 0, pTok: 0, cTok: 0, statusText: '', cur: null, plan: null, step: null, tools: new Map(), helpers: new Map(), approvals: new Map(), pending: 0,
   stick: true, doneSeen: false, retry: 0, stopping: false, lastReason: '', raf: 0, sendBusy: false,
 };
 const msgsEl = $('#msgs');
-const SSE_TYPES = ['user', 'words_left', 'text_fixed', 'status', 'token', 'thinking', 'tool_call', 'tool_result', 'approval', 'approval_resolved', 'rejection_allowed', 'file_changed', 'skill_saved', 'plan', 'page_view', 'open_live', 'open_browser', 'tool_picture', 'tool_progress', 'sent_back', 'usage', 'check', 'git_branch', 'compacted', 'files', 'goal', 'timeskip', 'error', 'done', 'codex_usage'];
+const SSE_TYPES = ['user', 'words_left', 'text_fixed', 'status', 'token', 'thinking', 'tool_call', 'tool_result', 'approval', 'approval_resolved', 'rejection_allowed', 'file_changed', 'skill_saved', 'plan', 'page_view', 'open_live', 'open_browser', 'tool_picture', 'tool_progress', 'sent_back', 'usage', 'check', 'git_branch', 'compacted', 'files', 'goal', 'timeskip', 'error', 'done', 'codex_usage', 'subagent'];
 
 function scrollNow() { msgsEl.scrollTop = msgsEl.scrollHeight; }
 function scrollMaybe() { if (A.stick) scrollNow(); }
@@ -6611,7 +6613,7 @@ function agentEmpty() {
     el('div', { class: 'suggest' }, sug.map(s => el('button', { onclick: () => { const i = $('#agent-input'); i.value = s; i.focus(); autosize(); } }, s)))));
 }
 function clearMsgState() {
-  A.cur = null; A.plan = null; A.step = null; A.load = null; planDock(); A.goal = null; renderGoal(); A.effort = ''; A.tools = new Map(); A.approvals = new Map(); A.pending = 0; A.turn = 0; A.maxTurns = 0; A.pTok = 0; A.cTok = 0; A.statusText = ''; A.lastReason = ''; A.ctxUsed = 0; A.ctxCap = 0; A.ctxWarned = false; A.undos = []; effortChip();
+  A.cur = null; A.plan = null; A.step = null; A.load = null; planDock(); A.goal = null; renderGoal(); A.effort = ''; A.tools = new Map(); A.helpers = new Map(); A.approvals = new Map(); A.pending = 0; A.turn = 0; A.maxTurns = 0; A.pTok = 0; A.cTok = 0; A.statusText = ''; A.lastReason = ''; A.ctxUsed = 0; A.ctxCap = 0; A.ctxWarned = false; A.undos = []; effortChip();
 }
 function agentDetach() {
   if (A.es) { A.es.close(); A.es = null; }
@@ -6914,10 +6916,10 @@ function shortArgs(name, args) {
   else s = JSON.stringify(args);
   return String(s).replace(/\s+/g, ' ').slice(0, 160);
 }
-const TOOL_ICO = { ask_user: 'help', list_files: 'folder', read_file: 'file', search: 'search', write_file: 'edit', replace_in_file: 'edit', delete_file: 'trash', run: 'terminal', finish: 'flag', save_skill: 'skill', use_skill: 'skill', plan: 'list', view_page: 'globe', open_preview: 'globe', write_document: 'sheet', describe_picture: 'image', save_picture: 'image' };
+const TOOL_ICO = { ask_user: 'help', list_files: 'folder', read_file: 'file', search: 'search', write_file: 'edit', replace_in_file: 'edit', delete_file: 'trash', run: 'terminal', finish: 'flag', save_skill: 'skill', use_skill: 'skill', plan: 'list', view_page: 'globe', open_preview: 'globe', write_document: 'sheet', describe_picture: 'image', save_picture: 'image', delegate: 'users', repo_map: 'list', find_symbol: 'search' };
 // Tools whose own card says what is going on, so the status line keeps the plan's step instead.
 const QUIET_TOOLS = new Set(['ask_user', 'finish', 'plan']);
-const TOOL_LABEL = { ask_user: 'Question', list_files: 'List files', read_file: 'Read', search: 'Search', write_file: 'Write', replace_in_file: 'Edit', delete_file: 'Delete', run: 'Run command', finish: 'Finish', save_skill: 'Save skill', use_skill: 'Use skill', plan: 'Plan', view_page: 'View page', open_preview: 'Open preview', write_document: 'Document', describe_picture: 'Describe picture', save_picture: 'Save picture' };
+const TOOL_LABEL = { ask_user: 'Question', list_files: 'List files', read_file: 'Read', search: 'Search', write_file: 'Write', replace_in_file: 'Edit', delete_file: 'Delete', run: 'Run command', finish: 'Finish', save_skill: 'Save skill', use_skill: 'Use skill', plan: 'Plan', view_page: 'View page', open_preview: 'Open preview', write_document: 'Document', describe_picture: 'Describe picture', save_picture: 'Save picture', delegate: 'Helper', repo_map: 'Code map', find_symbol: 'Find symbol' };
 function userToolLabel(name) { const m = /^user__(.+)$/.exec(name || ''); return m ? 'Your tool · ' + m[1] : null; }
 // Each tool server's look in the chat: an icon and a colour token (per theme in app.css), by its name, then by words in
 // it, else a colour picked from its name so every server keeps its own.
@@ -7599,7 +7601,9 @@ function handleEvent(type, d, live) {
       finishCur(); if (live) { A.statusText = ''; A.load = null; }
       if (live && /video__render_video|comfyui__generate_video/.test(d.name || '')) tlAgentActivity(/generate_video/.test(d.name) ? 'generate' : 'render');
       const node = toolRow(d.id, d.name, d.args); A.tools.set(d.id, node);
-      if (d.name !== 'ask_user') addBlock(node);          // its question card shows it
+      const helper = d.sub && A.helpers?.get(d.sub);
+      if (helper) { helper.body.append(node); scrollMaybe(); }        // a helper agent's own call, inside its card
+      else if (d.name !== 'ask_user' && d.name !== 'delegate') addBlock(node);          // its question card / helper card shows it
       if (live && !QUIET_TOOLS.has(d.name)) A.toolNow = { id: d.id, text: [node._parts.label.textContent, node.querySelector('.t-args')?.textContent].filter(Boolean).join(' '), t0: Date.now() };
       const prog = parseProgress(d.args?.progress);
       if (prog) { A.step = prog; if (A.plan && d.name !== 'plan') planShow(A.plan, prog.step, 'running'); }
@@ -7627,6 +7631,28 @@ function handleEvent(type, d, live) {
       let node = A.tools.get(d.id);
       if (!node) { node = toolRow(d.id, d.name, null); A.tools.set(d.id, node); addBlock(node); }
       toolResult(node, d); foldActivity(node); scrollMaybe(); break;
+    }
+    case 'subagent': {           // a helper agent (the delegate tool): its task, its own calls inside, its findings at the end
+      A.helpers = A.helpers || new Map();
+      let h = A.helpers.get(d.id);
+      if (!h || d.state === 'start') {
+        finishCur();
+        const meta = el('span', { class: 'hp-meta', text: 'working…' });
+        const body = el('div', { class: 'hp-body' });
+        const card = el('details', { class: 'm-helper working' },
+          el('summary', {}, el('span', { class: 'chev', html: ico('chevron-right', 12) }), el('span', { class: 'hp-title', text: 'Helper' }),
+            el('span', { class: 'hp-task', text: d.task || '' }), meta), body);
+        h = { card, body, meta }; A.helpers.set(d.id, h); addBlock(card);
+        if (d.state === 'start') break;
+      }
+      const tokens = (d.tokens_in || 0) + (d.tokens_out || 0);
+      const bits = [d.turns ? `${d.turns} step${d.turns === 1 ? '' : 's'}` : '', tokens ? `${tokens.toLocaleString()} tokens` : '', d.seconds != null ? `${Math.round(d.seconds)} s` : ''].filter(Boolean);
+      h.meta.textContent = (d.state === 'done' ? '' : 'working · ') + bits.join(' · ');
+      if (d.state === 'done') {
+        h.card.classList.remove('working'); h.card.classList.toggle('failed', d.reason === 'error');
+        if (d.findings) h.card.after(el('div', { class: 'm-helper-report' }, el('div', { class: 'hp-label', text: 'Helper report' }), el('div', { class: 'hp-text', html: mdToHtml(d.findings) })));
+      }
+      scrollMaybe(); break;
     }
     case 'approval': {
       finishCur(); const a = approvalCard(d, live); A.approvals.set(a.id, a); addBlock(a.card);

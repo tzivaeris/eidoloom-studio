@@ -163,6 +163,29 @@ def plan(req):
         return "", f"Asked: {asked} A red pixel on a transparent background; nothing covers it.", None    # Studio's picture reader
     if not req.get("tools") or ("hello" in user_text.lower() and tools_seen == 0):
         return "The user greets me.", "Hello! I am the mock model. How can I help?", None
+    if user_text.startswith("Helper task:"):
+        # a helper agent (Studio's delegate tool): it looks, tries to change something, then reports
+        names = [t["function"]["name"] for t in req.get("tools") or []]
+        if tools_seen == 0:
+            return "", "", ("list_files", {"path": "."}) if "list_files" in names else None
+        if tools_seen == 1:
+            return "", "", ("run", {"command": "rm -f README.md"})
+        if tools_seen == 2:
+            return "", "", ("write_file", {"path": "x.txt", "content": "no"})
+        if "silent" in user_text:
+            return "", "The project has a README.md.", None
+        return "", "", ("report", {"findings": f"Found README.md at the top. Tools I had: {', '.join(sorted(names))}."})
+    if "map the code" in user_text.lower():
+        if tools_seen == 0:
+            return "", "", ("repo_map", {"focus": "greeting"})
+        if tools_seen == 1:
+            return "", "", ("find_symbol", {"name": "greet"})
+        return "", "Done.", ("finish", {"summary": "MAP:\n" + "\n".join(str(m.get("content", "")) for m in messages if m["role"] == "tool")})
+    if "delegate to a helper" in user_text.lower():
+        if tools_seen == 0:
+            return "", "", ("delegate", {"task": "Helper task: what files are at the top?" + (" silent" if "silent" in user_text else "")})
+        report = next((str(m.get("content", "")) for m in messages if m["role"] == "tool" and "helper's report" in str(m.get("content", ""))), "")
+        return "", "Done.", ("finish", {"summary": "The helper said: " + report[-300:]})
     if "cut call once" in user_text.lower():
         # a reply that reaches max_tokens inside a write_file's arguments (Qwen4's castle, 2026-12-05), then smaller parts
         if not any("reached the limit of" in str(m.get("content", "")) for m in messages):

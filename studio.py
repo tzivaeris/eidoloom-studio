@@ -43,6 +43,7 @@ import subprocess
 import tempfile
 import sys
 import tarfile
+import repomap
 import termios
 import sqlite3
 import threading
@@ -128,6 +129,8 @@ DEFAULT_CONFIG = {
     "timeskip_max_mb": 2048,      # Time-skip copies the folder; larger folders are refused                # scheduled agent runs and /loop, run by the server while nobody watches        # /goal: how many times a run is sent back to its goal before it stops to ask
     "turn_guard": True,           # a run going in circles (failing calls, plans rewritten, the same call again) gets a note, then stops
     "page_check": True,           # after the agent changes a page (.html/.js/.css) a local server serves, Studio opens it and reports its errors
+    "repo_map": True,             # the repo_map and find_symbol tools: the project's definitions, ranked, and a name's definitions and uses
+    "subagents": True,            # the delegate tool: a helper agent with read-only tools answers a question on its own context
     "visual_check": True,         # a run that changed a page it serves looks at it (view_page, desktop and phone) before it ends
     "progress_check": True,       # a run circling the same few tools with nothing made, or with a program's work never saved, gets a note
     "full_thinking": True,
@@ -7553,6 +7556,8 @@ def session_trajectory(session):
             args = ev.get("args") or {}
             what = args.get("command") or args.get("path") or args.get("url") or args.get("query") or args.get("port") or ""
             step = {"kind": "tool", "id": ev.get("id"), "name": ev.get("name"), "what": str(what)[:200], "t": t, "seconds": None, "ok": None, "summary": ""}
+            if ev.get("sub"):
+                step["sub"] = ev["sub"]           # a helper's call: its time is inside the delegate call's
             cur["steps"].append(step)
             open_calls[ev.get("id")] = step
             tot["calls"] += 1
@@ -7562,10 +7567,18 @@ def session_trajectory(session):
                 step["ok"], step["summary"] = bool(ev.get("ok")), str(ev.get("summary") or "")[:200]
                 if t and step.get("t"):
                     step["seconds"] = round(t - step["t"], 1)
-                    tot["tools_s"] += step["seconds"]
+                    if not step.get("sub"):
+                        tot["tools_s"] += step["seconds"]
                 if not ev.get("ok"):
                     tot["failed"] += 1
             last_t = t or last_t
+        elif kind == "subagent" and ev.get("state") == "done":
+            cur["steps"].append({"kind": "helper", "id": ev.get("id"), "turns": ev.get("turns") or 0, "tokens_in": ev.get("tokens_in") or 0,
+                                 "tokens_out": ev.get("tokens_out") or 0, "seconds": ev.get("seconds"), "t": t})
+            tot["requests"] += ev.get("turns") or 0
+            tot["tokens_in"] += ev.get("tokens_in") or 0
+            tot["tokens_out"] += ev.get("tokens_out") or 0
+            tot["helper_tokens"] = tot.get("helper_tokens", 0) + (ev.get("tokens_in") or 0) + (ev.get("tokens_out") or 0)
         elif kind in ("guard_triggered", "guard_blocked", "guard_recovered"):
             cur["guards"].append({"outcome": kind[6:], "guard": ev.get("guard"), "case": ev.get("case"), "t": t})
         elif kind == "files":
@@ -7993,6 +8006,24 @@ TOOLS.append({"name": "ask_user", "description": "Ask the user one to four quest
                                                "multi": {"type": "boolean", "description": "true when several choices can be picked"}},
                                                "required": ["question", "options"]}}},
               "required": ["questions"]})
+TOOLS.append({"name": "repo_map", "description": "A map of the project's code: its files, most used first, each with the classes, functions "
+              "and methods it defines and their line numbers. Use it first in a project you do not know, instead of reading files "
+              "one by one, then read_file only the parts you need. focus ranks the files for some words (a feature, names); path "
+              "limits it to a folder or shows one whole file.",
+              "properties": {"focus": {"type": "string", "description": "Words or names to rank by (optional)"},
+                             "path": {"type": "string", "description": "A folder or file in the project (optional)"},
+                             "max_chars": {"type": "integer", "description": "How long the map may be (default 6000, at most 20000)"}},
+              "required": []})
+TOOLS.append({"name": "find_symbol", "description": "Where a class, function, method or constant is defined and every place the project "
+              "uses it, with file:line and the line. Use it before renaming or changing what something takes or returns.",
+              "properties": {"name": {"type": "string", "description": "The exact name, such as parse_args or UserService"}},
+              "required": ["name"]})
+TOOLS.append({"name": "delegate", "description": "Hand a self-contained question to a helper agent that works on its own, with a fresh "
+              "context, and returns only its findings: to search widely, read many files, trace how something works or review your "
+              "changes, so that your own context stays small. The helper can list, read and search files and run commands that only "
+              "look; it cannot change anything. Say exactly what to find out and what to report back.",
+              "properties": {"task": {"type": "string", "description": "What to find out, where to look, and what the report must contain"}},
+              "required": ["task"]})
 TOOL_SCHEMAS = [{"type": "function", "function": {
     "name": t["name"], "description": t["description"],
     "parameters": {"type": "object", "properties": {**t["properties"], "progress": PROGRESS_PROPERTY},
@@ -10357,7 +10388,9 @@ TOOL_FUNCS = {"list_files": tool_list_files, "read_file": tool_read_file, "searc
               "write_file": tool_write_file, "replace_in_file": tool_replace_in_file, "run": tool_run,
               "delete_file": tool_delete_file, "save_skill": tool_save_skill, "use_skill": tool_use_skill, "plan": tool_plan,
               "view_page": tool_view_page, "open_preview": tool_open_preview, "save_picture": tool_save_picture,
-              "ask_user": tool_ask_user, "write_document": tool_write_document, "describe_picture": tool_describe_picture}
+              "ask_user": tool_ask_user, "write_document": tool_write_document, "describe_picture": tool_describe_picture,
+              "delegate": lambda run, args: tool_delegate(run, args), "repo_map": lambda run, args: tool_repo_map(run, args),
+              "find_symbol": lambda run, args: tool_find_symbol(run, args)}
 
 
 def tool_enabled(name):
@@ -10369,6 +10402,10 @@ def tool_enabled(name):
         return APP.cfg.get("ask_tool", DEFAULT_CONFIG["ask_tool"])
     if name in ("view_page", "open_preview"):
         return APP.cfg["live_view"]
+    if name == "delegate":
+        return APP.cfg.get("subagents", True)
+    if name in ("repo_map", "find_symbol"):
+        return APP.cfg.get("repo_map", True)
     if name == "write_document":
         return APP.cfg.get("document_tool", DEFAULT_CONFIG["document_tool"])
     if name == "save_picture":
@@ -12141,7 +12178,145 @@ def model_context(model):
     return ctx
 
 
+# Helper agents (2026-12-05, the user's request after comparing harnesses: subagents). The delegate tool runs the same model
+# on a fresh conversation with read-only tools; only its report comes back, so the main run's context stays small. Its
+# tool calls show in the chat inside a helper card (events with "sub"), its tokens count in the card, not in the run.
+SUB_TOOLS = {"list_files", "read_file", "search", "run", "repo_map", "find_symbol"}
+SUB_MAX_TURNS = 20
+SUB_REPORT_SCHEMA = {"type": "function", "function": {"name": "report", "description": "End your work and hand your findings back.",
+                     "parameters": {"type": "object", "properties": {"findings": {"type": "string", "description": "Everything the asker needs: facts with file paths and line numbers, and what you could not find"}},
+                                    "required": ["findings"]}}}
+SUB_PROMPT = ("You are a helper agent working for another agent in the project at {path}. Answer its question by looking at the "
+              "project: list_files, read_file, search, and run for commands that only look (ls, grep, git log, running the tests). "
+              "You cannot change anything. Be quick and thorough; read what you need, not everything. When you know the answer, call "
+              "report once with your findings: concrete facts with file paths and line numbers, short code excerpts where they "
+              "help, and anything you could not find. Write the report in the language of the question.")
+SUB_REPORT_MAX = 8000
+
+
+class SubRun:
+    """A helper agent's run: the parent's folder, model and Stop, its own conversation; events go to the parent marked."""
+
+    def __init__(self, parent, sub_id):
+        self._parent, self.sub_id = parent, sub_id
+        self.session = {"id": f"{parent.session['id']}-sub{sub_id}", "messages": [], "events": [], "effort": parent.session.get("effort")}
+        self.tools_enabled, self.mcp_tools, self.user_tools, self.allowed_tools = True, {}, {}, SUB_TOOLS
+        self.turns, self.tokens_in, self.tokens_out, self.plan_mode, self.plan, self.progress = 0, 0, 0, True, None, None
+
+    def __getattr__(self, name):
+        return getattr(self._parent, name)
+
+    @property
+    def conn(self):                       # the open request is the parent's, so Stop closes it
+        return self._parent.conn
+
+    @conn.setter
+    def conn(self, value):
+        self._parent.conn = value
+
+    def note_progress(self, text):
+        return None
+
+    def emit(self, type_, **data):
+        if type_ in ("token", "thinking") or type_.startswith("guard_"):
+            return
+        if type_ == "usage":
+            self.tokens_in += data.get("prompt_tokens") or 0
+            self.tokens_out += data.get("completion_tokens") or 0
+            self._parent.emit("subagent", id=self.sub_id, state="working", turns=self.turns, tokens_in=self.tokens_in, tokens_out=self.tokens_out)
+            return
+        if type_ == "status":
+            self._parent.emit("status", **{**data, "text": "Helper: " + str(data.get("text") or "")})
+            return
+        self._parent.emit(type_, sub=self.sub_id, **data)
+
+
+def tool_delegate(run, args):
+    task = need_str(args, "task")
+    if isinstance(run, SubRun):
+        return False, "No helpers of helpers", "A helper agent cannot hand work on; do it yourself."
+    count = run.__dict__["helpers"] = run.__dict__.get("helpers", 0) + 1
+    sub_id = f"{count}"
+    sub, started = SubRun(run, sub_id), time.time()
+    cache_save(run, "helper")             # one engine slot: keep the main chat's state to restore after the helper
+    run.emit("subagent", id=sub_id, state="start", task=task[:600])
+    messages = [{"role": "system", "content": SUB_PROMPT.format(path=run.ws["path"])}, {"role": "user", "content": task}]
+    report, reason = None, "finished"
+    try:
+        for turn in range(SUB_MAX_TURNS + 1):
+            if run.stop:
+                raise Stopped()
+            if turn == SUB_MAX_TURNS:
+                messages.append({"role": "user", "content": "Studio note: you have used your steps. Call report now with what you found."})
+            sub.turns += 1
+            result = call_model(sub, messages)
+            calls = result.get("tool_calls") or []
+            messages.append({"role": "assistant", "content": result.get("content") or "", **({"tool_calls": calls} if calls else {})})
+            if not calls:
+                report = (result.get("content") or "").strip()
+                break
+            for tc in calls:
+                name = tc["function"]["name"]
+                try:
+                    cargs = json.loads(tc["function"].get("arguments") or "{}")
+                except ValueError:
+                    cargs = {}
+                if name == "report":
+                    report = str(cargs.get("findings") or "").strip()
+                    messages.append({"role": "tool", "tool_call_id": tc["id"], "content": "Reported."})
+                    continue
+                sub.emit("tool_call", id=f"s{sub_id}-{tc['id']}", name=name, args=clip_args(cargs if isinstance(cargs, dict) else {}))
+                if name not in SUB_TOOLS:
+                    ok, summ, out = False, "Not for a helper", f"A helper agent has only {', '.join(sorted(SUB_TOOLS))} and report."
+                elif name == "run" and not looks_only(str(cargs.get("command") or ""), detect_test_command(run.ws["path"])):
+                    ok, summ, out = False, "Only commands that look", "A helper agent runs only commands that look (ls, cat, grep, git log, the tests); it cannot change anything."
+                else:
+                    ok, summ, out = execute_tool(sub, name, cargs if isinstance(cargs, dict) else {})
+                sub.emit("tool_result", id=f"s{sub_id}-{tc['id']}", name=name, ok=ok, summary=summ, output=str(out)[:4000])
+                messages.append({"role": "tool", "tool_call_id": tc["id"], "content": str(out)[-12000:]})
+            if report is not None:
+                break
+    except ModelError as exc:
+        reason, report = "error", report or f"The helper stopped: {exc}"
+    seconds = round(time.time() - started, 1)
+    report = (report or "The helper ended without findings.")[:SUB_REPORT_MAX]
+    run.emit("subagent", id=sub_id, state="done", reason=reason, turns=sub.turns, tokens_in=sub.tokens_in, tokens_out=sub.tokens_out,
+             seconds=seconds, findings=report[:4000])
+    return (reason == "finished", f"Helper: {sub.turns} steps, {seconds:.0f} s",
+            f"The helper's report ({sub.turns} steps, {sub.tokens_in + sub.tokens_out:,} tokens of its own):\n\n{report}")
+
+
+REPO_INDEX = repomap.RepoIndex()      # parsed files of every folder, kept by size and time
+
+
+def tool_repo_map(run, args):
+    path = args.get("path") if isinstance(args.get("path"), str) else ""
+    if path:
+        full = resolve(run.ws, path)
+        if not os.path.exists(full):
+            raise ApiError(404, "path not found")
+        path = rel_posix(full, run.ws["path"])
+        path = "" if path == "." else path
+    focus = args.get("focus") if isinstance(args.get("focus"), str) else ""
+    limit = to_int(args.get("max_chars"), 6000, 500, 20000)
+    out = REPO_INDEX.map(run.ws["path"], focus=focus[:300], max_chars=limit, path=path)
+    first = out.split("\n", 1)[0]
+    return True, first[:120], out
+
+
+def tool_find_symbol(run, args):
+    name = need_str(args, "name").strip()
+    if not repomap.WORD_RE.fullmatch(name):
+        return False, "Not a name", "Give one name: letters, digits and _ (such as parse_args or UserService)."
+    out = REPO_INDEX.find(run.ws["path"], name)
+    defs = out.count("\n  ") if out.startswith("Definitions") else 0
+    return True, out.split("\n", 1)[0][:120], out
+
+
 def tool_list(run):
+    allowed = getattr(run, "allowed_tools", None)            # a helper agent's few tools (tool_delegate)
+    if allowed is not None:
+        return [t for t in TOOL_SCHEMAS if t["function"]["name"] in allowed] + [SUB_REPORT_SCHEMA]
     return ([t for t in TOOL_SCHEMAS if tool_enabled(t["function"]["name"])
              and not (t["function"]["name"] == "describe_picture" and getattr(run, "vision", False))]   # a model that sees has no need
             + [e["schema"] for e in run.mcp_tools.values()]
@@ -13951,7 +14126,7 @@ NOT_GERUNDS = {"Nothing", "Everything", "Something", "Anything", "During", "Stri
 ANSWER_NOTE = ("Studio note: you only read files, and your finish summary only says what you did (\"{summary}\"), so the user "
                "never sees the answer itself. Call finish again with the full answer in the summary: everything the user asked "
                "for, as you would write it to them. If that one line is the whole answer, send it again as it is.")
-READING_TOOLS = {"list_files", "read_file", "search", "finish", "plan", "use_skill", "describe_picture"}
+READING_TOOLS = {"list_files", "read_file", "search", "finish", "plan", "use_skill", "describe_picture", "delegate", "repo_map", "find_symbol"}
 TEST_RUN_RE = re.compile(r"^(?:python3?\s+-m\s+(?:unittest|pytest)|pytest|npm\s+(?:run\s+)?test|go\s+test|cargo\s+test|make\s+(?:test|check))\b")
 ANSWER_SHORT = 300          # a finish summary up to this long, with no reply text this long in the run, may have left the answer out
 
