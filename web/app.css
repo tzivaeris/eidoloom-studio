@@ -2379,3 +2379,30 @@ html.phone .msrv-form { grid-template-columns: 1fr; }
 .welcome .w-connect { max-width: 440px; padding: 14px 18px; border: 1px solid var(--border-strong); border-radius: 10px; background: var(--bg-elev);
   display: flex; flex-direction: column; align-items: center; gap: 8px; }
 .welcome .w-connect p { margin: 0; }
+
+/* The chat step by step (showTrace) */
+.tr-wrap { padding: 14px 16px 40px; overflow: auto; height: 100%; box-sizing: border-box; display: grid; gap: 12px; align-content: start; }
+.tr-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.tr-head .btn { margin-left: auto; }
+.tr-run { border: 1px solid var(--border); border-radius: 8px; background: var(--bg-2, transparent); }
+.tr-run > summary { cursor: pointer; padding: 10px 12px; display: flex; gap: 8px; align-items: baseline; flex-wrap: wrap; }
+.tr-msg { font-weight: 600; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 60ch; }
+.tr-pill { font-size: 11px; padding: 1px 8px; border-radius: 999px; border: 1px solid currentColor; }
+.tr-pill.ok { color: var(--ok); } .tr-pill.bad { color: var(--err); }
+.tr-body { padding: 0 12px 12px; display: grid; gap: 10px; }
+.tr-stats { display: grid; grid-template-columns: repeat(auto-fill, minmax(120px, 1fr)); gap: 8px; }
+.tr-stat { display: grid; gap: 2px; padding: 6px 8px; border: 1px solid var(--border); border-radius: 6px; }
+.tr-stat small { color: var(--fg-dim); font-size: 11px; } .tr-stat b { font-variant-numeric: tabular-nums; }
+.tr-split-row { display: grid; gap: 4px; }
+.tr-split { display: flex; height: 8px; border-radius: 4px; overflow: hidden; background: var(--border); }
+.tr-m { background: var(--accent); } .tr-t { background: var(--plan); }
+.tr-guards { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
+.tr-sum { margin: 0; color: var(--fg-dim); white-space: pre-wrap; }
+.tr-table { overflow-x: auto; border: 1px solid var(--border); border-radius: 6px; max-height: 60vh; overflow-y: auto; }
+.tr-table table { border-collapse: collapse; width: 100%; font-size: 12.5px; }
+.tr-table td { padding: 4px 8px; border-bottom: 1px solid var(--border); vertical-align: top; }
+.tr-table td.n { white-space: nowrap; font-variant-numeric: tabular-nums; color: var(--fg-dim); }
+.tr-what { min-width: 0; word-break: break-word; } .tr-what code { font-size: 11.5px; }
+.tr-fail td { background: color-mix(in srgb, var(--err) 10%, transparent); }
+.tr-dbar { display: inline-block; height: 6px; border-radius: 3px; vertical-align: middle; }
+.tr-dbar.m { background: var(--accent); } .tr-dbar.t { background: var(--plan); }

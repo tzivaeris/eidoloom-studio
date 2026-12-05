@@ -252,6 +252,12 @@ try {
   await page.waitForFunction(() => [...document.querySelectorAll('.m-tool.has-change')].some(n => n.innerText.includes('Save document')), null, { timeout: 10000 });
   await ended();
   check('and is written as a real .docx', fs.existsSync(path.join(cards, 'report.docx')) && fs.readFileSync(path.join(cards, 'report.docx')).subarray(0, 2).toString() === 'PK');
+  await page.click('#chat-trace');
+  await page.waitForSelector('#pane-preview .tr-run', { timeout: 10000 });
+  const traceText = await page.locator('#pane-preview .tr-run').first().innerText();
+  check('the chat step by step opens as a tab: the run with its requests, tokens and the tool calls', traceText.includes('Model requests') && traceText.includes('Tokens read')
+    && traceText.includes('write_document') && await page.locator('.tab.active').innerText().then(x => x.includes('Steps:')), traceText.slice(0, 300));
+  await page.locator('.tab.active .t-close').click();
   await page.reload(); await page.waitForSelector('#app:not(.hidden)');
   await page.waitForSelector('.m-tool.has-change .diff-row', { state: 'attached', timeout: 8000 }).then(() => check('cards and diffs survive a reload', true)).catch(() => check('cards and diffs survive a reload', false));
   await page.evaluate(() => { const b = document.querySelector('#tg-apply'); if (b.getAttribute('aria-checked') === 'true') b.click(); const c = document.querySelector('#tg-cmd'); if (c.getAttribute('aria-checked') === 'true') c.click(); });

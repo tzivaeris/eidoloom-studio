@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- **Step by step.** The gauge button in a chat's header opens its runs as a tab: time, model requests with tokens read and written, the largest prompt, tool calls with their time and result, the split between model and tool time, the share of thinking, and Studio's checks that acted (`GET /api/agent/session/trajectory`). Every chat event now carries its time (`t`).
 - **Command line and SDK.** `./eidoloom run --model NAME "what to do"` runs the agent on a folder through a private Studio of its own (or a running one with `--url`, its password in `EIDOLOOM_PASSWORD`), with `--json` events and a summary with tokens and seconds, `--goal`, `--yes` for cards that ask, and `--no-guards` for comparisons; `./eidoloom models` lists the models. `eidoloom_sdk.py` does the same from Python, standard library only.
 - **A look before a page is done.** A run that changed a page a server of the project serves, and has not looked at it since at a desktop and a phone width, is asked once to open it with `view_page`, compare it with what was asked and fix what does not match (config `visual_check`).
 - **Libraries from public CDNs.** A page may load scripts, styles and fonts from jsDelivr, unpkg, cdnjs, esm.sh, JSPM, Skypack and Google Fonts, in the Live tab and in `view_page` (config `page_cdns`); before, a page with three.js from a CDN ran in neither.

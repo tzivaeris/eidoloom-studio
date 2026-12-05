@@ -7504,6 +7504,87 @@ EFFORTS = ("none", "low", "medium", "high", "xhigh")
 CODEX_EFFORTS = ("minimal", "low", "medium", "high", "xhigh", "max", "ultra")     # Codex models offer some of these
 
 
+def session_trajectory(session):
+    """Every run of a chat step by step (2026-12-05, the user's request after comparing harnesses): each model request with
+    its tokens and time, each tool call with its time and result, Studio's checks that acted, and totals per run. Events
+    have kept their time ("t") since 0.8.x; older chats get steps and tokens without times."""
+    runs, cur, last_t, open_calls = [], None, None, {}
+
+    def close(ev=None):
+        if cur is None:
+            return
+        cur["end"] = (ev or {}).get("t") or last_t
+        if ev:
+            cur["reason"], cur["summary"] = ev.get("reason"), (ev.get("summary") or "")[:400]
+        tot = cur["totals"]
+        tot["seconds"] = round(cur["end"] - cur["start"], 1) if cur.get("start") and cur.get("end") else None
+        runs.append(cur)
+    for ev in session.get("events") or []:
+        kind, t = ev.get("type"), ev.get("t")
+        if kind == "user":
+            close()
+            cur = {"message": str(ev.get("text") or "")[:300], "start": t, "end": None, "reason": None, "summary": "", "steps": [], "guards": [],
+                   "files": [], "totals": {"requests": 0, "tokens_in": 0, "tokens_out": 0, "context_max": 0, "calls": 0, "failed": 0,
+                                           "model_s": 0.0, "tools_s": 0.0, "thinking_chars": 0, "text_chars": 0}}
+            last_t = t
+            continue
+        if cur is None:
+            continue
+        if cur["start"] is None and t:
+            cur["start"] = last_t = t
+        tot = cur["totals"]
+        if kind == "thinking":
+            tot["thinking_chars"] += len(ev.get("text") or "")
+        elif kind == "token":
+            tot["text_chars"] += len(ev.get("text") or "")
+        elif kind == "usage":
+            took = round(t - last_t, 1) if t and last_t else None
+            cur["steps"].append({"kind": "model", "turn": ev.get("turn"), "tokens_in": ev.get("prompt_tokens") or 0,
+                                 "tokens_out": ev.get("completion_tokens") or 0, "seconds": took, "t": t})
+            cur["window"] = ev.get("context_tokens") or cur.get("window")
+            tot["requests"] += 1
+            tot["tokens_in"] += ev.get("prompt_tokens") or 0
+            tot["tokens_out"] += ev.get("completion_tokens") or 0
+            tot["context_max"] = max(tot["context_max"], ev.get("prompt_tokens") or 0)
+            if took:
+                tot["model_s"] += took
+            last_t = t or last_t
+        elif kind == "tool_call":
+            args = ev.get("args") or {}
+            what = args.get("command") or args.get("path") or args.get("url") or args.get("query") or args.get("port") or ""
+            step = {"kind": "tool", "id": ev.get("id"), "name": ev.get("name"), "what": str(what)[:200], "t": t, "seconds": None, "ok": None, "summary": ""}
+            cur["steps"].append(step)
+            open_calls[ev.get("id")] = step
+            tot["calls"] += 1
+        elif kind == "tool_result":
+            step = open_calls.pop(ev.get("id"), None)
+            if step:
+                step["ok"], step["summary"] = bool(ev.get("ok")), str(ev.get("summary") or "")[:200]
+                if t and step.get("t"):
+                    step["seconds"] = round(t - step["t"], 1)
+                    tot["tools_s"] += step["seconds"]
+                if not ev.get("ok"):
+                    tot["failed"] += 1
+            last_t = t or last_t
+        elif kind in ("guard_triggered", "guard_blocked", "guard_recovered"):
+            cur["guards"].append({"outcome": kind[6:], "guard": ev.get("guard"), "case": ev.get("case"), "t": t})
+        elif kind == "files":
+            cur["files"] = [f.get("path") for f in ev.get("files") or [] if isinstance(f, dict)][:50]
+        elif kind == "done":
+            close(ev)
+            cur = None
+    close()
+    for r in runs:
+        r["totals"]["model_s"] = round(r["totals"]["model_s"], 1)
+        r["totals"]["tools_s"] = round(r["totals"]["tools_s"], 1)
+    return {"id": session.get("id"), "model": session.get("model"), "runs": runs}
+
+
+@route("GET", "/api/agent/session/trajectory")
+def agent_session_trajectory(req):
+    return session_trajectory(load_session(req, req.arg("id")))
+
+
 @route("POST", "/api/agent/session/settings")
 def agent_session_settings(req):
     """A chat's own settings: reasoning effort (none to xhigh, or "" for the gateway's default)."""
@@ -7682,7 +7763,7 @@ class Run:
             data["copy"] = True               # made in the copy: its undo points belong to the copy
         with self.cond:
             self.seq += 1
-            ev = {"type": type_, "seq": self.seq, **data}
+            ev = {"type": type_, "seq": self.seq, "t": round(time.time(), 2), **data}     # t: when, for the run's trajectory
             self._persist(ev)
             self.events.append(ev)
             self.cond.notify_all()
@@ -7692,7 +7773,7 @@ class Run:
         """Emit `done`. The session is saved and the workspace freed before the event becomes visible."""
         with self.cond:
             self.seq += 1
-            ev = {"type": "done", "seq": self.seq, "reason": reason, "turns": self.turns}
+            ev = {"type": "done", "seq": self.seq, "t": round(time.time(), 2), "reason": reason, "turns": self.turns}
             if summary:
                 ev["summary"] = summary
             if self.stuck:
@@ -14986,7 +15067,7 @@ def start_task(task):
     extras = plan_note() if run.plan_mode else ""
     extras += ("This message comes from a scheduled task, and nobody is watching. Whatever needs the user's yes "
                "is answered no at once, so do what you can without it, and end with a short report.\n")
-    session["events"].append({"type": "user", "text": message, "task": task["id"], "mi": len(session["messages"]), **({"plan_mode": True} if run.plan_mode else {})})
+    session["events"].append({"type": "user", "t": round(time.time(), 2), "text": message, "task": task["id"], "mi": len(session["messages"]), **({"plan_mode": True} if run.plan_mode else {})})
     session["messages"].append({"role": "user", "content": extras + USER_EXTRAS_END + message})
     save_session(session)
     with APP.tasks.lock:
@@ -15350,7 +15431,7 @@ def timeskip_start(req):
         APP.runs[run.id] = run
     session["model"] = model
     session["title"] = session.get("title") or message.strip()[:60]
-    session["events"].append({"type": "user", "text": message, "timeskip": jid, "mi": len(session["messages"])})
+    session["events"].append({"type": "user", "t": round(time.time(), 2), "text": message, "timeskip": jid, "mi": len(session["messages"])})
     session["messages"].append({"role": "user", "content": TIMESKIP_NOTE + USER_EXTRAS_END + message})
     save_session(session)
     threading.Thread(target=timeskip_main, args=(run, job), daemon=True).start()
@@ -16753,7 +16834,7 @@ def agent_send(req):
         extras = goal_note(message.strip(), codex=is_codex(model)) + extras
         note_active()             # active_runs.json was written before the goal was set: a restart must know it (resume_goals)
     images = store_images(session["id"], attachments)
-    event = {"type": "user", "text": shown if saved_as else message}
+    event = {"type": "user", "t": round(time.time(), 2), "text": shown if saved_as else message}
     if saved_as:
         event["saved_as"] = saved_as
     if run.plan_mode:

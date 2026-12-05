@@ -6369,6 +6369,14 @@ def test_cli(tmp, gw_port):
         run = studio.send(ws, "Please list the files", "quartz:strata")
         result = run.wait()
         data_dir = studio.data_dir
+        traj = studio.call("GET", f"/api/agent/session/trajectory?id={run.session}")
+        one = (traj.get("runs") or [{}])[-1]
+        steps = one.get("steps") or []
+        check("the chat step by step: each run with its model requests (tokens, time) and tool calls (time, result), and totals",
+              one.get("reason") == "finished" and any(st["kind"] == "model" and st["tokens_out"] > 0 and st["seconds"] is not None for st in steps)
+              and any(st["kind"] == "tool" and st["name"] == "list_files" and st["ok"] is True and st["seconds"] is not None for st in steps)
+              and one["totals"]["requests"] >= 1 and one["totals"]["calls"] >= 1 and one["totals"]["seconds"] is not None
+              and one["message"].startswith("Please list the files"), one)
         check("the SDK runs the same: a private Studio, a run, its summary with tokens", result["reason"] == "finished" and result["tokens_out"] > 0
               and studio.chat(run.session)["model"] == "quartz:strata", result)
     check("and a private Studio's temporary data is removed when it closes", not os.path.exists(data_dir))

@@ -484,6 +484,60 @@ function linkBox(url, note) {
   return el('div', { class: 'link-box' }, el('div', { class: 'link-row' }, input, copy), el('small', { text: note }),
     local ? el('small', { class: 'warn-text', text: 'This link uses localhost, so it only works on this machine. Set "public_url" in the config, or create it from the address other people use.' }) : null);
 }
+/* A chat step by step (GET /api/agent/session/trajectory): each run's time, model requests with their tokens, tool calls
+   with their time and result, Studio's checks that acted. Opens as a tab beside the files. */
+$('#chat-trace').onclick = () => {
+  if (!A.session) { toast('There is no chat to show yet', 'info'); return; }
+  showSection('editor');
+  let t = S.tabs.find(x => x.kind === 'trace' && x.session === A.session);
+  if (!t) { t = { id: E.nextId++, kind: 'trace', session: A.session, name: 'Steps: ' + (($('#sess-title') || {}).textContent || 'this chat').slice(0, 30), path: 'trace:' + A.session }; S.tabs.push(t); }
+  t.data = null;
+  activateTab(t);
+};
+const fmtS = s => s == null ? '–' : s >= 90 ? `${Math.floor(s / 60)} min ${Math.round(s % 60)} s` : `${s < 10 ? s.toFixed(1) : Math.round(s)} s`;
+const fmtK = n => n >= 1e6 ? (n / 1e6).toFixed(2) + 'M' : n >= 1e3 ? (n / 1e3).toFixed(1) + 'K' : String(n || 0);
+async function showTrace(t) {
+  const pane = $('#pane-preview'); showPane('preview');
+  if (!t.data) {
+    pane.replaceChildren(el('div', { class: 'tr-wrap' }, skeleton(4)));
+    try { t.data = await GET('/api/agent/session/trajectory' + qs({ id: t.session })); }
+    catch (e) { pane.replaceChildren(el('div', { class: 'tr-wrap' }, el('p', { class: 'err-text', text: e.message }))); return; }
+    if (S.active !== t) return;
+  }
+  const runs = t.data.runs || [];
+  const head = el('div', { class: 'tr-head' }, el('b', { text: 'Step by step' }), el('span', { class: 'muted', text: ` · ${runs.length} run${runs.length === 1 ? '' : 's'} · ${t.data.model || ''}` }),
+    el('button', { class: 'btn sm', onclick: () => { t.data = null; showTrace(t); } }, 'Refresh'));
+  const cards = runs.slice().reverse().map((r, i) => traceRun(r, i === 0));
+  pane.replaceChildren(el('div', { class: 'tr-wrap' }, head, ...(cards.length ? cards : [el('p', { class: 'muted', text: 'No run in this chat yet.' })])));
+}
+function traceRun(r, open) {
+  const tot = r.totals, ok = r.reason === 'finished' || r.reason === 'answered';
+  const stat = (label, value) => el('div', { class: 'tr-stat' }, el('small', { text: label }), el('b', { text: value }));
+  const busy = (tot.model_s || 0) + (tot.tools_s || 0);
+  const bar = busy ? el('div', { class: 'tr-split', title: `model ${fmtS(tot.model_s)} · tools ${fmtS(tot.tools_s)}` },
+    el('span', { class: 'tr-m', style: `width:${100 * tot.model_s / busy}%` }), el('span', { class: 'tr-t', style: `width:${100 * tot.tools_s / busy}%` })) : null;
+  const guards = {};
+  for (const g of r.guards) { const k = `${g.guard} · ${g.case}`; guards[k] = (guards[k] || 0) + 1; }
+  const maxS = Math.max(1, ...r.steps.map(s => s.seconds || 0));
+  const rows = r.steps.map((s, i) => el('tr', { class: s.kind === 'tool' && s.ok === false ? 'tr-fail' : '' },
+    el('td', { class: 'n', text: String(i + 1) }),
+    el('td', { html: ico(s.kind === 'model' ? 'brain' : 'plug', 13) }),
+    el('td', { class: 'tr-what' }, s.kind === 'model' ? el('span', { text: `model · turn ${s.turn ?? ''}` }) : el('span', {}, el('b', { text: s.name }), ' ', el('code', { text: s.what || '' }), s.summary ? el('small', { class: 'muted', text: ' · ' + s.summary }) : null)),
+    el('td', { class: 'n', text: s.kind === 'model' ? `${fmtK(s.tokens_in)} → ${fmtK(s.tokens_out)}` : (s.ok === false ? 'failed' : '') }),
+    el('td', { class: 'n tr-dur' }, el('span', { class: 'tr-dbar ' + (s.kind === 'model' ? 'm' : 't'), style: `width:${s.seconds ? Math.max(2, 60 * s.seconds / maxS) : 0}px` }), ' ', fmtS(s.seconds))));
+  const body = el('div', { class: 'tr-body' },
+    el('div', { class: 'tr-stats' }, stat('Time', fmtS(tot.seconds)), stat('Model requests', String(tot.requests)), stat('Tokens read', fmtK(tot.tokens_in)),
+      stat('Tokens written', fmtK(tot.tokens_out)), stat('Largest prompt', fmtK(tot.context_max)), stat('Tool calls', `${tot.calls}${tot.failed ? ` (${tot.failed} failed)` : ''}`),
+      stat('Thinking', tot.thinking_chars + tot.text_chars ? Math.round(100 * tot.thinking_chars / (tot.thinking_chars + tot.text_chars)) + '% of text' : '–')),
+    bar ? el('div', { class: 'tr-split-row' }, bar, el('small', { class: 'muted', text: `model ${fmtS(tot.model_s)} · tools ${fmtS(tot.tools_s)}` })) : el('small', { class: 'muted', text: 'Times are kept from Studio 0.8.1 on; this run has tokens and steps only.' }),
+    Object.keys(guards).length ? el('div', { class: 'tr-guards' }, el('small', { class: 'muted', text: "Studio's checks: " }),
+      ...Object.entries(guards).map(([k, n]) => el('span', { class: 'chip', text: n > 1 ? `${k} ×${n}` : k }))) : null,
+    r.summary ? el('p', { class: 'tr-sum', text: r.summary }) : null,
+    el('div', { class: 'tr-table' }, el('table', {}, el('tbody', {}, ...rows))));
+  return el('details', { class: 'tr-run', ...(open ? { open: '' } : {}) },
+    el('summary', {}, el('span', { class: 'tr-pill ' + (ok ? 'ok' : 'bad'), text: r.reason || 'working' }), el('span', { class: 'tr-msg', text: r.message }),
+      el('small', { class: 'muted', text: ` ${fmtS(tot.seconds)} · ${tot.requests} requests · ${fmtK(tot.tokens_in)} read · ${fmtK(tot.tokens_out)} written` })), body);
+}
 $('#chat-export').onclick = () => {
   if (!A.session) { toast('There is no chat to export yet', 'info'); return; }
   const link = el('a', { href: '/api/agent/session/export' + qs({ id: A.session }), download: '' });
@@ -5427,6 +5481,7 @@ async function activateTab(t) {
   else if (t.kind === 'browser') showBrowser(t);
   else if (t.kind === 'image') showImage(t);
   else if (t.kind === 'comfy') showComfy(t);
+  else if (t.kind === 'trace') showTrace(t);
   updateStatusPos(); updateCtxLabel(); saveTabs();
 }
 
@@ -5794,7 +5849,7 @@ function imageViewer(t, src, name, label, extra = []) {
 
 function diffTabFor(approvalId) { return S.tabs.find(x => x.kind === 'diff' && x.approvalId === approvalId); }
 
-function tabLabel(t) { return t.kind === 'diff' ? 'Proposed: ' + basename(t.path) : t.kind === 'browser' ? 'Browser' : t.kind === 'live' ? `Live :${t.port}` : t.kind === 'image' || t.kind === 'comfy' ? t.name : basename(t.path); }
+function tabLabel(t) { return t.kind === 'diff' ? 'Proposed: ' + basename(t.path) : t.kind === 'browser' ? 'Browser' : t.kind === 'live' ? `Live :${t.port}` : t.kind === 'image' || t.kind === 'comfy' || t.kind === 'trace' ? t.name : basename(t.path); }
 function renderTabs() {
   const box = $('#tabs'); box.replaceChildren();
   const counts = {}; for (const t of S.tabs) counts[tabLabel(t)] = (counts[tabLabel(t)] || 0) + 1;
@@ -5807,7 +5862,7 @@ function renderTabs() {
       class: 'tab' + (t === S.active ? ' active' : '') + (t.dirty ? ' dirty' : '') + (t.kind === 'diff' ? ' diff' : ''), role: 'tab', title: t.kind === 'diff' ? 'Proposed change: ' + t.path : t.kind === 'live' ? `Server on port ${t.port}, inside Studio` : t.path,
       onclick: () => { if (n._dragged) return; if (S.active !== t) activateTab(t); else if (t.model && E.ed) E.ed.focus(); },
       onauxclick: e => { if (e.button === 1) { e.preventDefault(); closeTab(t); } },
-    }, el('span', { class: 't-ico', html: t.kind === 'diff' ? ico('diff', 14, 'style="color:#e2b04a"') : t.kind === 'live' ? ico('globe', 14, 'style="color:var(--plan)"') : t.kind === 'browser' ? ico('globe', 14, 'style="color:var(--srv-browser)"') : t.kind === 'image' ? ico('image', 14, 'style="color:var(--plan)"') : t.kind === 'comfy' ? ico('layers', 14, 'style="color:var(--plan)"') : fileIco(t.path, 14) }), lab, close);
+    }, el('span', { class: 't-ico', html: t.kind === 'diff' ? ico('diff', 14, 'style="color:#e2b04a"') : t.kind === 'live' ? ico('globe', 14, 'style="color:var(--plan)"') : t.kind === 'browser' ? ico('globe', 14, 'style="color:var(--srv-browser)"') : t.kind === 'image' ? ico('image', 14, 'style="color:var(--plan)"') : t.kind === 'comfy' ? ico('layers', 14, 'style="color:var(--plan)"') : t.kind === 'trace' ? ico('gauge', 14, 'style="color:var(--plan)"') : fileIco(t.path, 14) }), lab, close);
     t.tabEl = n; box.append(n); tabDrag(n, t);
     if (t === S.active) setTimeout(() => n.scrollIntoView({ block: 'nearest', inline: 'nearest' }), 0);
   }
@@ -5929,7 +5984,7 @@ async function closeTab(t, { force = false } = {}) {
   const i = S.tabs.indexOf(t); if (i < 0) return true;
   S.tabs.splice(i, 1);
   if (t.origModel && E.diffEd) { try { E.diffEd.setModel(null); } catch { /* ignore */ } }
-  if (t.kind === 'live' || t.kind === 'image' || t.kind === 'comfy' || t.kind === 'browser') $('#pane-preview').replaceChildren();      // the page stops running with its tab
+  if (t.kind === 'live' || t.kind === 'image' || t.kind === 'comfy' || t.kind === 'browser' || t.kind === 'trace') $('#pane-preview').replaceChildren();      // the page stops running with its tab
   if (t.kind === 'browser') { t.closed = true; if (t.held) POST('/api/browser/hold', { hold: false }).catch(() => {}); }
   if (t.kind === 'comfy') clearTimeout(t.timer);
   if (t.tl) clearTimeout(t.tl.timer);
