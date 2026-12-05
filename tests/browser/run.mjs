@@ -1306,7 +1306,7 @@ z.close()`, bigXlsx]);
     check('the address bar opens other paths', (await live.locator('body').innerText()).includes('"/api/echo?from=bar"'));
     await send(`Please view page ${livePort} /`);
     await page.waitForSelector('.m-page', { timeout: 60000 });
-    const cardText = await page.locator('.m-page').innerText();
+    const cardText = await page.locator('.m-page:not(.m-opened)').first().innerText();     // a run that served a page opens the Live tab at its end too (0.8.0)
     check('a view_page call shows as a card with the title and status', cardText.includes('Live test app') && cardText.includes('HTTP 200') && cardText.includes(`localhost:${livePort}/`), cardText);
     await page.waitForFunction(() => { const i = document.querySelector('.m-page img'); return i && i.complete && i.naturalWidth > 0; }, null, { timeout: 15000 }).then(() => check('with the screenshot the model saw', true)).catch(() => check('with the screenshot the model saw', false));
     check('the plain tool row stays for its result', await page.locator('.m-tool[data-name="view_page"]').count() === 1);
@@ -1342,12 +1342,13 @@ z.close()`, bigXlsx]);
     check('the card opens the page in the Live tab', (await page.locator('.tab.active').innerText()).includes(`Live :${livePort}`) && await page.locator('.tab:has-text("Live :")').count() === 1);
     if (process.env.STUDIO_SHOTS) await page.screenshot({ path: path.join(process.env.STUDIO_SHOTS, 'live.png') });
     await page.locator('.tab.active .t-close').click();
+    const openedBefore = await page.locator('.m-opened').count();
     await send(`Please open preview ${livePort}`);
-    await page.waitForSelector('.m-opened', { timeout: 30000 });
+    await page.waitForFunction(n => document.querySelectorAll('.m-opened').length > n, openedBefore, { timeout: 30000 });
     await page.waitForSelector('#pane-preview .live-bar', { timeout: 10000 });
-    check('when the model opens a preview, the Live tab opens for the user', (await page.locator('.tab.active').innerText()).includes(`Live :${livePort}`) && (await page.locator('.m-opened').innerText()).includes(`localhost:${livePort}/`));
+    check('when the model opens a preview, the Live tab opens for the user', (await page.locator('.tab.active').innerText()).includes(`Live :${livePort}`) && (await page.locator('.m-opened').last().innerText()).includes(`localhost:${livePort}/`));
     await page.locator('.tab.active .t-close').click();
-    await page.locator('.m-opened button').click();
+    await page.locator('.m-opened button').last().click();     // the earlier view_page run opened the Live tab at its end too
     await page.waitForSelector('#pane-preview .live-bar');
     check('and its card opens it again', (await page.locator('.tab.active').innerText()).includes(`Live :${livePort}`));
     await page.locator('.tab.active .t-close').click();

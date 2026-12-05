@@ -218,7 +218,7 @@ function dialog({ title, body, buttons, input, small = true }) {
   });
 }
 async function confirmBox(title, text, okLabel = 'OK', danger = false) {
-  return (await dialog({ title, body: text, buttons: [{ label: 'Cancel', value: false }, { label: okLabel, value: true, kind: danger ? 'danger' : 'primary' }] })) === true;
+  return (await dialog({ title, body: text, buttons: [{ label: 'Cancel', value: false }, { label: okLabel, value: true, kind: danger ? 'primary danger' : 'primary' }] })) === true;
 }
 async function promptBox(title, value = '', placeholder = '') {
   const r = await dialog({ title, input: { value, placeholder }, buttons: [{ label: 'Cancel', value: false }, { label: 'OK', value: 'ok', kind: 'primary' }] });

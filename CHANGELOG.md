@@ -1,7 +1,11 @@
 # Changelog
 
-## Unreleased
+## 0.8.0 (2026-12-05)
 
+- **Starting a model server shows its progress.** Start, or a chat that needs the server, shows a bar with the step read from llama-server's log (loading the model, reading the weights, the picture encoder, the context) and the time against its last start, in Models and in the chat; Stop shows its own bar, and Cancel ends a start under way.
+- **Studio's own Strata or PolyStrata frees the card from model servers it started.** Before, a PolyStrata update's model check could not load its model while a llama-server started from Models held the graphics card.
+- **Updates and a model that does not load.** An update whose model cannot load for the check before it changes nothing and says why; one that cannot load after it says the model is unchecked, instead of "passed 0 of 1, as before".
+- **A run's own processes.** Ending a process the run started no longer asks as if it were someone else's, even when no command's look afterwards had seen it (the run's id travels with it).
 - **Removing a model server.** Remove asks first and says what happens, stops a server Studio started, and keeps the server under Recently removed, where Restore brings it back as it was (its key and start command too) and Forget drops it for good. Danger confirmations now show their button in red, as they were meant to.
 - **Model servers Studio starts.** A server in More model servers can have a start command (such as the script that runs a llama-server). Studio starts it when a chat picks one of its models, freeing the graphics card first (an idle Strata through the Manager, Ollama's loaded models, the idle tool engines), stops it when another local model needs the card or after 15 minutes unused (`model_server_idle_minutes`), and keeps its models in the picker while it is stopped. Start and Stop buttons do the same by hand.
 - **The agent sees its pages.** After a change to a page a server of the project serves, Studio's page check also sends a model that can see the screenshot (at most every two minutes); the browser tools on an address of this machine run `view_page` instead of failing; a command that sets up its own browser for screenshots (Playwright, Puppeteer, headless Firefox) is pointed to `view_page` once; and a run that served a page without showing it opens the Live tab on it when it ends. In the Reddit castle test Qwen4 never used `view_page`: it installed its own Playwright and looked at its screenshots through Blender's tools.
