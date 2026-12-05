@@ -1313,11 +1313,19 @@ def extra_ensure(run):
         extra_start(server, run)
         EXTRA_PROCS.get(server["url"], {})["used"] = time.time()
         return
-    if is_codex(run.model) or not EXTRA_PROCS:
+    if is_codex(run.model):
         return
-    for other in extra_model_servers():
+    stop_extra_servers(run)
+
+
+def stop_extra_servers(run=None):
+    """Stops the model servers Studio started that no run uses, so another local model has the graphics card. Also
+    before Studio starts its own Strata or PolyStrata (strata_ensure): on 2026-12-05 the model check of a PolyStrata
+    update could not load Inkling ("no VRAM for the dense weights") while qwen4-vision, started from Models, held it."""
+    for other in extra_model_servers() if EXTRA_PROCS else []:
         if extra_running(other) and not extra_in_use(other, run):
-            run.emit("status", text=f"Stopping the model server {other['name']} so {run.model} has the graphics card…")
+            if run is not None and hasattr(run, "emit"):
+                run.emit("status", text=f"Stopping the model server {other['name']} so {getattr(run, 'model', 'the model')} has the graphics card…")
             extra_stop(other)
 
 
@@ -3575,6 +3583,7 @@ def strata_ensure(run):
             if run:
                 run.emit("status", text=f"Switching Strata from {st.get('model')} to {run.model}…")
             strata_stop()
+        stop_extra_servers(run)
         if APP.cfg.get("local_free_card", True) and free_tool_memory(wait_s=30, min_held=COMFY_HELD_LIMIT) and run:
             run.emit("status", text=f"Freed the card's memory from the tools before loading {run.model}…")
         strata_start(run.model, run)

@@ -534,6 +534,13 @@ class Updates:
         if not model:
             return update()
         before = self.run_model_check(model)
+        tests = before.get("tests") or {}
+        if tests and all(t.get("status") == "SKIPPED" for t in tests.values()):
+            # The model did not even load (2026-12-05: another model server held the graphics card): there is nothing to
+            # compare the new version with, so nothing is changed.
+            why = next((t.get("reason") for t in tests.values() if t.get("reason")), "it did not load")
+            raise Fail(f"{model} could not be checked before the update ({why}); nothing was changed. Free the graphics card "
+                       "(stop other model servers) and try again")
         message = update()
         after = self.run_model_check(model)
         broken = [] if before.get("error") else self.broken(before, after)

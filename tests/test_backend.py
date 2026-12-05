@@ -4061,6 +4061,14 @@ def test_updates(tmp):
     mc.start("fake-model")
     mc_finish()
     check("with model checks off, an update runs no tests", len(runs) == before_runs and mc.info("fake-model")["fake_version"] == "3.1")
+    mc.state["settings"]["model_checks"] = True
+    results["before"] = {"tests": {"2": {"status": "SKIPPED", "reason": "model did not load"}}}
+    runs.clear()
+    mc.start("fake-model")
+    job = mc_finish()
+    check("a model that does not even load before the update leaves everything as it is (nothing to compare with)",
+          not job["ok"] and "could not be checked before the update (model did not load)" in job["message"] and "nothing was changed" in job["message"]
+          and mc.info("fake-model")["fake_version"] == "3.1" and len(runs) == 1, job)
     results["before"] = {"tests": {"2": {"status": "PASS"}, "19": {"status": "FAIL"}}}
     runs.clear()
     mc.start_check("m:a")
