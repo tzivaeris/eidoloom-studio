@@ -6916,10 +6916,10 @@ function shortArgs(name, args) {
   else s = JSON.stringify(args);
   return String(s).replace(/\s+/g, ' ').slice(0, 160);
 }
-const TOOL_ICO = { ask_user: 'help', list_files: 'folder', read_file: 'file', search: 'search', write_file: 'edit', replace_in_file: 'edit', delete_file: 'trash', run: 'terminal', finish: 'flag', save_skill: 'skill', use_skill: 'skill', plan: 'list', view_page: 'globe', open_preview: 'globe', write_document: 'sheet', describe_picture: 'image', save_picture: 'image', delegate: 'users', repo_map: 'list', find_symbol: 'search' };
+const TOOL_ICO = { ask_user: 'help', list_files: 'folder', read_file: 'file', search: 'search', write_file: 'edit', replace_in_file: 'edit', delete_file: 'trash', run: 'terminal', finish: 'flag', save_skill: 'skill', use_skill: 'skill', plan: 'list', view_page: 'globe', open_preview: 'globe', write_document: 'sheet', describe_picture: 'image', save_picture: 'image', delegate: 'users', repo_map: 'list', find_symbol: 'search', rename_symbol: 'edit' };
 // Tools whose own card says what is going on, so the status line keeps the plan's step instead.
 const QUIET_TOOLS = new Set(['ask_user', 'finish', 'plan']);
-const TOOL_LABEL = { ask_user: 'Question', list_files: 'List files', read_file: 'Read', search: 'Search', write_file: 'Write', replace_in_file: 'Edit', delete_file: 'Delete', run: 'Run command', finish: 'Finish', save_skill: 'Save skill', use_skill: 'Use skill', plan: 'Plan', view_page: 'View page', open_preview: 'Open preview', write_document: 'Document', describe_picture: 'Describe picture', save_picture: 'Save picture', delegate: 'Helper', repo_map: 'Code map', find_symbol: 'Find symbol' };
+const TOOL_LABEL = { ask_user: 'Question', list_files: 'List files', read_file: 'Read', search: 'Search', write_file: 'Write', replace_in_file: 'Edit', delete_file: 'Delete', run: 'Run command', finish: 'Finish', save_skill: 'Save skill', use_skill: 'Use skill', plan: 'Plan', view_page: 'View page', open_preview: 'Open preview', write_document: 'Document', describe_picture: 'Describe picture', save_picture: 'Save picture', delegate: 'Helper', repo_map: 'Code map', find_symbol: 'Find symbol', rename_symbol: 'Rename' };
 function userToolLabel(name) { const m = /^user__(.+)$/.exec(name || ''); return m ? 'Your tool · ' + m[1] : null; }
 // Each tool server's look in the chat: an icon and a colour token (per theme in app.css), by its name, then by words in
 // it, else a colour picked from its name so every server keeps its own.

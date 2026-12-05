@@ -6423,6 +6423,46 @@ def test_cli(tmp, gw_port):
         check("find_symbol: definitions (the function and the method) and every use with file:line",
               "Definitions of greet:" in out and "pkg/greeting.py:6: def greet(name)" in out and "(in Greeter)" in out
               and "main.py:1: from pkg.greeting import greet" in out and "web.js:2:" in out, out[-700:])
+        import lsp as lsp_mod
+        if lsp_mod.server_command("python", "~/.local/opt/lsp"):
+            os.makedirs(os.path.join(folder, "lsp"), exist_ok=True)
+            open(os.path.join(folder, "lsp", "app.py"), "w").write("def add(a: int, b: int) -> int:\n    return a + b\n")
+            open(os.path.join(folder, "lsp", "use.py"), "w").write("from app import add\n\nprint(add(3, 4))\n")
+            open(os.path.join(folder, "lsp", "cart.py"), "w").write("class Cart:\n    def add(self, item):\n        return item\n\n\nCart().add(1)\n")
+            levents = []
+            lres = studio.send(ws, "Please use the language server", "quartz:strata").wait(on_event=levents.append)
+            parts = lres["summary"].split("=====")[1:]
+            check("rename_symbol refuses a new name that is not one name", "must each be one name" in lres["summary"].split("=====")[0], lres["summary"][:300])
+            check("after an edit, pyright's new errors go back with the result (a wrong call, an unknown name), not what is not installed",
+                  len(parts) >= 3 and "with pyright: this edit brought 2 new errors" in parts[0] and "line 5: Expected 2 positional arguments" in parts[0]
+                  and '"missing_name" is not defined' in parts[0], parts[0][-600:])
+            check("find_symbol through pyright: the function's real uses, not Cart.add with the same name",
+                  len(parts) >= 3 and "from pyright" in parts[1] and "lsp/use.py:3: print(add(3, 4))" in parts[1] and "cart.py" not in parts[1], parts[1][:600] if len(parts) > 1 else parts)
+            check("rename_symbol renames the function and its uses in every file through edit cards, and leaves Cart.add alone",
+                  "def plus(a: int, b: int)" in open(os.path.join(folder, "lsp", "app.py")).read()
+                  and open(os.path.join(folder, "lsp", "use.py")).read() == "from app import plus\n\nprint(plus(3, 4))\n"
+                  and "def add(self, item)" in open(os.path.join(folder, "lsp", "cart.py")).read() and any(e.get("type") == "tool_result" and e.get("summary") == "Renamed add → plus in 2 of 2 files" for e in levents)
+                  and sum(1 for e in levents if e.get("type") == "file_changed") >= 3, [e.get("summary") for e in levents if e.get("type") == "tool_result"])
+        else:
+            skip("language servers (pyright) after edits, find_symbol and rename_symbol", "pyright is not installed in ~/.local/opt/lsp")
+        if lsp_mod.server_command("typescript", "~/.local/opt/lsp"):
+            ts_dir = os.path.join(folder, "tsproj")
+            os.makedirs(ts_dir, exist_ok=True)
+            open(os.path.join(ts_dir, "g.ts"), "w").write('export function greet(name: string): string {\n  return "hi " + name;\n}\n')
+            open(os.path.join(ts_dir, "m.ts"), "w").write('import { greet } from "./g";\ngreet("y");\n')
+            pool = lsp_mod.LspPool("~/.local/opt/lsp")
+            try:
+                old = open(os.path.join(ts_dir, "m.ts")).read()
+                errs = pool.edit_errors(ts_dir, "m.ts", old, old.replace('greet("y")', "greet(5)"))
+                refs = pool.references(ts_dir, "g.ts", 1, 17, word="greet") or []
+                ren = pool.rename(ts_dir, "g.ts", 1, 17, "hello", word="greet") or {}
+            finally:
+                pool.stop_all()
+            check("typescript-language-server: a new type error after an edit, uses in files a project without tsconfig.json has not opened, a rename",
+                  errs and "not assignable to parameter of type 'string'" in errs[0][1] and {os.path.basename(p) for p, _, _ in refs} == {"g.ts", "m.ts"}
+                  and lsp_mod.apply_text_edits(old, ren.get(os.path.join(ts_dir, "m.ts"), [])) == 'import { hello } from "./g";\nhello("y");\n', (errs, refs, ren))
+        else:
+            skip("typescript-language-server after edits and for uses", "it is not installed in ~/.local/opt/lsp")
         srun = studio.send(ws, "Please delegate to a helper, silent", "quartz:strata")
         sres = srun.wait()
         check("a helper that ends with plain text instead of report still hands that text back", sres["reason"] == "finished"

@@ -175,6 +175,14 @@ def plan(req):
         if "silent" in user_text:
             return "", "The project has a README.md.", None
         return "", "", ("report", {"findings": f"Found README.md at the top. Tools I had: {', '.join(sorted(names))}."})
+    if "language server" in user_text.lower():
+        steps = [("rename_symbol", {"name": "add", "new_name": "two words", "path": "lsp/app.py"}),
+                 ("write_file", {"path": "lsp/app.py", "content": "def add(a: int, b: int) -> int:\n    return a + b\n\n\nprint(add(1, 2, 3))\nprint(missing_name)\n"}),
+                 ("find_symbol", {"name": "add", "path": "lsp/app.py"}),
+                 ("rename_symbol", {"name": "add", "new_name": "plus", "path": "lsp/app.py"})]
+        if tools_seen < len(steps):
+            return "", "", steps[tools_seen]
+        return "", "Done.", ("finish", {"summary": "LSP:\n" + "\n=====\n".join(str(m.get("content", "")) for m in messages if m["role"] == "tool")})
     if "map the code" in user_text.lower():
         if tools_seen == 0:
             return "", "", ("repo_map", {"focus": "greeting"})

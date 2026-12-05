@@ -44,6 +44,7 @@ import tempfile
 import sys
 import tarfile
 import repomap
+import lsp
 import termios
 import sqlite3
 import threading
@@ -129,6 +130,8 @@ DEFAULT_CONFIG = {
     "timeskip_max_mb": 2048,      # Time-skip copies the folder; larger folders are refused                # scheduled agent runs and /loop, run by the server while nobody watches        # /goal: how many times a run is sent back to its goal before it stops to ask
     "turn_guard": True,           # a run going in circles (failing calls, plans rewritten, the same call again) gets a note, then stops
     "page_check": True,           # after the agent changes a page (.html/.js/.css) a local server serves, Studio opens it and reports its errors
+    "lsp": True,                  # language servers (pyright, typescript-language-server) for errors after edits, uses and renames
+    "lsp_dir": "~/.local/opt/lsp",  # where Tools & setup installs them (npm); servers on PATH are used too
     "repo_map": True,             # the repo_map and find_symbol tools: the project's definitions, ranked, and a name's definitions and uses
     "subagents": True,            # the delegate tool: a helper agent with read-only tools answers a question on its own context
     "visual_check": True,         # a run that changed a page it serves looks at it (view_page, desktop and phone) before it ends
@@ -8015,9 +8018,20 @@ TOOLS.append({"name": "repo_map", "description": "A map of the project's code: i
                              "max_chars": {"type": "integer", "description": "How long the map may be (default 6000, at most 20000)"}},
               "required": []})
 TOOLS.append({"name": "find_symbol", "description": "Where a class, function, method or constant is defined and every place the project "
-              "uses it, with file:line and the line. Use it before renaming or changing what something takes or returns.",
-              "properties": {"name": {"type": "string", "description": "The exact name, such as parse_args or UserService"}},
+              "uses it, with file:line and the line. Use it before renaming or changing what something takes or returns. For Python, "
+              "JavaScript and TypeScript a language server finds the real uses (not other things with the same name); give path and "
+              "line of one place the name appears when several things share it.",
+              "properties": {"name": {"type": "string", "description": "The exact name, such as parse_args or UserService"},
+                             "path": {"type": "string", "description": "A file where the name appears (optional)"},
+                             "line": {"type": "integer", "description": "A line of that file where it appears (optional)"}},
               "required": ["name"]})
+TOOLS.append({"name": "rename_symbol", "description": "Rename a variable, function, class or method everywhere it is used, through the "
+              "language's own analyser (Python, JavaScript, TypeScript), so other things with the same name are left alone. Each "
+              "changed file is an edit like replace_in_file. Give path and line of one place the name appears.",
+              "properties": {"name": {"type": "string"}, "new_name": {"type": "string"},
+                             "path": {"type": "string", "description": "A file where the name appears"},
+                             "line": {"type": "integer", "description": "A line of that file where it appears (optional when the file defines it)"}},
+              "required": ["name", "new_name", "path"]})
 TOOLS.append({"name": "delegate", "description": "Hand a self-contained question to a helper agent that works on its own, with a fresh "
               "context, and returns only its findings: to search widely, read many files, trace how something works or review your "
               "changes, so that your own context stays small. The helper can list, read and search files and run commands that only "
@@ -9076,7 +9090,7 @@ def tool_write_file(run, args):
     path = resolve(run.ws, rel)
     refuse_git_folder(rel_posix(path, run.ws["path"]))
     old = current_text(path)
-    return with_spelling_note(run, with_docstring_note(run, with_check_note(with_mixed_note(apply_edit(run, rel_posix(path, run.ws["path"]), path, old, content), rel, content, old, run), rel, path, old, run),
+    return with_spelling_note(run, with_docstring_note(run, with_lsp_note(with_check_note(with_mixed_note(apply_edit(run, rel_posix(path, run.ws["path"]), path, old, content), rel, content, old, run), rel, path, old, run), path, old, run),
                                                        rel, path, old), rel, path, old)
 
 
@@ -9190,6 +9204,63 @@ def with_check_note(result, rel, path, old, run=None):
     where = f" on line {line}{shown}" if line else ""
     guard_event(run, "triggered", "edit_checks", "broken_file", path=rel, line=line or None)
     return ok, summary, text + f"\nStudio checked {rel}: it no longer parses{where}: {msg}. Fix this before going on."
+
+
+# Language servers (2026-12-05, the user's request after comparing harnesses: real LSP). They read the project and may load
+# code it names (tsserver plugins, a virtualenv's Python), so only for folders whose commands already run on this machine.
+LSP_POOL = None
+LSP_NOTES_MAX = 12
+LSP_SHOWN = 8
+
+
+def lsp_pool():
+    global LSP_POOL
+    if LSP_POOL is None:
+        LSP_POOL = lsp.LspPool(APP.cfg.get("lsp_dir") or "~/.local/opt/lsp")
+    return LSP_POOL
+
+
+def lsp_here(run, rel=None):
+    """The pool when a language server may run for this run's folder (and file), else None."""
+    ws = getattr(run, "ws", None)
+    if not APP.cfg.get("lsp", True) or not ws or ws.get("helper") or sandboxed(ws):
+        return None
+    pool = lsp_pool()
+    if rel is not None:
+        language = lsp.LANGS.get(os.path.splitext(rel)[1].lower())
+        if not language or not pool.available(language):
+            return None
+    elif not pool.available():
+        return None
+    return pool
+
+
+def with_lsp_note(result, path, old, run):
+    """An applied edit's result, with the errors the language server finds that the file did not have before."""
+    ok, summary, text = result
+    if not ok or run is None or summary == "No changes" or not os.path.isfile(path) or getattr(run, "lsp_notes", 0) >= LSP_NOTES_MAX:
+        return result
+    rel = rel_posix(path, run.ws["path"])
+    pool = lsp_here(run, rel)
+    new = current_text(path) or ""
+    if not pool or "it no longer parses" in text or (old is not None and file_problem(rel, old)) or file_problem(rel, new):
+        return result                    # a file that does not parse is the syntax check's, before the edit or after it
+    try:
+        found = pool.edit_errors(run.ws["path"], rel, old, new)
+    except (lsp.LspError, OSError) as exc:
+        print(f"lsp: {rel}: {exc}", flush=True)
+        return result
+    if not found:
+        return result
+    run.lsp_notes = getattr(run, "lsp_notes", 0) + 1
+    name = pool.name_of(lsp.LANGS[os.path.splitext(rel)[1].lower()])
+    guard_event(run, "triggered", "lsp", "new_errors", path=rel, errors=len(found), lapse=False)
+    lines = (current_text(path) or "").splitlines()
+    shown = "\n".join(f"  line {line}: {msg}" + (f"   `{lines[line - 1].strip()[:120]}`" if 0 < line <= len(lines) else "")
+                      for line, msg in found[:LSP_SHOWN])
+    more = f"\n  … {len(found) - LSP_SHOWN} more" if len(found) > LSP_SHOWN else ""
+    return ok, summary, text + (f"\nStudio checked {rel} with {name}: this edit brought {len(found)} new error{'s' if len(found) != 1 else ''}"
+                                f"{' (the file is new)' if old is None else ''}:\n{shown}{more}\nFix them unless they are expected.")
 
 
 # Rules the user gave earlier in the chat, checked by Studio where it can (config `rule_checks`, 2026-11-26): the long Greek
@@ -9723,8 +9794,8 @@ def tool_replace_in_file(run, args):
         raise ApiError(400, "old_text was not found (0 matches); read the file and copy the text exactly")
     if count > 1:
         raise ApiError(400, f"old_text matches {count} times; include more surrounding context to make it unique")
-    return with_spelling_note(run, with_docstring_note(run, with_check_note(with_mixed_note(apply_edit(run, rel_posix(path, run.ws["path"]), path, text, text.replace(old_text, new_text, 1)),
-                                                                                            rel, new_text, old_text, run), rel, path, text, run), rel, path, text), rel, path, text)
+    return with_spelling_note(run, with_docstring_note(run, with_lsp_note(with_check_note(with_mixed_note(apply_edit(run, rel_posix(path, run.ws["path"]), path, text, text.replace(old_text, new_text, 1)),
+                                                                                            rel, new_text, old_text, run), rel, path, text, run), path, text, run), rel, path, text), rel, path, text)
 
 
 WRITING_COMMAND_RE = re.compile(r">|\b(sed\s+-i|tee|mv|cp|rm|mkdir|touch|patch|git\s+apply|npm\s+(install|i)\b|pip\s+install)")
@@ -10419,7 +10490,7 @@ TOOL_FUNCS = {"list_files": tool_list_files, "read_file": tool_read_file, "searc
               "view_page": tool_view_page, "open_preview": tool_open_preview, "save_picture": tool_save_picture,
               "ask_user": tool_ask_user, "write_document": tool_write_document, "describe_picture": tool_describe_picture,
               "delegate": lambda run, args: tool_delegate(run, args), "repo_map": lambda run, args: tool_repo_map(run, args),
-              "find_symbol": lambda run, args: tool_find_symbol(run, args)}
+              "find_symbol": lambda run, args: tool_find_symbol(run, args), "rename_symbol": lambda run, args: tool_rename_symbol(run, args)}
 
 
 def tool_enabled(name):
@@ -10435,6 +10506,8 @@ def tool_enabled(name):
         return APP.cfg.get("subagents", True)
     if name in ("repo_map", "find_symbol"):
         return APP.cfg.get("repo_map", True)
+    if name == "rename_symbol":
+        return APP.cfg.get("lsp", True)
     if name == "write_document":
         return APP.cfg.get("document_tool", DEFAULT_CONFIG["document_tool"])
     if name == "save_picture":
@@ -10455,7 +10528,7 @@ def full_tool_name(run, name):
     return matches[0] if len(matches) == 1 else name
 
 
-PLAN_REFUSED = {"write_file", "replace_in_file", "delete_file", "save_picture", "write_document"}
+PLAN_REFUSED = {"write_file", "replace_in_file", "delete_file", "save_picture", "write_document", "rename_symbol"}
 PLAN_REFUSAL = ("Plan mode is on, so files cannot be changed now. Nothing was changed. Finish looking, then present your plan; "
                 "the user approves it before any change is made.")
 PLAN_NOTE = ("Plan first is on for this message. Look around with the tools, but change nothing: file edits are refused, "
@@ -12335,13 +12408,107 @@ def tool_repo_map(run, args):
     return True, first[:120], out
 
 
+def symbol_position(run, name, args):
+    """(rel, line, column) of a place the name appears: path and line given, or the one definition the code map finds in a
+    file a language server reads. None when there is no such place."""
+    root = run.ws["path"]
+    word = re.compile(r"(?<![\w$])" + re.escape(name) + r"(?![\w$])")
+    rel = args.get("path") if isinstance(args.get("path"), str) and args.get("path").strip() else None
+    line = to_int(args.get("line"), 0, 0, 10 ** 7)
+    if rel:
+        full = resolve(run.ws, rel)
+        if not os.path.isfile(full):
+            raise ApiError(404, f"no file {rel}")
+        rel = rel_posix(full, root)
+        lines = (current_text(full) or "").splitlines()
+        candidates = [line] if line else []
+        if not line:      # the file's own definition, else its first use
+            language = repomap.LANGS.get(os.path.splitext(rel)[1].lower())
+            defs = [s[2] for s in (repomap.file_symbols(full, language)[0] if language else []) if s[1] == name]
+            candidates = defs + [i + 1 for i, text in enumerate(lines) if word.search(text)]
+        for no in candidates:
+            if 0 < no <= len(lines):
+                m = word.search(lines[no - 1])
+                if m:
+                    return rel, no, len(lines[no - 1][:m.start()].encode("utf-16-le")) // 2 + 1
+        return None
+    files = REPO_INDEX.scan(root)[0]
+    defs = [(r, s[2]) for r, (syms, _) in files.items() for s in syms if s[1] == name and lsp.LANGS.get(os.path.splitext(r)[1].lower())]
+    if len(defs) == 1:
+        return symbol_position(run, name, {"path": defs[0][0], "line": defs[0][1]})
+    return None
+
+
 def tool_find_symbol(run, args):
     name = need_str(args, "name").strip()
     if not repomap.WORD_RE.fullmatch(name):
         return False, "Not a name", "Give one name: letters, digits and _ (such as parse_args or UserService)."
+    pos = symbol_position(run, name, args) if lsp_here(run) else None
+    pool = lsp_here(run, pos[0]) if pos else None
+    if pool:
+        root = run.ws["path"]
+        try:
+            defs = pool.definition(root, pos[0], pos[1], pos[2]) or []
+            refs = pool.references(root, pos[0], pos[1], pos[2], word=name) or []
+        except (lsp.LspError, OSError) as exc:
+            print(f"lsp: find_symbol {name}: {exc}", flush=True)
+            refs = None
+        if refs:
+            def shown(path, no):
+                rel = rel_posix(path, root) if within(path, root) else path
+                text = (current_text(path) or "").splitlines() if os.path.isfile(path) else []
+                return f"{rel}:{no}: {text[no - 1].strip()[:200] if 0 < no <= len(text) else ''}"
+            def_keys = {(p, l) for p, l, _ in defs}
+            uses = [(p, l) for p, l, _ in refs if (p, l) not in def_keys]
+            files = len({p for p, _ in uses})
+            server = pool.name_of(lsp.LANGS[os.path.splitext(pos[0])[1].lower()])
+            out = [f"Definitions of {name} (from {server}):" if defs else f"No definition of {name} found in the project (it may come from a library)."]
+            out += ["  " + shown(p, l) for p, l, _ in defs]
+            out.append(f"\nUses ({len(uses)} in {files} files, from {server}: the real uses of this {name}, not other things with the same name):")
+            out += ["  " + shown(p, l) for p, l in uses[:80]]
+            if len(uses) > 80:
+                out.append(f"  … {len(uses) - 80} more")
+            return True, f"{name}: {len(defs)} definitions, {len(uses)} uses ({server})", "\n".join(out)
     out = REPO_INDEX.find(run.ws["path"], name)
-    defs = out.count("\n  ") if out.startswith("Definitions") else 0
     return True, out.split("\n", 1)[0][:120], out
+
+
+def tool_rename_symbol(run, args):
+    name, new_name = need_str(args, "name").strip(), need_str(args, "new_name").strip()
+    if not repomap.WORD_RE.fullmatch(name) or not repomap.WORD_RE.fullmatch(new_name):
+        return False, "Not a name", "name and new_name must each be one name: letters, digits and _."
+    rel = need_str(args, "path")
+    pool = lsp_here(run, rel)
+    if not pool:
+        return False, "No language server", ("There is no language server for this file here (only Python, JavaScript and TypeScript, in folders "
+                                             "whose commands run on this machine). Use find_symbol and replace_in_file instead.")
+    pos = symbol_position(run, name, args)
+    if not pos:
+        return False, "Name not found", f"{name} does not appear in {rel}" + (f" on line {args.get('line')}" if args.get("line") else "") + "."
+    root = run.ws["path"]
+    try:
+        edits = pool.rename(root, pos[0], pos[1], pos[2], new_name, word=name)
+    except (lsp.LspError, OSError) as exc:
+        return False, "Rename refused", f"The language server could not rename {name}: {exc}"
+    if not edits:
+        return False, "Nothing to rename", f"The language server found nothing to rename at {pos[0]}:{pos[1]} (is {name} there one of the project's own?)."
+    outside = [p for p in edits if not within(os.path.realpath(p), os.path.realpath(root))]
+    if outside:
+        return False, "Outside the project", "The rename would also change files outside the project: " + ", ".join(outside[:5]) + ". Nothing was changed."
+    done, notes = [], []
+    for path, changes in sorted(edits.items()):
+        file_rel = rel_posix(path, root)
+        refuse_git_folder(file_rel)
+        old = current_text(path)
+        if old is None:
+            notes.append(f"{file_rel}: not a text file, left alone")
+            continue
+        ok, summary, text = apply_edit(run, file_rel, path, old, lsp.apply_text_edits(old, changes))
+        done.append(f"{file_rel}: {len(changes)} place{'s' if len(changes) != 1 else ''} — {summary}" + ("" if ok else f" ({text[:200]})"))
+        if run.stop:
+            break
+    changed = sum(1 for d in done if "Applied" in d)
+    return changed > 0, f"Renamed {name} → {new_name} in {changed} of {len(edits)} files", "\n".join(done + notes)
 
 
 def tool_list(run):
@@ -12349,7 +12516,8 @@ def tool_list(run):
     if allowed is not None:
         return [t for t in TOOL_SCHEMAS if t["function"]["name"] in allowed] + [SUB_REPORT_SCHEMA]
     return ([t for t in TOOL_SCHEMAS if tool_enabled(t["function"]["name"])
-             and not (t["function"]["name"] == "describe_picture" and getattr(run, "vision", False))]   # a model that sees has no need
+             and not (t["function"]["name"] == "describe_picture" and getattr(run, "vision", False))   # a model that sees has no need
+             and not (t["function"]["name"] == "rename_symbol" and not lsp_here(run))]
             + [e["schema"] for e in run.mcp_tools.values()]
             + [e["schema"] for e in run.user_tools.values()]) if run.tools_enabled else []
 

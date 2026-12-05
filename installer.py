@@ -179,6 +179,8 @@ PLAYWRIGHT = "1.65.1"           # tests/browser/package.json pins the same
 # Node.js for Playwright when the system's is older than 20 (Ubuntu 24.04's apt gives 18; Playwright 1.65 refuses it,
 # 2026-12-02): the official LTS tarball, pinned with nodejs.org's SHASUMS256, unpacked into ~/.local/opt/node.
 NODE_VERSION = "22.23.4"
+LSP_DIR = os.path.join(os.path.expanduser("~"), ".local", "opt", "lsp")
+LSP_PACKAGES = ["pyright@1.1.414", "typescript-language-server@6.1.0", "typescript@6.0.3"]
 NODE_SHA256 = {"x64": "1805bcd35e6815559bd2eb97db438d3fdb0eb3a5e6a977b7c1badca76337e9ce",
                "arm64": "6287aa46b6c375d816e63ae66d024fbbfd70404825aabdfdf898a970871d2f4b"}
 NODE_MIN = 20
@@ -288,6 +290,10 @@ def catalog(root, data_dir):
                       "approval": "with_commands", "users": True, "timeout_s": 900, "description": "Edits sound files with ffmpeg."}]},
         {"id": "documents", "group": "tools", "name": "Office documents and PDFs", "what": "Reading .doc, .xls, .ppt, .rtf (LibreOffice) and PDF (pdftotext) files; .docx and .xlsx need nothing.",
          "needs": ["soffice", "pdftotext"], "download": 0, "disk": 0},
+        {"id": "language-servers", "group": "tools", "name": "Language servers (pyright, TypeScript)",
+         "what": "The agent learns after each edit of Python, JavaScript or TypeScript what it broke (wrong calls, unknown names, types), "
+                 "finds a name's real uses and renames it everywhere (find_symbol, rename_symbol). Only for folders with the Sandbox off.",
+         "needs": ["npm"], "download": 25, "disk": 70},
         {"id": "greek-spelling", "group": "tools", "name": "Greek spelling",
          "what": "LibreOffice's Greek dictionary (hunspell-el), turned into the list Studio checks Greek replies against: "
                  "missing accents are mended and misspelled words sent back to the model once.",
@@ -649,6 +655,12 @@ class Installer:
                     return False, "its container is not running"
         if iid == "sandbox" and self.sh(["docker", "image", "inspect", "strata-sandbox:universal"], check=False, quiet=True, timeout=30)[0] != 0:
             return False, ""
+        if iid == "language-servers":
+            have = [p for p in LSP_PACKAGES if os.path.exists(os.path.join(LSP_DIR, "node_modules", p.rsplit("@", 1)[0], "package.json"))]
+            if not have:
+                return False, ""
+            if len(have) < len(LSP_PACKAGES):
+                return False, "only part of them is installed"
         if iid == "playwright":
             if not os.path.exists(os.path.join(self.root, "tests", "browser", "node_modules", "playwright", "package.json")):
                 return False, ""
@@ -1156,13 +1168,15 @@ class Installer:
         if not os.path.exists(os.path.join(HOME, ".codex", "auth.json")):
             self.log("   sign in once in a terminal on this machine: codex login --device-auth")
 
-    def own_node(self):
-        """The bin folder of a Node.js Playwright accepts: none needed when the system's is new enough, else Studio's own
-        (downloaded once into ~/.local/opt/node and checked against nodejs.org's checksum)."""
+    def own_node(self, least=None):
+        """The bin folder of a Node.js Playwright accepts (or one at least `least`, (major, minor)): none needed when the
+        system's is new enough, else Studio's own (downloaded once into ~/.local/opt/node and checked against nodejs.org's
+        checksum)."""
+        least = least or (NODE_MIN, 0)
         found = shutil.which("node")
         if found:
-            m = re.match(r"v(\d+)", run_text([found, "--version"])[1])
-            if m and int(m.group(1)) >= NODE_MIN:
+            m = re.match(r"v(\d+)\.(\d+)", run_text([found, "--version"])[1])
+            if m and (int(m.group(1)), int(m.group(2))) >= least:
                 return None
         bin_dir = os.path.join(OWN_NODE, "bin")
         if os.path.isfile(os.path.join(bin_dir, "node")):
@@ -1183,6 +1197,26 @@ class Installer:
             os.remove(OWN_NODE)
         os.symlink(os.path.join(OPT, name), OWN_NODE)
         return bin_dir
+
+    def install_language_servers(self, item):
+        """pyright and typescript-language-server with the TypeScript it drives, pinned, into ~/.local/opt/lsp. The
+        TypeScript server needs Node.js 22.22 or newer, so Studio's own Node.js is used unless this machine's is that new."""
+        bin_dir = self.own_node((22, 22))
+        found = shutil.which("node")
+        env = {"PATH": bin_dir + os.pathsep + os.environ.get("PATH", "")} if bin_dir else None
+        os.makedirs(LSP_DIR, exist_ok=True)
+        if not os.path.exists(os.path.join(LSP_DIR, "package.json")):
+            with open(os.path.join(LSP_DIR, "package.json"), "w") as fh:
+                fh.write('{"name": "studio-language-servers", "private": true}\n')
+        self.sh(["npm", "install", "--no-audit", "--no-fund", "--ignore-scripts", *LSP_PACKAGES], cwd=LSP_DIR, env=env, timeout=900)
+        node = os.path.join(bin_dir, "node") if bin_dir else found
+        for script in ("node_modules/pyright/langserver.index.js", "node_modules/typescript-language-server/lib/cli.mjs"):
+            if not os.path.isfile(os.path.join(LSP_DIR, script)):
+                raise Fail(f"{script} is missing after npm install")
+        code, out = self.sh([node, os.path.join(LSP_DIR, "node_modules/pyright/index.js"), "--version"], check=False, quiet=True, timeout=60)
+        if code != 0:
+            raise Fail("pyright does not start: " + out[-300:])
+        self.log("   " + out.strip().splitlines()[-1] if out.strip() else "   pyright installed")
 
     def install_playwright(self, item):
         folder = os.path.join(self.root, "tests", "browser")
