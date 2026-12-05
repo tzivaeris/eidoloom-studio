@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- **Command line and SDK.** `./eidoloom run --model NAME "what to do"` runs the agent on a folder through a private Studio of its own (or a running one with `--url`, its password in `EIDOLOOM_PASSWORD`), with `--json` events and a summary with tokens and seconds, `--goal`, `--yes` for cards that ask, and `--no-guards` for comparisons; `./eidoloom models` lists the models. `eidoloom_sdk.py` does the same from Python, standard library only.
+- **A look before a page is done.** A run that changed a page a server of the project serves, and has not looked at it since at a desktop and a phone width, is asked once to open it with `view_page`, compare it with what was asked and fix what does not match (config `visual_check`).
+- **Libraries from public CDNs.** A page may load scripts, styles and fonts from jsDelivr, unpkg, cdnjs, esm.sh, JSPM, Skypack and Google Fonts, in the Live tab and in `view_page` (config `page_cdns`); before, a page with three.js from a CDN ran in neither.
+- **Model servers after a crash.** A model server Studio started is recorded on the disk, and the next start of Studio stops one an earlier Studio left running (a SIGKILL outside a service manager), so none holds the graphics card unowned.
+
 ## 0.8.0 (2026-12-05)
 
 - **Starting a model server shows its progress.** Start, or a chat that needs the server, shows a bar with the step read from llama-server's log (loading the model, reading the weights, the picture encoder, the context) and the time against its last start, in Models and in the chat; Stop shows its own bar, and Cancel ends a start under way.

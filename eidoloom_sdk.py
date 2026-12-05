@@ -1,0 +1,247 @@
+"""Eidoloom Studio from Python: a small client for a running Studio, or a private one started for the job.
+
+Standard library only. It speaks Studio's own HTTP API (SPEC.md), the same the page uses, so a run made here is an
+ordinary run: the same tools, approvals, guards, journal and chat, which the page can open afterwards.
+
+    from eidoloom_sdk import Studio
+
+    with Studio.private(gateway="http://127.0.0.1:8806", folders=["/tmp/work"]) as studio:   # its own data, a random port
+        ws = studio.open_folder("/tmp/work")
+        run = studio.send(ws, "Add a README", model="qwen4-35b-a3b")
+        result = run.wait()                     # must-ask cards are refused unless on_approval says otherwise
+        print(result["reason"], result["summary"], result["tokens_in"], result["tokens_out"])
+
+    studio = Studio("https://studio.local")      # a running Studio: sign in as a user of it
+    studio.login("admin", os.environ["EIDOLOOM_PASSWORD"])
+
+A run's events are the chat's events (SPEC.md, "Agent SSE events"): Run.events() yields them as dicts with "type".
+"""
+import contextlib
+import http.client
+import json
+import os
+import secrets
+import shutil
+import socket
+import ssl
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.parse
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+# A private Studio for scripted runs: no waiting room limits, no backups, no questions to a person who is not there.
+PRIVATE_DEFAULTS = {"sandbox_default": False, "queue_idle_s": 86400, "queue_max_s": 864000, "backup_interval_h": 0, "ask_tool": False,
+                    "tasks": False, "updates": False, "installer": False, "goal_resume": False}
+
+
+class StudioError(Exception):
+    def __init__(self, status, message):
+        super().__init__(f"{status}: {message}")
+        self.status, self.message = status, message
+
+
+def free_port():
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+class Studio:
+    """A Studio at a URL. Calls raise StudioError for an error answer."""
+
+    def __init__(self, url="http://127.0.0.1:8790", timeout=60, verify_tls=True):
+        parts = urllib.parse.urlsplit(url.rstrip("/"))
+        if parts.scheme not in ("http", "https") or not parts.hostname:
+            raise ValueError(f"not a Studio address: {url}")
+        self.url, self.scheme, self.host = url.rstrip("/"), parts.scheme, parts.hostname
+        self.port = parts.port or (443 if parts.scheme == "https" else 80)
+        self.timeout, self.cookie, self.process, self.data_dir = timeout, None, None, None
+        self.tls = None if parts.scheme == "http" else (ssl.create_default_context() if verify_tls else ssl._create_unverified_context())
+
+    # -- the connection --------------------------------------------------------------------------------------------
+    def _conn(self, timeout=None):
+        if self.scheme == "https":
+            return http.client.HTTPSConnection(self.host, self.port, timeout=timeout or self.timeout, context=self.tls)
+        return http.client.HTTPConnection(self.host, self.port, timeout=timeout or self.timeout)
+
+    def _headers(self):
+        headers = {"X-Studio": "1", "Content-Type": "application/json"}
+        if self.cookie:
+            headers["Cookie"] = self.cookie
+        return headers
+
+    def call(self, method, path, body=None, timeout=None):
+        """One API call; returns the JSON answer."""
+        conn = self._conn(timeout)
+        try:
+            conn.request(method, path, json.dumps(body) if body is not None else None, self._headers())
+            resp = conn.getresponse()
+            data = resp.read()
+            cookie = resp.getheader("Set-Cookie")
+            if cookie:
+                self.cookie = cookie.split(";")[0]
+            try:
+                out = json.loads(data or b"{}")
+            except ValueError:
+                out = {"error": data[:200].decode("utf-8", "replace")}
+            if resp.status >= 400:
+                raise StudioError(resp.status, out.get("error") if isinstance(out, dict) else str(out))
+            return out
+        finally:
+            conn.close()
+
+    def login(self, username, password):
+        self.call("POST", "/api/auth/login", {"username": username, "password": password})
+        return self
+
+    # -- what a script needs ---------------------------------------------------------------------------------------
+    def models(self):
+        """The models this Studio offers: [{name, label, kind, vision, ...}]."""
+        return self.call("GET", "/api/models").get("models", [])
+
+    def open_folder(self, path):
+        """Opens a folder (inside the Studio's workspace roots) and returns its workspace id."""
+        return self.call("POST", "/api/workspace/open", {"path": os.path.abspath(path)})["workspace"]["id"]
+
+    def new_chat(self, ws):
+        return self.call("POST", "/api/agent/sessions", {"ws": ws})["id"]
+
+    def send(self, ws, message, model, session=None, auto_apply=True, auto_commands=True, goal=False, effort=None):
+        """Sends a message (a new chat unless session is given) and returns its Run."""
+        session = session or self.new_chat(ws)
+        if effort:
+            self.call("POST", "/api/agent/session/settings", {"ws": ws, "id": session, "effort": effort})
+        body = {"session": session, "ws": ws, "message": message, "model": model, "auto_apply": auto_apply, "auto_commands": auto_commands}
+        if goal:
+            body.update(goal=True)
+        data = self.call("POST", "/api/agent/send", body)
+        return Run(self, data["run"], ws, session)
+
+    def chat(self, session):
+        """A chat as Studio keeps it: its events, model and goal."""
+        return self.call("GET", f"/api/agent/session?id={urllib.parse.quote(session)}")
+
+    # -- a private Studio ------------------------------------------------------------------------------------------
+    @classmethod
+    def private(cls, gateway, folders=(), data_dir=None, features=None, port=None, studio_py=None, log=None):
+        """Starts a Studio of its own (its own data folder, a random port, an admin with a random password) that can open
+        `folders`, and signs in. Use it in a with block, or call close()."""
+        port = port or free_port()
+        owned = data_dir is None
+        data_dir = data_dir or tempfile.mkdtemp(prefix="eidoloom-")
+        os.makedirs(data_dir, exist_ok=True)
+        config = os.path.join(data_dir, "studio.config.json")
+        roots = sorted({os.path.abspath(f) for f in folders}) or [os.path.abspath(".")]
+        json.dump({"host": "127.0.0.1", "port": port, "gateway": gateway, "workspace_roots": roots,
+                   "user_root": os.path.join(data_dir, "users"), **PRIVATE_DEFAULTS, **(features or {})}, open(config, "w"))
+        studio = cls(f"http://127.0.0.1:{port}")
+        studio.data_dir, studio.owned = data_dir, owned
+        out = open(log, "a") if log else open(os.path.join(data_dir, "studio.log"), "a")
+        studio.process = subprocess.Popen([sys.executable, studio_py or os.path.join(HERE, "studio.py"), "--config", config],
+                                          stdout=out, stderr=subprocess.STDOUT, env={**os.environ, "PYTHONUNBUFFERED": "1"})
+        password = secrets.token_urlsafe(18)
+        for _ in range(150):
+            if studio.process.poll() is not None:
+                raise StudioError(0, f"the private Studio stopped while starting; see {out.name}")
+            try:
+                state = studio.call("GET", "/api/auth/state", timeout=2)
+                break
+            except (OSError, StudioError):
+                time.sleep(0.2)
+        else:
+            studio.close()
+            raise StudioError(0, "the private Studio did not start")
+        if state.get("setup_needed"):
+            studio.call("POST", "/api/auth/setup", {"password": password})
+        return studio
+
+    def close(self):
+        """Stops a private Studio (and removes its data folder if it made one)."""
+        if self.process and self.process.poll() is None:
+            self.process.terminate()
+            try:
+                self.process.wait(15)
+            except subprocess.TimeoutExpired:
+                self.process.kill()
+        if self.process and getattr(self, "owned", False) and self.data_dir:
+            shutil.rmtree(self.data_dir, ignore_errors=True)
+        self.process = None
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        self.close()
+
+
+class Run:
+    """One agent run: its events as they come, decisions on its cards, Stop."""
+
+    def __init__(self, studio, run_id, ws, session):
+        self.studio, self.id, self.ws, self.session = studio, run_id, ws, session
+
+    def events(self, timeout=3600):
+        """Yields the run's events (dicts with "type") until it ends."""
+        conn = self.studio._conn(timeout)
+        try:
+            conn.request("GET", f"/api/agent/stream?run={urllib.parse.quote(self.id)}", headers=self.studio._headers())
+            resp = conn.getresponse()
+            if resp.status != 200:
+                raise StudioError(resp.status, resp.read()[:200].decode("utf-8", "replace"))
+            name = ""
+            for raw in resp:
+                line = raw.decode("utf-8", "replace").rstrip("\n")
+                if line.startswith("event:"):
+                    name = line[6:].strip()
+                elif line.startswith("data:"):
+                    try:
+                        ev = json.loads(line[5:])
+                    except ValueError:
+                        continue
+                    ev.setdefault("type", name)
+                    yield ev
+                    if name == "done":
+                        return
+        finally:
+            conn.close()
+
+    def decide(self, approval_id, decision, note=""):
+        """Answers a card: decision is "accept" or "reject"."""
+        return self.studio.call("POST", "/api/agent/decision", {"run": self.id, "approval_id": approval_id, "decision": decision, "note": note})
+
+    def stop(self):
+        with contextlib.suppress(StudioError, OSError):
+            self.studio.call("POST", "/api/agent/stop", {"run": self.id})
+
+    def wait(self, on_approval=None, on_event=None, minutes=None):
+        """Follows the run to its end and returns a summary: {reason, summary, turns, calls, tokens_in, tokens_out,
+        seconds, files, errors}. on_approval(event) returns "accept" or "reject" for a card that asks (with the auto modes
+        on, only cards that must ask); by default they are refused. minutes stops the run after that long."""
+        started, out = time.time(), {"reason": "lost", "summary": "", "turns": 0, "calls": 0, "tokens_in": 0, "tokens_out": 0,
+                                     "files": [], "errors": []}
+        for ev in self.events():
+            kind = ev.get("type")
+            if on_event:
+                on_event(ev)
+            if kind == "approval":
+                choice = on_approval(ev) if on_approval else "reject"
+                with contextlib.suppress(StudioError, OSError):
+                    self.decide(ev["approval_id"], choice if choice in ("accept", "reject") else "reject")
+            elif kind == "tool_call":
+                out["calls"] += 1
+            elif kind == "usage":
+                out["turns"] += 1
+                out["tokens_in"] += ev.get("prompt_tokens") or 0
+                out["tokens_out"] += ev.get("completion_tokens") or 0
+            elif kind == "files":
+                out["files"] = ev.get("files") or []
+            elif kind == "error":
+                out["errors"].append(str(ev.get("text"))[:300])
+            elif kind == "done":
+                out["reason"], out["summary"] = ev.get("reason"), ev.get("summary") or ""
+            if minutes and time.time() - started > minutes * 60 and out["reason"] == "lost":
+                self.stop()
+        out["seconds"] = round(time.time() - started, 1)
+        return out

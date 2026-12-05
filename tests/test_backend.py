@@ -5392,6 +5392,27 @@ def test_progress_check():
             check("a model that cannot see gets no picture", sm.page_check(blind_model) is None and not blind_model.pending_pictures)
         finally:
             sm.live_server_roots, sm.render_page, sm.make_live_token = saved_fns
+        # A visual acceptance check (2026-12-05): a run that changed a page it serves looks at it, desktop and phone, before it ends.
+        saved_roots = sm.live_server_roots
+        try:
+            sm.live_server_roots = lambda ws: {8080: site}
+            sm.APP.cfg.update(visual_check=True, live_view=True)
+            vis = types.SimpleNamespace(ws={"path": site}, emit=lambda kind, **k: None, vision=True, page_edit_at=time.monotonic())
+            first_note = sm.visual_note(vis, "")
+            check("a run that changed a served page and never looked at it is asked to, at a desktop and a phone width, once",
+                  "view_page (port 8080, path /)" in first_note and "width 390" in first_note and "screenshot" in first_note
+                  and sm.visual_note(vis, "") == "", first_note)
+            seen = types.SimpleNamespace(ws={"path": site}, emit=lambda kind, **k: None, vision=True, page_edit_at=1.0,
+                                         page_seen_at=2.0, phone_seen_at=2.0, last_page=(8080, "/index.html"))
+            later = types.SimpleNamespace(ws={"path": site}, emit=lambda kind, **k: None, vision=False, page_edit_at=3.0,
+                                          page_seen_at=2.0, phone_seen_at=2.0, last_page=(8080, "/index.html"))
+            check("not when it looked after its last change at both widths; yes when it changed the page again since",
+                  sm.visual_note(seen, "") == "" and "path /index.html" in sm.visual_note(later, ""))
+            check("nor when no page was changed", sm.visual_note(types.SimpleNamespace(ws={"path": site}, emit=lambda kind, **k: None), "") == "")
+            sm.APP.cfg["visual_check"] = False
+            check("config visual_check turns it off", sm.visual_note(types.SimpleNamespace(ws={"path": site}, emit=lambda kind, **k: None, page_edit_at=1.0), "") == "")
+        finally:
+            sm.live_server_roots = saved_roots
         check("an address on this machine is a local page, another is not",
               sm.local_page("http://127.0.0.1:8710/") == (8710, "/") and sm.local_page("http://localhost:8017/a.html?v=2") == (8017, "/a.html?v=2")
               and sm.local_page("https://example.com:8080/") is None and sm.local_page("http://127.0.0.1/") is None)
@@ -6313,6 +6334,44 @@ def wait_port_open(port):
     with socket.socket() as sock:
         sock.settimeout(0.5)
         return sock.connect_ex(("127.0.0.1", port)) == 0
+
+
+def test_cli(tmp, gw_port):
+    """eidoloom run and models (2026-12-05): a private Studio started for one run, its events as JSON lines and a summary."""
+    print("the command line and SDK (eidoloom, eidoloom_sdk.py)")
+    folder = os.path.join(tmp, "cli-project")
+    os.makedirs(folder, exist_ok=True)
+    open(os.path.join(folder, "README.md"), "w").write("Sample\n")
+    cli = [sys.executable, os.path.join(ROOT, "eidoloom")]
+    gw = f"http://127.0.0.1:{gw_port}"
+    listed = subprocess.run(cli + ["models", "--gateway", gw], capture_output=True, text=True, timeout=120)
+    check("eidoloom models lists the model server's models through a private Studio", listed.returncode == 0 and "quartz:strata" in listed.stdout, listed.stderr[-300:])
+    ran = subprocess.run(cli + ["run", "--gateway", gw, "--model", "quartz:strata", "--dir", folder, "--json", "Please list the files"],
+                         capture_output=True, text=True, timeout=300)
+    lines = [json.loads(l) for l in ran.stdout.splitlines() if l.startswith("{")]
+    summary = lines[-1] if lines else {}
+    check("eidoloom run --json prints the run's events as JSON lines and ends with a summary, exit code 0 when it finished",
+          ran.returncode == 0 and summary.get("type") == "summary" and summary.get("reason") == "finished" and summary.get("calls", 0) >= 1
+          and any(l.get("type") == "tool_call" and l.get("name") == "list_files" for l in lines), (ran.returncode, ran.stderr[-300:], summary))
+    plain = subprocess.run(cli + ["run", "--gateway", gw, "--model", "quartz:strata", "--dir", folder, "Please list the files"],
+                           capture_output=True, text=True, timeout=300)
+    check("without --json it prints the replies, and the steps and a summary line on standard error",
+          plain.returncode == 0 and "› list_files" in plain.stderr and "finished ·" in plain.stderr and "tool calls" in plain.stderr, plain.stderr[-300:])
+    nopw = subprocess.run(cli + ["run", "--url", "http://127.0.0.1:1", "--model", "m", "--dir", folder, "x"], capture_output=True, text=True,
+                          timeout=60, env={k: v for k, v in os.environ.items() if k != "EIDOLOOM_PASSWORD"})
+    check("a running Studio needs EIDOLOOM_PASSWORD, never a password on the command line", nopw.returncode != 0 and "EIDOLOOM_PASSWORD" in nopw.stderr, nopw.stderr)
+    check("a missing folder is a clear error", subprocess.run(cli + ["run", "--gateway", gw, "--model", "m", "--dir", os.path.join(tmp, "nope"), "x"],
+                                                               capture_output=True, text=True, timeout=60).returncode != 0)
+    sys.path.insert(0, ROOT)
+    import eidoloom_sdk
+    with eidoloom_sdk.Studio.private(gw, folders=[folder]) as studio:
+        ws = studio.open_folder(folder)
+        run = studio.send(ws, "Please list the files", "quartz:strata")
+        result = run.wait()
+        data_dir = studio.data_dir
+        check("the SDK runs the same: a private Studio, a run, its summary with tokens", result["reason"] == "finished" and result["tokens_out"] > 0
+              and studio.chat(run.session)["model"] == "quartz:strata", result)
+    check("and a private Studio's temporary data is removed when it closes", not os.path.exists(data_dir))
 
 
 def test_model_servers(tmp):
@@ -7260,6 +7319,8 @@ def main():
             test_session_cache(c, projects, gw_port, cfg_path)
         if not only or "test_model_servers" in only:
             test_model_servers(tmp)
+        if not only or "test_cli" in only:
+            test_cli(tmp, gw_port)
         if not only or "test_strata_direct" in only:
             test_strata_direct(tmp)
         if not only or "test_strata_started" in only:

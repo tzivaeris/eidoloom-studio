@@ -1,0 +1,144 @@
+#!/usr/bin/env python3
+"""eidoloom: Eidoloom Studio's agent from the command line.
+
+  eidoloom run --model qwen4-35b-a3b --gateway http://127.0.0.1:8806 "Add a README"     a private Studio, this folder
+  eidoloom run --url https://studio.local --model quartz:strata --dir ~/app "Fix the tests"   a running Studio
+  eidoloom models --gateway http://127.0.0.1:11434
+
+A run is an ordinary Studio run (tools, guards, journal), with Auto-apply and auto-run on. Cards that ask even then
+(a push, a publish, a repeat after a restart) are refused unless --yes. With a running Studio the password comes from
+EIDOLOOM_PASSWORD (never the command line). --json prints every event as one JSON line; the last line is the summary.
+Exit code: 0 when the run finished or answered, 1 when it ended another way, 2 for a usage or connection error.
+"""
+import argparse
+import json
+import os
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+from eidoloom_sdk import Studio, StudioError  # noqa: E402
+
+GUARDS_OFF = {g: False for g in ("retry_cut_off", "text_tool_calls", "script_check", "spell_check", "grammar_check", "edit_checks",
+                                 "announce_check", "turn_guard", "rule_reminders", "smart_trim", "answer_check", "script_ban",
+                                 "rule_checks", "repeat_check", "context_fit", "isolate_checks", "leftover_check", "command_edits",
+                                 "process_check", "outward_check", "page_check", "visual_check", "progress_check")}
+
+
+def default_gateway():
+    """The gateway of this Studio's own config when there is one, else Ollama's usual address."""
+    try:
+        return json.load(open(os.path.join(os.path.dirname(os.path.realpath(__file__)), "studio.config.json")))["gateway"]
+    except (OSError, ValueError, KeyError):
+        return "http://127.0.0.1:11434"
+
+
+def connect(a, folders):
+    if a.url:
+        studio = Studio(a.url, verify_tls=not a.insecure)
+        password = os.environ.get("EIDOLOOM_PASSWORD")
+        if not password:
+            raise SystemExit("eidoloom: set EIDOLOOM_PASSWORD to sign in to " + a.url)
+        return studio.login(a.user, password)
+    features = dict(GUARDS_OFF) if getattr(a, "no_guards", False) else {}
+    return Studio.private(a.gateway or default_gateway(), folders=folders, features=features, data_dir=a.data)
+
+
+def show(ev, out):
+    """A readable line for the events a person follows."""
+    kind = ev.get("type")
+    if kind == "tool_call":
+        args = ev.get("args") or {}
+        what = args.get("command") or args.get("path") or args.get("url") or ""
+        print(f"› {ev.get('name')} {str(what)[:160]}", file=out, flush=True)
+    elif kind == "tool_result" and not ev.get("ok"):
+        print(f"  ✗ {ev.get('summary')}", file=out, flush=True)
+    elif kind == "approval":
+        print(f"? asks: {(ev.get('command') or ev.get('path') or ev.get('kind'))!s:.160} — {ev.get('warning', '')[:200]}", file=out, flush=True)
+    elif kind == "error":
+        print(f"! {ev.get('text')}", file=out, flush=True)
+    elif kind == "status" and ev.get("text") and not ev.get("load"):
+        print(f"· {ev['text']}", file=out, flush=True)
+
+
+def cmd_run(a):
+    folder = os.path.abspath(os.path.expanduser(a.dir))
+    if not os.path.isdir(folder):
+        raise SystemExit(f"eidoloom: no folder {folder}")
+    prompt = a.prompt if a.prompt != "-" else sys.stdin.read()
+    studio = connect(a, [folder])
+    try:
+        ws = studio.open_folder(folder)
+        run = studio.send(ws, prompt, a.model, auto_apply=True, auto_commands=True, goal=a.goal, effort=a.effort)
+        if a.json:
+            result = run.wait(on_approval=lambda ev: "accept" if a.yes else "reject",
+                              on_event=lambda ev: print(json.dumps(ev, ensure_ascii=False), flush=True), minutes=a.minutes)
+        else:
+            text = []
+
+            def follow(ev):
+                if ev.get("type") == "token":
+                    text.append(ev.get("text") or "")
+                elif ev.get("type") in ("tool_call", "usage"):
+                    if "".join(text).strip():
+                        print("".join(text).strip(), flush=True)
+                    text.clear()
+                show(ev, sys.stderr)
+            result = run.wait(on_approval=lambda ev: "accept" if a.yes else "reject", on_event=follow, minutes=a.minutes)
+            if "".join(text).strip():
+                print("".join(text).strip(), flush=True)
+            if result["summary"]:
+                print(result["summary"], flush=True)
+        summary = {"type": "summary", "chat": run.session, **result}
+        if a.json:
+            print(json.dumps(summary, ensure_ascii=False), flush=True)
+        else:
+            print(f"— {result['reason']} · {result['turns']} turns · {result['calls']} tool calls · {result['tokens_in']:,} tokens read · "
+                  f"{result['tokens_out']:,} written · {result['seconds']:.0f} s", file=sys.stderr)
+        return 0 if result["reason"] in ("finished", "answered") else 1
+    finally:
+        studio.close()
+
+
+def cmd_models(a):
+    studio = connect(a, [os.getcwd()])
+    try:
+        for m in studio.models():
+            print(f"{m['name']}\t{m.get('kind', '')}\t{'sees' if m.get('vision') else ''}")
+        return 0
+    finally:
+        studio.close()
+
+
+def main(argv=None):
+    p = argparse.ArgumentParser(prog="eidoloom", description="Eidoloom Studio's agent from the command line.")
+    sub = p.add_subparsers(dest="cmd", required=True)
+    for name in ("run", "models"):
+        s = sub.add_parser(name)
+        s.add_argument("--url", help="a running Studio (password in EIDOLOOM_PASSWORD); without it a private Studio is started")
+        s.add_argument("--user", default="admin")
+        s.add_argument("--gateway", help="the model server for a private Studio (default: this Studio's config, else Ollama)")
+        s.add_argument("--data", help="a private Studio's data folder to keep (default: a temporary one, removed after)")
+        s.add_argument("--insecure", action="store_true", help="accept a self-signed certificate (Caddy's internal TLS)")
+        if name == "run":
+            s.add_argument("--model", required=True)
+            s.add_argument("--dir", default=".", help="the project folder (default: here)")
+            s.add_argument("--json", action="store_true", help="every event as a JSON line, then the summary")
+            s.add_argument("--yes", action="store_true", help="say yes to cards that ask even with auto-run on")
+            s.add_argument("--goal", action="store_true", help="work on it as a goal, in rounds, until done")
+            s.add_argument("--effort", help="reasoning effort (none … xhigh), when the model offers it")
+            s.add_argument("--minutes", type=float, help="stop the run after this long")
+            s.add_argument("--no-guards", action="store_true", help="a private Studio with Studio's checks off (for comparisons)")
+            s.add_argument("prompt", help="the message, or - to read it from standard input")
+    a = p.parse_args(argv)
+    try:
+        return cmd_run(a) if a.cmd == "run" else cmd_models(a)
+    except StudioError as exc:
+        print(f"eidoloom: {exc}", file=sys.stderr)
+        return 2
+    except OSError as exc:
+        print(f"eidoloom: cannot reach Studio: {exc}", file=sys.stderr)
+        return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())

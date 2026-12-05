@@ -128,6 +128,7 @@ DEFAULT_CONFIG = {
     "timeskip_max_mb": 2048,      # Time-skip copies the folder; larger folders are refused                # scheduled agent runs and /loop, run by the server while nobody watches        # /goal: how many times a run is sent back to its goal before it stops to ask
     "turn_guard": True,           # a run going in circles (failing calls, plans rewritten, the same call again) gets a note, then stops
     "page_check": True,           # after the agent changes a page (.html/.js/.css) a local server serves, Studio opens it and reports its errors
+    "visual_check": True,         # a run that changed a page it serves looks at it (view_page, desktop and phone) before it ends
     "progress_check": True,       # a run circling the same few tools with nothing made, or with a program's work never saved, gets a note
     "full_thinking": True,
     "no_planning_guard": True,
@@ -7676,6 +7677,7 @@ class Run:
             self.files_made = getattr(self, "files_made", 0) + 1     # progress for progress_check
             if isinstance(data.get("path"), str) and data["path"].lower().endswith(PAGE_FILES):
                 self.__dict__.setdefault("web_edited", set()).add(data["path"])     # page_check opens the page after this turn
+                self.page_edit_at = time.monotonic()                                  # visual_note: looked at since?
         if self.timeskip and type_ == "file_changed":
             data["copy"] = True               # made in the copy: its undo points belong to the copy
         with self.cond:
@@ -8800,6 +8802,8 @@ def tool_view_page(run, args):
     has_shot = os.path.isfile(os.path.join(shots, shot_id + ".png"))
     run.last_page = (port, path)
     run.page_seen_at = time.monotonic()
+    if width < 700:
+        run.phone_seen_at = time.monotonic()
     run.emit("page_view", port=port, path=seen.get("url") or path, title=seen.get("title") or "", status=seen.get("status") or 0, width=width,
              errors=page_errors(seen), failed=len(seen.get("failed") or []), shot=shot_id if has_shot else None, rendered=seen.get("rendered", True))
     lines = [f"Page http://localhost:{port}{seen.get('url') or path} at {width} pixels wide: HTTP {seen.get('status') or 'no answer'}, title {seen.get('title')!r}"]
@@ -9326,6 +9330,40 @@ def file_words_left(run):
         if left:
             out.append((rel, left))
     return out
+
+
+VISUAL_NOTE = ("Studio note: you changed {files} of a page that a server of this project serves (port {port}) since you last "
+               "looked at it. Before you finish, open it with view_page (port {port}, path {path}) at the normal width and with "
+               "width 390, as a phone shows it{see}, compare it with what the user asked for, and fix what does not match (layout, "
+               "anything missing, overlaps, errors). Then finish.")
+
+
+def visual_note(run, summary=""):
+    """Once, before a run that changed a page ends: the agent looks at the page as it is now, at a desktop and a phone width.
+    The page check after each edit reports errors but a model may finish without ever looking (2026-12-05, the user's
+    request: a visual acceptance check for UI work; Qwen4's first castle finished on what it had never seen)."""
+    if (getattr(run, "visual_noted", False) or not APP.cfg.get("visual_check", True) or not APP.cfg.get("live_view", True)
+            or getattr(run, "plan_mode", False)):
+        return ""
+    edited = getattr(run, "page_edit_at", None)
+    if edited is None:
+        return ""
+    seen, phone = getattr(run, "page_seen_at", None), getattr(run, "phone_seen_at", None)
+    if seen is not None and seen >= edited and phone is not None:
+        return ""
+    try:
+        roots = live_server_roots(run.ws)
+    except ApiError:
+        roots = {}
+    page = getattr(run, "last_page", None)
+    if not page and not roots:
+        return ""                                  # nothing serves the page: page_check and the leftover notes speak for it
+    port, path = page or (sorted(roots)[0], "/")
+    run.visual_noted = True
+    guard_event(run, "triggered", "visual_check", "unseen", lapse=False, port=port,
+                seen=seen is not None and seen >= edited, phone=phone is not None)
+    return VISUAL_NOTE.format(files="files", port=port, path=path,
+                              see=" (you get each screenshot to look at)" if getattr(run, "vision", False) else "")
 
 
 def file_words_note(run, summary=""):
@@ -14282,6 +14320,11 @@ def agent_loop(run):
                 history.append({"role": "user", "content": note})
                 save_session(run.session)
                 continue
+            if (note := visual_note(run, result["content"])):
+                run.emit("status", text="Asking the model to look at the page it changed before it ends…")
+                history.append({"role": "user", "content": note})
+                save_session(run.session)
+                continue
             if (note := file_words_note(run, result["content"])):
                 run.emit("status", text="Misspelled Greek is still in the files. Asking the model about it…")
                 history.append({"role": "user", "content": note})
@@ -14439,6 +14482,10 @@ def agent_loop(run):
                 finished = False
             elif (note := running_note(run, summary)):
                 run.emit("status", text="Commands left processes running. Asking the model about them…")
+                history.append({"role": "user", "content": note + " Call finish again."})
+                finished = False
+            elif (note := visual_note(run, summary)):
+                run.emit("status", text="Asking the model to look at the page it changed before it ends…")
                 history.append({"role": "user", "content": note + " Call finish again."})
                 finished = False
             elif (note := file_words_note(run, summary)):
