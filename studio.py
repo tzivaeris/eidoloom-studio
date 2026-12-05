@@ -1100,9 +1100,10 @@ EXTRA_PROCS = {}                       # url -> {"proc", "pid", "started", "used
 EXTRA_LOCK = threading.RLock()
 EXTRA_STARTS = {}                      # url -> {"at", "log", "offset", "state": starting|failed, "error"} while it starts
 # llama-server's own log lines, in the order a start goes through them: (text in the line, what the page says, percent)
-SERVER_STEPS = (("loading model", "Loading the model", 10), ("load_tensors", "Reading the weights", 30),
-                ("offload", "Placing the weights", 45), ("loaded multimodal", "Loading the picture encoder", 80),
-                ("initializing", "Preparing the context", 88), ("warming up", "Warming up", 92), ("listening on", "Ready", 100))
+# (llama-server also writes "llama_server: initializing ..." as its very first line, so the steps match their whole phrase)
+SERVER_STEPS = (("load_model: loading model", "Loading the model", 10), ("load_tensors:", "Reading the weights", 30),
+                ("offloaded", "Placing the weights", 45), ("loaded multimodal", "Loading the picture encoder", 80),
+                ("load_model: initializing", "Preparing the context", 88), ("warming up", "Warming up", 92), ("listening on", "Ready", 100))
 
 
 def extra_up(server):
@@ -1215,7 +1216,11 @@ def extra_start(server, run=None, wait_s=None):
                         run.emit("status", text=f"{server['name']} is up after {time.monotonic() - started:.0f} s.")
                     return
                 if not extra_running(server):
-                    code = EXTRA_PROCS.pop(server["url"])["proc"].returncode
+                    entry = EXTRA_PROCS.pop(server["url"], None)
+                    if entry is None:                    # stopped by the user (Stop or Cancel) while it started
+                        EXTRA_STARTS.pop(server["url"], None)
+                        raise Stopped()
+                    code = entry["proc"].returncode
                     raise ModelError(f"the model server {server['name']} stopped while starting (exit {code}); see data/model_servers/{os.path.basename(extra_log_path(server))}")
                 progress = extra_progress(server)
                 if run is not None and progress:
@@ -4089,6 +4094,7 @@ def api_model_servers_power(req):
     elif action == "stop":
         if extra_in_use(server):
             raise ApiError(409, "a run is using it")
+        EXTRA_STARTS.pop(server["url"], None)          # a start being cancelled
         if not extra_stop(server):
             raise ApiError(400, "Studio did not start this server, so it does not stop it")
     else:

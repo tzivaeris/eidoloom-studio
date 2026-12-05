@@ -1625,6 +1625,7 @@ function extraServersCard(onSaved) {
   };
   const power = async (sv, action) => {
     say(action === 'start' ? `Starting ${sv.name}…` : `Stopping ${sv.name}…`);
+    if (action === 'stop') { sv.stopping = true; draw(); }        // stopping waits for the server to end (up to 20 s)
     try {
       servers = (await POST('/api/admin/model_servers/power', { url: sv.url, action })).servers; draw();
       if (action === 'stop') { say(`${sv.name} is stopped`, 'ok'); await reloadModels(); } else { say(''); follow(); }
@@ -1635,20 +1636,22 @@ function extraServersCard(onSaved) {
     try {
       const d = await POST('/api/admin/model_servers', { servers: next });
       servers = d.servers; draw(); say(done, 'ok'); await reloadModels(); if (onSaved) onSaved();
-    } catch (e) { say(e.message, 'err'); }
+    } catch (e) { sv.stopping = false; draw(); say(e.message, 'err'); }
   };
   const draw = () => list.replaceChildren(...(servers.length ? servers.map(sv => el('div', { class: 'msrv-row', 'data-url': sv.url },
-    el('span', { class: 'msrv-dot ' + (sv.ok && sv.count ? 'ok' : 'err') }),
+    el('span', { class: 'msrv-dot ' + (sv.starting || sv.stopping ? 'busy' : sv.ok && sv.count ? 'ok' : 'err') }),
     el('span', { class: 'grow' }, el('b', { text: sv.name }), ' ', el('code', { text: sv.url }),
-      el('small', { class: 'muted', text: ' · ' + (sv.ok ? plural(sv.count || 0) : (sv.command ? 'stopped; Studio starts it when a chat needs it' : (sv.error || 'not answering now'))) + (sv.has_key ? ' · key saved' : '') }),
+      el('small', { class: 'muted', text: ' · ' + (sv.stopping ? 'stopping' : sv.starting ? 'starting' : sv.ok ? plural(sv.count || 0) : (sv.command ? 'stopped; Studio starts it when a chat needs it' : (sv.error || 'not answering now'))) + (sv.has_key ? ' · key saved' : '') }),
       sv.command ? el('div', { class: 'msrv-cmdline' }, el('small', { class: 'muted', text: 'Starts with ' }), el('code', { text: sv.command })) : null,
       sv.starting ? el('div', { class: 'msrv-start', role: 'progressbar', 'aria-valuemin': '0', 'aria-valuemax': '100', 'aria-valuenow': String(sv.starting.percent) },
         el('div', { class: 'msrv-bar' }, el('span', { style: `width:${Math.max(4, sv.starting.percent)}%` })),
         el('small', { class: 'muted', text: `${sv.starting.step}… ${sv.starting.percent}% · ${sv.starting.elapsed} s` })) : null,
+      sv.stopping ? el('div', { class: 'msrv-start' }, el('div', { class: 'msrv-bar busy' }, el('span', { style: 'width:100%' })),
+        el('small', { class: 'muted', text: 'Stopping and freeing the graphics card…' })) : null,
       !sv.starting && sv.start_error ? el('div', { class: 'msrv-warn', text: sv.start_error }) : null,
       sv.warning ? el('div', { class: 'msrv-warn', text: sv.warning }) : null),
     sv.command && !sv.ok && !sv.starting ? el('button', { class: 'btn sm', onclick: () => power(sv, 'start') }, 'Start') : null,
-    sv.command && sv.started_by_studio ? el('button', { class: 'btn sm', onclick: () => power(sv, 'stop') }, 'Stop') : null,
+    sv.command && sv.started_by_studio && !sv.stopping ? el('button', { class: 'btn sm', onclick: () => power(sv, 'stop') }, sv.starting ? 'Cancel' : 'Stop') : null,
     el('button', { class: 'btn sm', onclick: () => save(servers.filter(o => o.url !== sv.url).map(kept), `Removed ${sv.name}`) }, 'Remove')))
     : [el('small', { class: 'muted', text: 'None yet.' })]));
   const load = async () => {
