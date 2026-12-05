@@ -10031,8 +10031,13 @@ def outward_effect(run, command):
         other = local_service_write(run, text)
         if other:
             reasons.append(f"it sends data to a service on this machine that this project did not start (port {other})")
-        mine = getattr(run, "procs_seen", set())
-        for group in KILL_RE.findall(text):
+        mine = set(getattr(run, "procs_seen", set()))
+        groups = KILL_RE.findall(text)
+        if groups and any(int(pid) not in mine for group in groups for pid in group.split()):
+            # the run's own processes carry STUDIO_RUN (left_running reads it): a server it started is its own even when
+            # no command's after-look saw it (2026-12-05: Qwen4's http.server on 8321, asked about at the very end)
+            mine |= {p["pid"] for p in left_running(run) or []}
+        for group in groups:
             if any(int(pid) not in mine for pid in group.split()):
                 reasons.append("it ends a process this run did not start")
                 break

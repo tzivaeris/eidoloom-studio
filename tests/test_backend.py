@@ -8083,6 +8083,17 @@ def test_repeat_and_stray(c, projects, gw_port):
               all(asks.values()) and not any(passes.values()), ({k: v for k, v in asks.items() if not v}, {k: v for k, v in passes.items() if v}))
         check("data sent to a service on this machine that the project did not start asks; the folder's own server does not",
               "did not start (port 8811)" in other, other)
+        sm.APP.cfg["process_check"] = True
+        orun.id = f"ownrun{os.getpid()}"
+        mine_proc = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"], env={**os.environ, "STUDIO_RUN": orun.id},
+                                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        try:
+            time.sleep(0.3)
+            own_kill = sm.outward_effect(orun, f"kill {mine_proc.pid}")
+        finally:
+            mine_proc.kill()
+            mine_proc.wait()
+        check("a process the run started is its own even when no command's after-look saw it (it carries STUDIO_RUN)", not own_kill, own_kill)
         sm.sandboxed = lambda ws: True
         orun.ws = {"path": served, "id": "w", "sandbox": True}
         sm.sandbox_settings = lambda ws: {"network": "off"}
