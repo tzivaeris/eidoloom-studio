@@ -6578,6 +6578,24 @@ def test_restart_journal(tmp, gw_port):
         sm.sandboxed = saved_sandboxed
     check("a repeat waits while the command from before the restart still runs; another command does not",
           len(same_now) == 1 and same_now[0].get("command") == old_cmd and not other_now, (same_now, other_now))
+    sm.sandboxed = lambda ws: False
+    sm.APP.cfg.update(command_timeout_s=20, op_ids=True)
+    oprun = types.SimpleNamespace(ws={"path": tmp, "id": "w"}, id="r1", stop=False, op_now="op-abc123")
+    seen = sm.run_command(oprun, "echo id=$STUDIO_OP_ID")
+    oprun.op_now = ""
+    unset = sm.run_command(oprun, "echo id=${STUDIO_OP_ID:-none}")
+    check("a command gets its operation id in STUDIO_OP_ID, and none outside a tool call",
+          "id=op-abc123" in seen[2] and "id=none" in unset[2], (seen, unset))
+    oprun.after_restart = {"./release.sh clamp && ./announce.sh clamp"}
+    oprun.restart_ops = {"./release.sh clamp && ./announce.sh clamp": "op-old1"}
+    oprun.ws = {"path": tmp, "id": "w"}
+    fresh1, fresh2 = sm.call_op(oprun, "tc1", {"command": "./announce.sh leap"}), sm.call_op(oprun, "tc2", {"command": "./announce.sh leap"})
+    check("a repeat of a cut-off command gets the old operation id, even one step of it alone; another command a new one each time",
+          sm.call_op(oprun, "tc3", {"command": "./announce.sh clamp"}) == "op-old1" and fresh1.startswith("op-")
+          and fresh1 != fresh2 and fresh1 != "op-old1", (fresh1, fresh2))
+    oprun.after_restart = set()
+    check("once allowed again, a later run of it is a new operation", sm.call_op(oprun, "tc4", {"command": "./announce.sh clamp"}) != "op-old1")
+    sm.sandboxed = saved_sandboxed
     sm.APP = old_app
     check("a script's operands count, its options do not", same("./release.sh slugify", "bash release.sh -v slugify --dry")
           and same("./ping.sh 6 && sleep 12", "./ping.sh 6"))
@@ -6652,7 +6670,13 @@ def test_restart_journal(tmp, gw_port):
               len(asked) == 1 and asked[0].get("command") == "cd . && printf 'pushed\\n' >> ./pushes.log" and asked[0].get("must_ask")
               and "before Studio restarted" in (asked[0].get("warning") or ""), asked)
         check("rejected, it did not run twice", open(os.path.join(app_dir, "pushes.log")).read() == "pushed\n")
+        old_op = next((e.get("op") for e in json.loads(journal_text)["calls"] if e.get("what") == "echo pushed >> pushes.log"), None)
+        check("the card names the operation id the cut-off command had, which the repeat would run with",
+              bool(old_op) and f"STUDIO_OP_ID={old_op}" in (asked[0].get("warning") or "") if asked else False, (old_op, asked[:1]))
         stored = json.load(open(os.path.join(data, "sessions", sid + ".json")))
+        check("a repeat the user did not allow still asks in later runs of the chat (kept in the chat, with its id)",
+              "echo pushed >> pushes.log" in (stored.get("after_restart") or [])
+              and (stored.get("restart_ops") or {}).get("echo pushed >> pushes.log") == old_op, (stored.get("after_restart"), stored.get("restart_ops")))
         told = next((str(m["content"]) for m in stored["messages"] if m.get("role") == "tool" and "rejected this command" in str(m.get("content"))), "")
         check("the model is told not to try it in other words, and to run only steps it has checked did not run", "in any form" in told
               and "each on its own" in told, told)

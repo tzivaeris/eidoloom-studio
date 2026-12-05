@@ -9393,7 +9393,8 @@ def tool_run(run, args):
             if touched:
                 guard_event(run, "triggered", "repeat_check", "command_names_rejected", lapse=False, paths=touched)
             if again:
-                extra["warning"] = ((extra.get("warning") or "") + " " + RESTART_CARD).strip()
+                op = getattr(run, "op_now", "") if getattr(run, "op_now", "") == restart_op(run, command) else ""
+                extra["warning"] = ((extra.get("warning") or "") + " " + RESTART_CARD + (RESTART_OP_CARD.format(op=op) if op else "")).strip()
                 guard_event(run, "triggered", "run_journal", "repeat_after_restart", lapse=False, repeats=again[:3])
             if unnoted:
                 extra["warning"] = ((extra.get("warning") or "") + " " + JOURNAL_FAILED_CARD.format(why=unnoted)).strip()
@@ -9403,6 +9404,7 @@ def tool_run(run, args):
                 return False, "Command skipped", "The user rejected this command." + (" " + RESTART_REJECTED if again else "") + (f" Note: {note}" if note else "")
             for old_command in again:
                 run.after_restart.discard(old_command)      # one yes covers one more run
+            run.session["after_restart"] = sorted(run.after_restart)
     run.changed = run.changed or writes_files(command)
     run.ran_command = True
     # Every file with a rejected change is checked after the command, the ones it names too: one command can name one file
@@ -9713,9 +9715,9 @@ def hidden_failure(command, statuses):
 
 def run_command(run, command, extra_env=None):
     if run.ws.get("helper"):
-        return helper_run(run, command, extra_env or {})
+        return helper_run(run, command, {**({"STUDIO_OP_ID": run.op_now} if getattr(run, "op_now", "") else {}), **(extra_env or {})})
     timeout = APP.cfg["command_timeout_s"]
-    extra_env = extra_env or {}
+    extra_env = {**({"STUDIO_OP_ID": run.op_now} if getattr(run, "op_now", "") else {}), **(extra_env or {})}
     mark = "__studio_pipe_" + secrets.token_hex(6)
     # The command travels in a variable, not on bash's command line, so `pkill -f <part of the command>` cannot kill
     # the shell running it, which every model tried at least once.
@@ -13788,6 +13790,7 @@ def agent_loop(run):
                     ok, summ, out = execute_tool(run, name, args)
                     run.journal_unwritten = ""
                 journal_call(run, tc["id"], name, args, (ok, summ, out))
+                run.op_now = ""
                 progress_note = progress_check(run, name, args, getattr(run, "files_made", 0) + len(getattr(run, "command_made", None) or ()) > made_before)
                 if progress_note:
                     aside = (aside + "\n\n" + progress_note) if aside else progress_note
@@ -14922,8 +14925,11 @@ def agent_main(run):
     if is_codex(run.model):
         return codex_main(run)
     reason, summary = "error", None
-    run.after_restart = set(run.session.pop("after_restart", None) or [])
+    # kept in the chat until each is allowed again: a repeat in a later run (a resumed goal, the answer to a question)
+    # still asks and still gets the old operation id (2026-12-05; it was taken out of the chat at the first run before)
+    run.after_restart = set(run.session.get("after_restart") or [])
     run.cut_off_runs = list(run.session.get("cut_off_runs") or [])
+    run.restart_ops = dict(run.session.get("restart_ops") or {})
     try:
         start_run_branch(run)
         if APP.cfg["mcp"] and run.tools_enabled:
@@ -18178,14 +18184,42 @@ def journal_what(name, args):
     return json.dumps({k: v for k, v in args.items() if k != "progress"}, ensure_ascii=False)[:300]
 
 
+# Operation ids (2026-12-05, the user's review of 0.7.0, item 2, after the reliability benchmark): every command gets
+# STUDIO_OP_ID, an id for this one call, which a project's scripts can send as an Idempotency-Key to services that accept
+# one. A command that repeats one a restart cut off (restart_repeat) gets the old command's id again, from its journal
+# entry, so a service that honours the key does not do it twice even when no one can tell whether the first one took
+# effect. Config `op_ids`.
+RESTART_OP_CARD = (" Studio runs it with the same operation id as then (STUDIO_OP_ID={op}), so a service that takes it as an "
+                   "idempotency key answers as before without doing it again.")
+
+
+def call_op(run, tc_id, args):
+    """The operation id for a command: the cut-off command's own when this repeats one, else a new one."""
+    if not APP.cfg.get("op_ids", True):
+        return ""
+    return restart_op(run, str(args.get("command") or "")) or ("op-" + hashlib.sha256(f"{getattr(run, 'id', '')}/{tc_id}".encode()).hexdigest()[:24])
+
+
+def restart_op(run, command):
+    """The operation id of the command from before a restart that `command` repeats, while it still waits to be allowed again."""
+    ops = getattr(run, "restart_ops", None) or {}
+    for old in restart_repeat(run, command):
+        if ops.get(old):
+            return ops[old]
+    return ""
+
+
 def journal_call(run, tc_id, name, args, result=None):
     """Writes a call to the run's journal, on disk, as it starts (result None) or ends ((ok, summary, output)). Returns ""
     when written or not needed, else why it could not be written."""
+    if result is None and name == "run":
+        run.op_now = call_op(run, tc_id, args)
     if not APP.cfg.get("run_journal", True) or name in JOURNAL_SKIP or not getattr(run, "id", None):
         return ""
     entries = run.__dict__.setdefault("journal", [])
     if result is None:
-        entries.append({"id": tc_id, "tool": name, "what": journal_what(name, args), "state": "running", "at": time.time()})
+        entries.append({"id": tc_id, "tool": name, "what": journal_what(name, args), "state": "running", "at": time.time(),
+                        **({"op": run.op_now} if name == "run" and getattr(run, "op_now", "") else {})})
     else:
         entry = next((e for e in entries if e["id"] == tc_id), None)
         if entry is None:
@@ -18299,6 +18333,9 @@ def note_cut_off_runs(cut):
             if again:
                 session["after_restart"] = sorted(set(session.get("after_restart") or []) | set(again))
                 session["cut_off_runs"] = ((session.get("cut_off_runs") or []) + [entry["run"]])[-JOURNAL_KEEP:]
+                ops = {**(session.get("restart_ops") or {}),
+                       **{" ".join(c["what"].split()): c["op"] for c in calls if c.get("tool") == "run" and c.get("op")}}
+                session["restart_ops"] = dict(list(ops.items())[-JOURNAL_KEEP:])
             session["journal_noted"] = ((session.get("journal_noted") or []) + [entry["run"]])[-JOURNAL_KEEP:]
             events = session.setdefault("events", [])
             events.append({"type": "restart_calls", "at": time.time(),

@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- **Operation ids.** Every command gets `STUDIO_OP_ID`, an id for that one call, and a command that repeats one a stop cut off runs with the cut-off command's id again, so a project's script that sends it as an `Idempotency-Key` to a service that honours one is not done twice even when nobody can check whether the first run took effect (config `op_ids`). A repeat the user has not allowed yet now stays known in the chat for later runs; before, it was forgotten after the first run following the restart.
 - **A command that cannot be recorded does not reach outside.** When the run journal cannot be written, a command with
   an effect outside the project (a push, a publish, a deploy, a repeat of a command from before a stop) is refused
   instead of asking, since a yes cannot replace a record of what ran.
