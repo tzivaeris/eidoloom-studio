@@ -554,6 +554,9 @@ class Updates:
             self.info(item["id"]).pop("prev", None)
             raise Fail(f"the new version broke {model} ({'; '.join(broken)}), so the earlier one was put back")
         passed = sum(1 for t in after["tests"].values() if t.get("status") in CHECK_OK)
+        if after["tests"] and all(t.get("status") == "SKIPPED" for t in after["tests"].values()):
+            why = next((t.get("reason") for t in after["tests"].values() if t.get("reason")), "it did not load")
+            return message + f" {model} could not be checked after it ({why}): check it with Check now once the graphics card is free."
         note = (f" The check could not run before the update ({before['error']}); after it {passed} of {len(after['tests'])} passed."
                 if before.get("error") else f" {model} passed {passed} of {len(after['tests'])} check tests after it, as before.")
         return message + note
