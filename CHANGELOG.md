@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- **The agent sees its pages.** After a change to a page a server of the project serves, Studio's page check also sends a model that can see the screenshot (at most every two minutes); the browser tools on an address of this machine run `view_page` instead of failing; a command that sets up its own browser for screenshots (Playwright, Puppeteer, headless Firefox) is pointed to `view_page` once; and a run that served a page without showing it opens the Live tab on it when it ends. In the Reddit castle test Qwen4 never used `view_page`: it installed its own Playwright and looked at its screenshots through Blender's tools.
 - **Pictures from llama.cpp models.** A model whose server lists pictures among its inputs (llama.cpp started with `--mmproj`) counts as one that sees, so `view_page` screenshots reach it.
 - **A tool call cut off by the reply limit.** When a reply reaches its token limit inside a tool call, the model is told why nothing ran and to split the file into smaller parts, instead of getting "invalid JSON arguments"; the limit is config `max_reply_tokens` (8192). Qwen4 had sent the same whole-castle `write_file` four times.
 - **WebGL in page checks.** The agent's browser and `view_page`'s Chromium draw WebGL with Vulkan on a graphics card, or in software without one; before, every Three.js page they checked was blank.

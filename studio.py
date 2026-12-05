@@ -8350,6 +8350,8 @@ def tool_view_page(run, args):
     for old in sorted(os.listdir(shots), key=lambda n: os.path.getmtime(os.path.join(shots, n)))[:-MAX_LIVE_SHOTS]:
         os.remove(os.path.join(shots, old))
     has_shot = os.path.isfile(os.path.join(shots, shot_id + ".png"))
+    run.last_page = (port, path)
+    run.page_seen_at = time.monotonic()
     run.emit("page_view", port=port, path=seen.get("url") or path, title=seen.get("title") or "", status=seen.get("status") or 0, width=width,
              errors=page_errors(seen), failed=len(seen.get("failed") or []), shot=shot_id if has_shot else None, rendered=seen.get("rendered", True))
     lines = [f"Page http://localhost:{port}{seen.get('url') or path} at {width} pixels wide: HTTP {seen.get('status') or 'no answer'}, title {seen.get('title')!r}"]
@@ -8403,6 +8405,7 @@ def tool_open_preview(run, args):
     if port not in live_ports(run.ws):
         raise ApiError(400, f"nothing in this project listens on port {port}; start the server in the background first")
     run.emit("open_live", port=port, path=path)
+    run.page_opened = True
     return True, f"Opened :{port}{path}", (f"The page http://localhost:{port}{path} is open in a Live tab in the user's editor, if their Studio window is open. "
                                           "It shows the server as it runs, so keep the server running while they look at it.")
 
@@ -9434,6 +9437,11 @@ def tool_run(run, args):
     if not real and (notes := docstrings_after_command(run, python_before)):
         ok, summary, text = result
         result = ok, summary, text + "\n" + "\n".join(notes)
+    if SELF_SHOT_RE.search(command) and APP.cfg.get("live_view", True) and not run.__dict__.get("self_shot_noted"):
+        run.self_shot_noted = True
+        guard_event(run, "triggered", "page_check", "own_browser", lapse=False)
+        ok, summary, text = result
+        result = ok, summary, text + "\n" + SELF_SHOT_NOTE
     if not real and (note := processes_after_command(run)):
         ok, summary, text = result
         result = ok, summary, text + "\n" + note
@@ -10924,6 +10932,14 @@ def wait_for_browser(run):
 def tool_mcp(run, name, args):
     entry = run.mcp_tools[name]
     args = {k: v for k, v in args.items() if k != "progress"}
+    local = local_page(args.get("url")) if entry["server"] == "browser" and entry["tool"] == "browser_navigate" else None
+    if local and APP.cfg.get("live_view", True):
+        guard_event(run, "recovered", "page_check", "browser_local", lapse=False, port=local[0], path=local[1])
+        try:
+            ok, summary, text = tool_view_page(run, {"port": local[0], "path": local[1]})
+        except ApiError as exc:
+            ok, summary, text = False, "Page not opened", f"Error: {exc.message}"
+        return ok, summary, BROWSER_LOCAL_NOTE.format(url=args.get("url"), port=local[0], path=local[1]) + "\n\n" + text
     if not (entry["approval"] == "with_commands" and run.auto_commands) or run.plan_mode:
         shown = json.dumps(args, ensure_ascii=False, indent=1)
         decision, note = run.ask(kind="mcp" if entry["approval"] == "with_commands" else "mcp_ask", server=entry["server"], tool=entry["tool"],
@@ -13457,6 +13473,66 @@ def turn_guard(run, results, history):
 
 
 PAGE_FILES = (".html", ".htm", ".js", ".mjs", ".css")
+# Pictures and the Live tab (2026-12-05, the Reddit castle trial): Qwen4 never used view_page in three runs. It opened the
+# page with the browser tools (refused for this machine), then installed its own Playwright, ran Firefox headless, and
+# looked at its screenshots with Blender's `look`, while Studio's page check, which saw the page after every edit, sent
+# it only "no errors". Now the check sends a model that sees the screenshot too (at most every PAGE_SHOT_EVERY_S), the
+# browser tools on a local address run view_page instead, a command that builds its own screenshot gets a note once, and
+# a run that served a page and never showed it opens the Live tab when it ends.
+PAGE_SHOT_EVERY_S = 120
+PAGE_SHOT_NOTE = "Its screenshot (the first screen, 1280 pixels wide) is attached: check it looks as you meant."
+BROWSER_LOCAL_NOTE = ("Studio note: the browser tools cannot reach this machine, so Studio opened {url} with view_page "
+                      "instead; its answer follows. Next time call view_page with port {port} and path {path} directly; it "
+                      "runs WebGL and sends you the screenshot.")
+SELF_SHOT_RE = re.compile(r"(?i)(\b(npm|pnpm|yarn|pip3?|npx)\s+(i|install|add)\b[^\n;&|]*\b(playwright(-core)?|puppeteer(-core)?|selenium|pyppeteer)\b"
+                          r"|\bplaywright\s+install\b|\b(firefox|chromium|chromium-browser|google-chrome|chrome)\b[^\n;&|]*--(screenshot|headless|remote-debugging))")
+SELF_SHOT_NOTE = ("Studio note: this command sets up a browser of its own to look at a page. Studio's view_page does that "
+                  "already for any page a server of this project serves: a real Chromium with WebGL, clicks, typing and a phone "
+                  "width, and the screenshot comes to you. Use view_page with the server's port and path instead.")
+
+
+def check_picture(run, shot):
+    """The page check's screenshot as a picture for the model, when it sees and has not had one for PAGE_SHOT_EVERY_S."""
+    if not getattr(run, "vision", False) or not getattr(run, "session", None) or not os.path.isfile(shot):
+        return False
+    if time.monotonic() - run.__dict__.get("page_seen_at", -1e9) < PAGE_SHOT_EVERY_S:
+        return False
+    try:
+        data = open(shot, "rb").read()
+    except OSError:
+        return False
+    if not 0 < len(data) <= MAX_IMAGE_BYTES:
+        return False
+    stored = store_images(run.session["id"], [{"kind": "image", "name": "page_check.png", "mime": "image/png", "data": data}])
+    run.pending_pictures.append(("Studio's page check", [p["id"] for p in stored]))
+    run.page_seen_at = time.monotonic()
+    return True
+
+
+def local_page(url):
+    """(port, path) of an address on this machine (localhost, 127.0.0.1, 0.0.0.0, [::1]), else None."""
+    try:
+        u = urllib.parse.urlsplit(str(url or "").strip())
+    except ValueError:
+        return None
+    if u.scheme not in ("http", "https") or (u.hostname or "") not in ("localhost", "127.0.0.1", "0.0.0.0", "::1") or not u.port:
+        return None
+    return u.port, (u.path or "/") + (("?" + u.query) if u.query else "")
+
+
+def show_last_page(run, reason):
+    """At the end of a run that served a page and never showed it to the user: the Live tab opens on the last page checked."""
+    page = run.__dict__.get("last_page")
+    if not page or run.__dict__.get("page_opened") or run.stop or reason not in ("finished", "answered") or not APP.cfg.get("live_view", True):
+        return
+    try:
+        if page[0] not in live_ports(run.ws):
+            return                                    # its server has stopped
+    except ApiError:
+        return
+    run.emit("open_live", port=page[0], path=page[1])
+    run.page_opened = True
+    guard_event(run, "recovered", "page_check", "opened_at_end", lapse=False, port=page[0], path=page[1])
 PAGE_CHECKS_MAX = 12      # pages page_check opens in one run
 
 
@@ -13500,8 +13576,11 @@ def page_check(run):
         os.makedirs(shots, exist_ok=True)
         shot = os.path.join(shots, f"check-{secrets.token_hex(6)}.png")
         seen = render_page(f"http://127.0.0.1:{APP.cfg['port']}/live/{token}{path}", [], shot)
+        if seen is not None:
+            run.last_page = (port, path)
+        picture = check_picture(run, shot)            # a model that sees gets the page itself, now and then
         try:
-            os.remove(shot)                           # Studio's own check keeps no picture
+            os.remove(shot)                           # Studio's own check keeps no file
         except OSError:
             pass
         if seen is None:                              # no Chromium here: said once a run, never taken as a pass
@@ -13518,6 +13597,9 @@ def page_check(run):
         failed = seen.get("failed") or []
         if 200 <= status < 400 and not errors and not failed:
             guard_event(run, "triggered", "page_check", "page_ok", lapse=False, page=path)
+            if picture:
+                notes.append(f"Studio note: Studio opened {path} (http://localhost:{port}{path}) after your change: no errors. "
+                             + PAGE_SHOT_NOTE)
             continue
         guard_event(run, "triggered", "page_check", "page_errors", page=path, errors=len(errors), failed=len(failed))
         lines = [f"Studio opened {path} (http://localhost:{port}{path}) after your change: HTTP {status or 'no answer'}"]
@@ -13526,6 +13608,8 @@ def page_check(run):
         if failed:
             lines.append(f"{len(failed)} failed request{'s' if len(failed) != 1 else ''}:\n  " + "\n  ".join(f[:200] for f in failed[:6]))
         lines.append("Fix these and check the page again with view_page before you go on.")
+        if picture:
+            lines.append(PAGE_SHOT_NOTE)
         notes.append("Studio note: " + "\n".join(lines))
     return "\n\n".join(notes) or None
 
@@ -14990,6 +15074,7 @@ def agent_main(run):
             files = run_files(run, before) if run.tools_enabled else []
             if files:
                 run.emit("files", files=files[:SWEEP_SHOWN], total=len(files))
+            show_last_page(run, reason)
             left = file_words_left(run) if not run.stop else []
             if left:                        # what the user should know is still in the files after the run
                 run.emit("words_left", files=[{"path": rel, "words": words[:FILE_SPELL_SHOWN]} for rel, words in left[:12]])

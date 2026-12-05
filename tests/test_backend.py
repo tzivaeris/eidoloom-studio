@@ -5350,8 +5350,56 @@ def test_progress_check():
             sm.APP.cfg["page_check"] = False
             pg.web_edited = {"web/main.js"}
             check("config page_check turns it off", sm.page_check(pg) is None and len(opened) == 2)
+            # 2026-12-05, the Reddit castle trial: a model that sees gets the page check's screenshot (now and then), the
+            # browser tools on a local address run view_page, a command building its own screenshot gets a note, and a
+            # page never shown opens in the Live tab at the end.
+            sm.APP.cfg["page_check"] = True
+            png = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==")
+            sm.render_page = lambda url, actions, shot, *a, **k: (open(shot, "wb").write(png), {"status": 200, "console": [], "failed": []})[1]
+            seer = types.SimpleNamespace(ws={"path": site}, owner="ann", emit=lambda kind, **k: None, vision=True,
+                                         session={"id": "s" + os.urandom(5).hex()}, pending_pictures=[])
+            seer.web_edited = {"web/main.js"}
+            shown = sm.page_check(seer)
+            seer.web_edited = {"web/main.js"}
+            again = sm.page_check(seer)
+            check("a model that sees gets the page check's screenshot with a clean page, at most every two minutes",
+                  shown and "no errors" in shown and "screenshot" in shown and len(seer.pending_pictures) == 1 and again is None
+                  and seer.last_page == (8080, "/web/index.html"), (shown, again, seer.pending_pictures))
+            blind_model = types.SimpleNamespace(ws={"path": site}, owner="ann", emit=lambda kind, **k: None, vision=False,
+                                                session={"id": "s2"}, pending_pictures=[], web_edited={"web/main.js"})
+            check("a model that cannot see gets no picture", sm.page_check(blind_model) is None and not blind_model.pending_pictures)
         finally:
             sm.live_server_roots, sm.render_page, sm.make_live_token = saved_fns
+        check("an address on this machine is a local page, another is not",
+              sm.local_page("http://127.0.0.1:8710/") == (8710, "/") and sm.local_page("http://localhost:8017/a.html?v=2") == (8017, "/a.html?v=2")
+              and sm.local_page("https://example.com:8080/") is None and sm.local_page("http://127.0.0.1/") is None)
+        check("a command that sets up its own browser for screenshots is told about view_page; a server or a library is not",
+              all(sm.SELF_SHOT_RE.search(c) for c in ("npm i playwright", "cd /tmp/pw && npm install playwright-core", "npx playwright install chromium",
+                                                       "firefox --headless --screenshot /tmp/a.png http://localhost:1"))
+              and not any(sm.SELF_SHOT_RE.search(c) for c in ("python3 -m http.server 8000", "npm install three", "node serve.js")))
+        saved_view, saved_ports = sm.tool_view_page, sm.live_ports
+        try:
+            sm.tool_view_page = lambda run, args: (True, "HTTP 200", f"Page http://localhost:{args['port']}{args['path']}: HTTP 200")
+            nav = types.SimpleNamespace(mcp_tools={"mcp__browser__browser_navigate": {"server": "browser", "tool": "browser_navigate"}},
+                                        emit=lambda kind, **k: None)
+            ok, _, text = sm.tool_mcp(nav, "mcp__browser__browser_navigate", {"url": "http://127.0.0.1:8710/index.html"})
+            check("the browser tools on a local address run view_page instead, and say so",
+                  ok and "Studio opened http://127.0.0.1:8710/index.html with view_page" in text and "Page http://localhost:8710/index.html" in text, text)
+            shown_live = []
+            end = types.SimpleNamespace(ws={"path": site}, stop=False, last_page=(8710, "/"), emit=lambda kind, **k: shown_live.append((kind, k)))
+            sm.live_ports = lambda ws: {8710}
+            sm.show_last_page(end, "finished")
+            sm.show_last_page(end, "finished")
+            check("a run that served a page and never showed it opens the Live tab once at the end",
+                  [k for k, _ in shown_live].count("open_live") == 1 and ("open_live", {"port": 8710, "path": "/"}) in shown_live, shown_live)
+            shown_live.clear()
+            sm.show_last_page(types.SimpleNamespace(ws={"path": site}, stop=False, last_page=(8710, "/"), page_opened=True,
+                                                    emit=lambda kind, **k: shown_live.append(kind)), "finished")
+            sm.live_ports = lambda ws: set()
+            sm.show_last_page(types.SimpleNamespace(ws={"path": site}, stop=False, last_page=(8710, "/"), emit=lambda kind, **k: shown_live.append(kind)), "finished")
+            check("not when the model opened it itself, nor when its server has stopped", not shown_live, shown_live)
+        finally:
+            sm.tool_view_page, sm.live_ports = saved_view, saved_ports
         sm.APP.cfg["progress_check"] = False
         run4 = types.SimpleNamespace(turns=0, mcp_tools=run.mcp_tools, emit=lambda kind, **k: None)
         off = [sm.progress_check(run4, code, {"code": "x"}, False) for _ in range(40)]
