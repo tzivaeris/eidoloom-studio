@@ -6474,6 +6474,25 @@ def test_model_servers(tmp):
         s, d, _ = admin.post("/api/admin/model_servers", {"servers": []})
         check("removing the server takes its models out of the picker", s == 200 and "qwen4-35b-a3b" not in [m["name"] for m in d["models"]]
               and json.load(open(config))["model_servers"] == [], d.get("servers"))
+        # Recently removed (2026-12-05, the user's request): a removed server can be restored as it was, or forgotten.
+        gone = {h["url"]: h for h in d.get("removed", [])}
+        check("removed servers are kept, newest first, with their start command and whether a key is kept (never the key)",
+              [h["url"] for h in d.get("removed", [])][:2] == [extra_url, start_url] and gone[start_url]["command"] == command
+              and gone[extra_url]["has_key"] is True and "sk-extra" not in json.dumps(d), d.get("removed"))
+        s, d, _ = admin.post("/api/admin/model_servers/removed", {"url": extra_url, "action": "restore"})
+        back = next((sv for sv in d.get("servers", []) if sv["url"] == extra_url), {})
+        check("Restore puts a server back as it was, its key too, and takes it out of the history",
+              s == 200 and back.get("ok") and back.get("has_key") and "qwen4-35b-a3b" in [m["name"] for m in d["models"]]
+              and extra_url not in [h["url"] for h in d.get("removed", [])], d)
+        check("a server listed already is not restored twice, and only admins may restore",
+              admin.post("/api/admin/model_servers/removed", {"url": "http://127.0.0.1:1", "action": "restore"})[0] == 404
+              and bob.post("/api/admin/model_servers/removed", {"url": start_url, "action": "restore"})[0] == 403)
+        s, d, _ = admin.post("/api/admin/model_servers/removed", {"url": start_url, "action": "forget"})
+        check("Forget drops a removed server for good", s == 200 and start_url not in [h["url"] for h in d.get("removed", [])]
+              and start_url not in json.dumps(json.load(open(config))), d.get("removed"))
+        admin.post("/api/admin/model_servers", {"servers": []})
+        s, d, _ = admin.post("/api/admin/model_servers/removed", {"url": extra_url, "action": "forget"})
+        check("and with it its saved key", s == 200 and "sk-extra" not in open(config).read() and d.get("removed") == [], d.get("removed"))
     finally:
         for proc in servers + [gw]:
             proc.terminate()

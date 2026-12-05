@@ -4011,7 +4011,9 @@ def api_model_servers(req):
                          "start_error": (EXTRA_STARTS.get(sv["url"]) or {}).get("error") or "",
                          "warning": KEY_IN_CLEAR if key_in_clear(sv["url"], sv["key"]) else "",
                          **{k: p.get(k) for k in ("ok", "label", "count", "error")}}
-                        for sv, p in zip(servers, probes)]}
+                        for sv, p in zip(servers, probes)],
+            "removed": [{"name": h.get("name") or h["url"], "url": h["url"], "command": h.get("command") or "", "has_key": bool(h.get("key")),
+                         "removed_at": h.get("removed_at")} for h in removed_model_servers()]}
 
 
 @route("POST", "/api/admin/model_servers", admin=True)
@@ -4052,17 +4054,67 @@ def api_model_servers_save(req):
         if command and command.strip():
             entry["command"] = command.strip()
         out.append(entry)
+    removed = []
     for gone in extra_model_servers():
         if not any(gateway_same(gone["url"], o["url"]) for o in out):
             if extra_in_use(gone):
                 raise ApiError(409, f"{gone['name']} is in use by a run; remove it when the run has ended")
             EXTRA_STARTS.pop(gone["url"], None)
             extra_stop(gone)                    # a server Studio started is not left running with no one to stop it
+            removed.append({k: v for k, v in (("name", gone["name"]), ("url", gone["url"]), ("key", gone["key"]),
+                                              ("command", gone["command"])) if v} | {"removed_at": round(time.time())})
     with APP.mcp_edit:
         stored = read_json(APP.config_path, {}) or {}
         stored["model_servers"] = out
-        write_json_atomic(APP.config_path, stored, private=bool(stored.get("gateway_key") or any(e.get("key") for e in out)))
+        if removed:
+            history = [h for h in removed_model_servers(stored) if not any(gateway_same(h["url"], r["url"]) for r in removed + out)]
+            stored["model_servers_removed"] = (removed + history)[:REMOVED_KEEP]
+            APP.cfg["model_servers_removed"] = stored["model_servers_removed"]
+        write_json_atomic(APP.config_path, stored, private=private_config(stored))
         APP.cfg["model_servers"] = out
+    with APP.lock:
+        APP.models_cache = {"t": 0.0, "models": [], "ok": False}
+    models, ok = get_models()
+    return {**api_model_servers(req), "models": models, "gateway_ok": ok}
+
+
+REMOVED_KEEP = 20          # removed model servers kept for a restore (config model_servers_removed)
+
+
+def removed_model_servers(cfg=None):
+    """Recently removed model servers, newest first: [{name, url, key?, command?, removed_at}]."""
+    cfg = APP.cfg if cfg is None else cfg
+    return [h for h in (cfg.get("model_servers_removed") or []) if isinstance(h, dict) and isinstance(h.get("url"), str)]
+
+
+def private_config(stored):
+    """Whether the config file holds a key and must be readable by its owner only."""
+    return bool(stored.get("gateway_key") or any(e.get("key") for e in (stored.get("model_servers") or []) + (stored.get("model_servers_removed") or [])
+                                                 if isinstance(e, dict)))
+
+
+@route("POST", "/api/admin/model_servers/removed", admin=True)
+def api_model_servers_removed(req):
+    """A removed model server: {url, action: restore|forget}. Restore puts it back in the list as it was (name, address,
+    key, start command); forget drops it from the history for good, its key with it."""
+    url, action = req.field("url"), req.field("action")
+    if action not in ("restore", "forget"):
+        raise ApiError(400, "action is restore or forget")
+    with APP.mcp_edit:
+        stored = read_json(APP.config_path, {}) or {}
+        history = removed_model_servers(stored)
+        item = next((h for h in history if isinstance(url, str) and gateway_same(h["url"], url)), None)
+        if not item:
+            raise ApiError(404, "no such removed server")
+        if action == "restore":
+            listed = [s for s in (stored.get("model_servers") or []) if isinstance(s, dict)]
+            if any(gateway_same(s.get("url", ""), item["url"]) for s in listed) or gateway_same(item["url"], APP.cfg["gateway"]):
+                raise ApiError(409, f"{item['url']} is listed already")
+            stored["model_servers"] = listed + [{k: item[k] for k in ("name", "url", "key", "command") if item.get(k)}]
+            APP.cfg["model_servers"] = stored["model_servers"]
+        stored["model_servers_removed"] = [h for h in history if h is not item]
+        APP.cfg["model_servers_removed"] = stored["model_servers_removed"]
+        write_json_atomic(APP.config_path, stored, private=private_config(stored))
     with APP.lock:
         APP.models_cache = {"t": 0.0, "models": [], "ok": False}
     models, ok = get_models()

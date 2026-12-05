@@ -218,7 +218,7 @@ function dialog({ title, body, buttons, input, small = true }) {
   });
 }
 async function confirmBox(title, text, okLabel = 'OK', danger = false) {
-  return (await dialog({ title, body: text, buttons: [{ label: 'Cancel', value: false }, { label: okLabel, value: true, kind: danger ? 'primary' : 'primary' }] })) === true;
+  return (await dialog({ title, body: text, buttons: [{ label: 'Cancel', value: false }, { label: okLabel, value: true, kind: danger ? 'danger' : 'primary' }] })) === true;
 }
 async function promptBox(title, value = '', placeholder = '') {
   const r = await dialog({ title, input: { value, placeholder }, buttons: [{ label: 'Cancel', value: false }, { label: 'OK', value: 'ok', kind: 'primary' }] });
@@ -1606,7 +1606,8 @@ function extraServersCard(onSaved) {
   const command = el('input', { class: 'dlg-input msrv-cmd', placeholder: 'Start command, if Studio should start it (such as ~/models/serve.sh)', 'aria-label': 'Start command', spellcheck: 'false' });
   const result = el('small', { class: 'msrv-result muted' });
   const say = (text, kind = 'muted') => { result.textContent = text; result.className = 'msrv-result ' + kind; };
-  let servers = [];
+  let servers = [], removed = [];
+  const gone = el('div', { class: 'msrv-removed' });
   const plural = n => `${n} model${n === 1 ? '' : 's'}`;
   const kept = o => ({ name: o.name, url: o.url, ...(o.command ? { command: o.command } : {}) });     // the key stays on the server
   let polling = null;
@@ -1635,10 +1636,27 @@ function extraServersCard(onSaved) {
     say('Saving…');
     try {
       const d = await POST('/api/admin/model_servers', { servers: next });
-      servers = d.servers; draw(); say(done, 'ok'); await reloadModels(); if (onSaved) onSaved();
+      servers = d.servers; removed = d.removed || []; draw(); say(done, 'ok'); await reloadModels(); if (onSaved) onSaved();
     } catch (e) { sv.stopping = false; draw(); say(e.message, 'err'); }
   };
-  const draw = () => list.replaceChildren(...(servers.length ? servers.map(sv => el('div', { class: 'msrv-row', 'data-url': sv.url },
+  const undo = async (h, action) => {
+    if (action === 'forget' && !(await confirmBox(`Forget ${h.name}?`, `${h.name} (${h.url}) leaves Recently removed for good${h.has_key ? ', and its saved key with it' : ''}. To use it again you would add it by hand.`, 'Forget', true))) return;
+    say(action === 'restore' ? `Restoring ${h.name}…` : `Forgetting ${h.name}…`);
+    try {
+      const d = await POST('/api/admin/model_servers/removed', { url: h.url, action });
+      servers = d.servers; removed = d.removed || []; draw(); say(action === 'restore' ? `${h.name} is back` : `${h.name} is forgotten`, 'ok');
+      if (action === 'restore') { await reloadModels(); if (onSaved) onSaved(); }
+    } catch (e) { say(e.message, 'err'); }
+  };
+  const drawRemoved = () => gone.replaceChildren(...(removed.length ? [el('details', { class: 'msrv-gone' },
+    el('summary', { text: `Recently removed (${removed.length})` }),
+    ...removed.map(h => el('div', { class: 'msrv-row' },
+      el('span', { class: 'grow' }, el('b', { text: h.name }), ' ', el('code', { text: h.url }),
+        el('small', { class: 'muted', text: (h.removed_at ? ' · removed ' + new Date(h.removed_at * 1000).toLocaleString() : '') + (h.has_key ? ' · key kept' : '') }),
+        h.command ? el('div', { class: 'msrv-cmdline' }, el('small', { class: 'muted', text: 'Starts with ' }), el('code', { text: h.command })) : null),
+      el('button', { class: 'btn sm', onclick: () => undo(h, 'restore') }, 'Restore'),
+      el('button', { class: 'btn sm', onclick: () => undo(h, 'forget') }, 'Forget'))))] : []));
+  const draw = () => drawRemoved() || list.replaceChildren(...(servers.length ? servers.map(sv => el('div', { class: 'msrv-row', 'data-url': sv.url },
     el('span', { class: 'msrv-dot ' + (sv.starting || sv.stopping ? 'busy' : sv.ok && sv.count ? 'ok' : 'err') }),
     el('span', { class: 'grow' }, el('b', { text: sv.name }), ' ', el('code', { text: sv.url }),
       el('small', { class: 'muted', text: ' · ' + (sv.stopping ? 'stopping' : sv.starting ? 'starting' : sv.ok ? plural(sv.count || 0) : (sv.command ? 'stopped; Studio starts it when a chat needs it' : (sv.error || 'not answering now'))) + (sv.has_key ? ' · key saved' : '') }),
@@ -1655,17 +1673,17 @@ function extraServersCard(onSaved) {
     el('button', { class: 'btn sm', onclick: async () => {
       const text = [`${sv.name} (${sv.url}) leaves the list, and its models leave the picker.`,
         sv.started_by_studio || sv.starting ? 'Studio started it, so it is stopped now and the graphics card is freed.' : sv.command ? 'Studio will no longer start it.' : 'The server itself keeps running; Studio only stops reaching it.',
-        sv.has_key ? 'Its saved key is forgotten.' : ''].filter(Boolean).join('\n\n');
+        'You can restore it, as it is now, from Recently removed below.'].filter(Boolean).join('\n\n');
       if (!(await confirmBox(`Remove ${sv.name}?`, text, 'Remove', true))) return;
       save(servers.filter(o => o.url !== sv.url).map(kept), `Removed ${sv.name}`);
     } }, 'Remove')))
     : [el('small', { class: 'muted', text: 'None yet.' })]));
   const load = async () => {
-    try { servers = (await GET('/api/admin/model_servers')).servers; draw(); follow(); } catch (e) { say(e.message, 'err'); }
+    try { const d = await GET('/api/admin/model_servers'); servers = d.servers; removed = d.removed || []; draw(); follow(); } catch (e) { say(e.message, 'err'); }
   };
   const card = el('div', { class: 'ac-card msrv msrv-more' }, el('b', { text: 'More model servers' }),
     el('small', { class: 'muted', text: 'Their models join the picker beside the server above, for a model it does not have: llama.cpp (llama-server), LM Studio, vLLM, another Ollama. With a start command, Studio starts the server when a chat needs one of its models (freeing the graphics card first), stops it when another local model needs the card, and after 15 minutes unused. Adding an address that is listed already replaces it.' }),
-    list, el('div', { class: 'msrv-sub', text: 'Add a server' }),
+    list, gone, el('div', { class: 'msrv-sub', text: 'Add a server' }),
     el('div', { class: 'msrv-form' }, name, addr, key, command),
     el('div', { class: 'msrv-acts' },
       el('button', { class: 'btn sm', onclick: async () => {
