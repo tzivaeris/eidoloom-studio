@@ -6472,6 +6472,23 @@ def test_cli(tmp, gw_port):
         check("a helper that ends with plain text instead of report still hands that text back", sres["reason"] == "finished"
               and "has a README.md" in sres["summary"], sres)
     check("and a private Studio's temporary data is removed when it closes", not os.path.exists(data_dir))
+    def mock_ps(models):
+        req = urllib.request.Request(f"{gw}/_mock/ps", json.dumps({"models": models}).encode(), {"Content-Type": "application/json"})
+        urllib.request.urlopen(req, timeout=5).read()
+    mock_ps([{"name": "llama3.2:3b", "size": 34 * 2 ** 30, "size_vram": 21 * 2 ** 30, "context_length": 131072}])
+    try:
+        with eidoloom_sdk.Studio.private(gw, folders=[folder]) as studio:
+            ev = []
+            studio.send(studio.open_folder(folder), "Please list the files", "llama3.2:3b").wait(on_event=ev.append)
+            notes = [e for e in ev if e.get("type") == "notice"]
+            ev2 = []
+            mock_ps([{"name": "llama3.2:3b", "size": 34 * 2 ** 30, "size_vram": 33 * 2 ** 30}])
+            studio.send(studio.open_folder(folder), "Please list the files", "llama3.2:3b").wait(on_event=ev2.append)
+    finally:
+        mock_ps([])
+    check("an Ollama model partly on the CPU is named in the chat once a run, with how much did not fit (Qwen4 at 128K: 13 of 34 GB)",
+          len(notes) == 1 and "13.0 of 34.0 GB (38%) did not fit on the graphics card, its context of 131,072 tokens included" in notes[0]["text"]
+          and not any(e.get("type") == "notice" for e in ev2), notes)
     kept_dir = os.path.join(tmp, "cli-kept-data")
     seen = []
     for _ in range(2):
@@ -6479,6 +6496,48 @@ def test_cli(tmp, gw_port):
             seen.append(bool(studio.models()))
     check("a private Studio's own data folder used again signs in again (its password kept there, readable only by its owner)",
           seen == [True, True] and oct(os.stat(os.path.join(kept_dir, "private-password")).st_mode)[-3:] == "600", seen)
+
+
+def test_card_wait():
+    """Runs on models of different programs take turns on the graphics card (the card trial of 2026-12-06)."""
+    print("the graphics card shared between model servers (wait_for_card)")
+    sys.path.insert(0, ROOT)
+    import studio as sm
+    import threading as _th
+    saved = (sm.APP, sm.extra_server, sm.strata_dir)
+    sm.APP = types.SimpleNamespace(active={}, cfg={"gateway": "http://127.0.0.1:8787"})
+    sm.extra_server = lambda m: {"url": "http://127.0.0.1:8806", "command": "serve.sh"} if m == "vision" else ({"url": "http://10.0.0.5:8000"} if m == "far" else None)
+    sm.strata_dir = lambda: None
+    try:
+        check("which program holds the card: a server Studio starts, the gateway here, none for a server elsewhere or Codex",
+              sm.card_backend("vision") == ("server", "http://127.0.0.1:8806") and sm.card_backend("qwen4") == ("gateway",)
+              and sm.card_backend("far") is None and sm.card_backend("codex:gpt-6") is None)
+        said = []
+        holder = types.SimpleNamespace(model="qwen4", card_ready=True, finished=False, stop=False)
+        waiting = types.SimpleNamespace(model="vision", stop=False, emit=lambda kind, **d: said.append(d.get("text")))
+        same = types.SimpleNamespace(model="qwen3.6:32k", stop=False, emit=lambda kind, **d: said.append(d.get("text")))
+        sm.APP.active = {"a": holder, "b": waiting}
+        sm.wait_for_card(same)
+        check("another model on the same program does not wait (Ollama swaps its own models)", getattr(same, "card_ready", False))
+        t = _th.Thread(target=sm.wait_for_card, args=(waiting,), daemon=True)
+        t.start()
+        t.join(1.5)
+        check("a run on another program waits while a working run holds the card, and says why", t.is_alive()
+              and not getattr(waiting, "card_ready", False) and any("Waiting for the graphics card" in (x or "") and "qwen4" in x for x in said), said)
+        holder.finished = True
+        t.join(5)
+        check("and goes on once that run has ended", not t.is_alive() and waiting.card_ready)
+        stopped = types.SimpleNamespace(model="vision", stop=True, emit=lambda kind, **d: None)
+        holder.finished = False
+        sm.APP.active = {"a": holder}
+        try:
+            sm.wait_for_card(stopped)
+            ok = False
+        except sm.Stopped:
+            ok = True
+        check("Stop ends the wait", ok)
+    finally:
+        sm.APP, sm.extra_server, sm.strata_dir = saved
 
 
 def test_model_servers(tmp):
@@ -7425,6 +7484,7 @@ def main():
         if not only or "test_session_cache" in only:
             test_session_cache(c, projects, gw_port, cfg_path)
         if not only or "test_model_servers" in only:
+            test_card_wait()
             test_model_servers(tmp)
         if not only or "test_cli" in only:
             test_cli(tmp, gw_port)

@@ -24,6 +24,8 @@ LSP_IDLE_S = 600
 LSP_MAX = 4                       # servers at once; the least recently used stops first
 FIRST_WAIT_S = 25.0               # a server's first analysis of a project (pyright reads the standard library's stubs)
 WAIT_S = 6.0
+TS_CHANGE_WAIT_S = 3.0
+OTHERS_WAIT_S = 1.5             # after the edited file's diagnostics, how long the files that import it may take
 SETTLE_S = 0.4                    # more diagnostics may follow the first answer
 LANGS = {".py": "python", ".pyi": "python", ".js": "typescript", ".jsx": "typescript", ".mjs": "typescript", ".cjs": "typescript",
          ".ts": "typescript", ".tsx": "typescript", ".mts": "typescript", ".cts": "typescript"}
@@ -90,7 +92,7 @@ class LspClient:
         ts = tsserver_path(servers_dir)
         if lang == "typescript" and ts:
             init["initializationOptions"] = {"tsserver": {"path": ts}, "preferences": {"includeCompletionsForModuleExports": False}}
-        self.request("initialize", init, timeout=30)
+        self.server_caps = (self.request("initialize", init, timeout=30) or {}).get("capabilities") or {}
         self.notify("initialized", {})
 
     # -- the wire ---------------------------------------------------------------------------------------------------
@@ -248,12 +250,21 @@ class LspClient:
         with self.cond:
             return self.published.get(uri(path), 0)
 
-    def wait_many(self, marks, timeout):
+    def wait_many(self, marks, timeout, first=None):
         """{path: diagnostics} once each document has been published after its mark; the ones still waiting at the
-        timeout keep their last diagnostics (None when they have none)."""
+        timeout keep their last diagnostics (None when they have none). With `first`, the others get at most
+        OTHERS_WAIT_S after it: typescript-language-server publishes a file again only when its errors change, so an
+        edit that breaks nothing elsewhere waited the whole timeout (7 s an edit)."""
         end = time.monotonic() + timeout
         keys = {path: uri(path) for path in marks}
         with self.cond:
+            if first in keys:
+                while self.published.get(keys[first], 0) <= marks[first]:
+                    left = end - time.monotonic()
+                    if left <= 0 or not self.alive():
+                        break
+                    self.cond.wait(left)
+                end = min(end, time.monotonic() + OTHERS_WAIT_S)
             while any(self.published.get(u, 0) <= marks[p] for p, u in keys.items()):
                 left = end - time.monotonic()
                 if left <= 0 or not self.alive():
@@ -436,14 +447,16 @@ class LspPool:
             marks = {path: c.show(full, old if old is not None else new)}
             for rel, text in texts.items():
                 marks[rel] = c.show(os.path.join(root, rel), text)
-            got = c.wait_many({os.path.join(root, r): m for r, m in marks.items()}, wait)
+            got = c.wait_many({os.path.join(root, r): m for r, m in marks.items()}, wait, first=full)
             if got.get(full) is None:
                 return None
             if old is not None:
                 before = {r: errors_of(got.get(os.path.join(root, r))) for r in marks}
                 marks = {r: c.published_count(os.path.join(root, r)) for r in marks}
                 marks[path] = c.show(full, new)
-                got = c.wait_many({os.path.join(root, r): m for r, m in marks.items()}, WAIT_S)
+                # typescript-language-server sends a file's diagnostics again only when they change, and has no way to
+                # ask for them: no answer within a short wait means the same as before
+                got = c.wait_many({os.path.join(root, r): m for r, m in marks.items()}, TS_CHANGE_WAIT_S if c.lang == "typescript" else WAIT_S, first=full)
                 if got.get(full) is None:
                     return None
             fresh = []

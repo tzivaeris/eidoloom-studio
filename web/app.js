@@ -6585,7 +6585,7 @@ const A = {
   stick: true, doneSeen: false, retry: 0, stopping: false, lastReason: '', raf: 0, sendBusy: false,
 };
 const msgsEl = $('#msgs');
-const SSE_TYPES = ['user', 'words_left', 'text_fixed', 'status', 'token', 'thinking', 'tool_call', 'tool_result', 'approval', 'approval_resolved', 'rejection_allowed', 'file_changed', 'skill_saved', 'plan', 'page_view', 'open_live', 'open_browser', 'tool_picture', 'tool_progress', 'sent_back', 'usage', 'check', 'git_branch', 'compacted', 'files', 'goal', 'timeskip', 'error', 'done', 'codex_usage', 'subagent'];
+const SSE_TYPES = ['user', 'words_left', 'text_fixed', 'status', 'token', 'thinking', 'tool_call', 'tool_result', 'approval', 'approval_resolved', 'rejection_allowed', 'file_changed', 'skill_saved', 'plan', 'page_view', 'open_live', 'open_browser', 'tool_picture', 'tool_progress', 'sent_back', 'usage', 'check', 'git_branch', 'compacted', 'files', 'goal', 'timeskip', 'error', 'done', 'codex_usage', 'subagent', 'notice'];
 
 function scrollNow() { msgsEl.scrollTop = msgsEl.scrollHeight; }
 function scrollMaybe() { if (A.stick) scrollNow(); }
@@ -7631,6 +7631,9 @@ function handleEvent(type, d, live) {
       let node = A.tools.get(d.id);
       if (!node) { node = toolRow(d.id, d.name, null); A.tools.set(d.id, node); addBlock(node); }
       toolResult(node, d); foldActivity(node); scrollMaybe(); break;
+    }
+    case 'notice': {             // something about the run the person should know, such as a model partly on the CPU
+      finishCur(); addBlock(el('div', { class: 'm-notice ' + (d.kind || ''), text: d.text || '' })); break;
     }
     case 'subagent': {           // a helper agent (the delegate tool): its task, its own calls inside, its findings at the end
       A.helpers = A.helpers || new Map();

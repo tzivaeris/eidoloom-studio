@@ -207,7 +207,7 @@ Agent (one active run per workspace):
 `status{text}` · `token{text}` · `thinking{text}` · `tool_call{id,name,args}` · `tool_result{id,name,ok,summary,output}` (output ≤ 4000 chars) ·
 `approval{approval_id,kind:"edit"|"command",path?,old?,new?,command?}` (edits carry full old and new content) ·
 `approval_resolved{approval_id,decision}` · `file_changed{path,checkpoint}` · `usage{prompt_tokens,completion_tokens,turn,max_turns}` ·
-`subagent{id,state:"start"|"working"|"done",task?,turns?,tokens_in?,tokens_out?,seconds?,reason?,findings?}` (a helper agent of the
+`notice{kind,text}` (something about the run the person should know, such as an Ollama model partly on the CPU) · `subagent{id,state:"start"|"working"|"done",task?,turns?,tokens_in?,tokens_out?,seconds?,reason?,findings?}` (a helper agent of the
 `delegate` tool; its own `tool_call`/`tool_result` events carry `sub:<id>`, and its tokens are not in `usage`) ·
 `error{text}` · `user{text,guided,plan_mode?,saved_as?,mi}` (guidance, above) · `compacted{before,after,summary}` ·
 `files{files[{path,status:new|changed|deleted,added?,removed?}],total}` (what the run changed, its commands' files included, from a

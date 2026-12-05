@@ -130,6 +130,7 @@ DEFAULT_CONFIG = {
     "timeskip_max_mb": 2048,      # Time-skip copies the folder; larger folders are refused                # scheduled agent runs and /loop, run by the server while nobody watches        # /goal: how many times a run is sent back to its goal before it stops to ask
     "turn_guard": True,           # a run going in circles (failing calls, plans rewritten, the same call again) gets a note, then stops
     "page_check": True,           # after the agent changes a page (.html/.js/.css) a local server serves, Studio opens it and reports its errors
+    "card_wait": True,            # a run waits while another run's model holds the graphics card through another program
     "lsp": True,                  # language servers (pyright, typescript-language-server) for errors after edits, uses and renames
     "lsp_dir": "~/.local/opt/lsp",  # where Tools & setup installs them (npm); servers on PATH are used too
     "repo_map": True,             # the repo_map and find_symbol tools: the project's definitions, ranked, and a name's definitions and uses
@@ -1356,13 +1357,75 @@ def free_card_here(server, run):
                 run.emit("status", text="Unloaded Strata to make room on the graphics card…")
         except (OSError, ValueError, http.client.HTTPException, GatewayStatus):
             pass
-    try:
-        for m in (gateway_json("GET", "/api/ps", timeout=5).get("models") or []):
-            if isinstance(m, dict) and m.get("name") and "strata" not in m["name"]:
-                gateway_json("POST", "/api/generate", {"model": m["name"], "keep_alive": 0}, timeout=60)
-    except (OSError, ValueError, http.client.HTTPException, GatewayStatus):
-        pass
+    unload_gateway_models(run)
     free_tool_memory(wait_s=30, min_held=COMFY_HELD_LIMIT)
+
+
+def unload_gateway_models(run=None, wait_s=40):
+    """Unloads the gateway's (Ollama's) loaded models that no other run uses, and waits until they are gone: asking is not
+    enough, since the memory is given back a few seconds later, and a server started at once found the card still full
+    (the card trial of 2026-12-06: llama-server's first start aborted on "cudaMalloc failed: out of memory" each time,
+    and PolyStrata, which did not unload them at all, failed with "no VRAM for the dense weights")."""
+    busy = {r.model for r in list(APP.active.values()) if r is not run and not getattr(r, "finished", False)}
+    try:
+        with on_main_gateway():
+            loaded = [m["name"] for m in (gateway_json("GET", "/api/ps", timeout=5).get("models") or [])
+                      if isinstance(m, dict) and m.get("name") and "strata" not in m["name"] and m["name"] not in busy]
+            if not loaded:
+                return []
+            if run is not None and hasattr(run, "emit"):
+                run.emit("status", text=f"Unloading {', '.join(loaded)} from the graphics card…")
+            for name in loaded:
+                gateway_json("POST", "/api/generate", {"model": name, "keep_alive": 0}, timeout=60)
+            end = time.time() + wait_s
+            while time.time() < end:
+                left = {m.get("name") for m in (gateway_json("GET", "/api/ps", timeout=5).get("models") or []) if isinstance(m, dict)}
+                if not left & set(loaded):
+                    break
+                time.sleep(0.5)
+            time.sleep(1.5)                  # the driver gives the memory back just after the runner exits
+            return loaded
+    except (OSError, ValueError, http.client.HTTPException, GatewayStatus):
+        return []
+
+
+def card_backend(model):
+    """Which program holds the graphics card for a model: a model server Studio starts (by its address), Studio's own
+    Strata or PolyStrata, or the gateway on this machine (Ollama, the Manager). None for a model elsewhere (Codex, a
+    server on another computer)."""
+    if not model or is_codex(model):
+        return None
+    server = extra_server(model)
+    if server:
+        host = urllib.parse.urlsplit(server["url"]).hostname or ""
+        return ("server", server["url"]) if server.get("command") or host in ("127.0.0.1", "localhost", "::1") else None
+    if strata_dir() and model in strata_profiles():
+        return ("local",)
+    host = urllib.parse.urlsplit(APP.cfg.get("gateway") or "").hostname or ""
+    return ("gateway",) if host in ("127.0.0.1", "localhost", "::1") else None
+
+
+def wait_for_card(run):
+    """Before a request: while another run's model holds the graphics card through another program (a model server
+    Studio started, its own Strata, Ollama), this run waits its turn instead of starting its own and running out of
+    memory, or squeezing beside it onto the CPU. In the card trial of 2026-12-06 a run on the vision llama-server
+    beside a working Ollama run failed three starts in a row. Stop ends the wait."""
+    key = card_backend(run.model)
+    if key is None or not APP.cfg.get("card_wait", True) or getattr(run, "card_ready", False):
+        return
+    said = 0.0
+    while True:
+        blockers = [r for r in list(APP.active.values()) if r is not run and getattr(r, "card_ready", False) and not getattr(r, "finished", False)
+                    and card_backend(r.model) not in (None, key)]
+        if not blockers:
+            run.card_ready = True
+            return
+        if run.stop:
+            raise Stopped()
+        if time.time() - said > 15:
+            said = time.time()
+            run.emit("status", text=f"Waiting for the graphics card: another run is using {blockers[0].model} on it…")
+        time.sleep(1)
 
 
 def extra_ensure(run):
@@ -3632,6 +3695,33 @@ def strata_starved(run):
     return retry
 
 
+CPU_SHARE_NOTE = 0.1        # a model with more than this share off the graphics card is said to run partly on the CPU
+
+
+def ollama_on_cpu(run):
+    """Once a run: an Ollama model that loaded partly into the computer's memory (size_vram under size) is named in the
+    chat, with how much did not fit. On 2026-12-06 Qwen4 at 128K ran with 13 of 34 GB on the CPU after every load and
+    nothing said so (the card trial); short replies stayed fast, long contexts do not."""
+    if getattr(run, "cpu_checked", False) or is_strata_model(run.model) or is_codex(run.model) or extra_server(run.model):
+        return
+    run.cpu_checked = True
+    try:
+        loaded = gateway_json("GET", "/api/ps", timeout=3).get("models") or []
+    except (OSError, ValueError, http.client.HTTPException, GatewayStatus):
+        return
+    m = next((m for m in loaded if isinstance(m, dict) and m.get("name") == run.model), None)
+    size, vram = int((m or {}).get("size") or 0), int((m or {}).get("size_vram") or 0)
+    if not size or vram >= size * (1 - CPU_SHARE_NOTE):
+        return
+    off = size - vram
+    ctx = (m or {}).get("context_length")
+    run.emit("notice", kind="cpu", text=(f"{run.model} runs partly on the CPU: {off / 2 ** 30:.1f} of {size / 2 ** 30:.1f} GB "
+                                         f"({100 * off / size:.0f}%) did not fit on the graphics card"
+                                         + (f", its context of {ctx:,} tokens included" if ctx else "")
+                                         + ". It may be slower, most in long chats; a smaller context, or freeing the card, helps."))
+    guard_event(run, "triggered", "local_model_memory", "ollama_on_cpu", lapse=False, size=size, size_vram=vram)
+
+
 def strata_ensure(run):
     """Before a request to a Strata model when Studio starts Strata: the server runs with that model's profile."""
     if not strata_dir() or run.model not in strata_profiles():
@@ -3661,6 +3751,7 @@ def strata_ensure(run):
                 run.emit("status", text=f"Switching Strata from {st.get('model')} to {run.model}…")
             strata_stop()
         stop_extra_servers(run)
+        unload_gateway_models(run)
         if APP.cfg.get("local_free_card", True) and free_tool_memory(wait_s=30, min_held=COMFY_HELD_LIMIT) and run:
             run.emit("status", text=f"Freed the card's memory from the tools before loading {run.model}…")
         strata_start(run.model, run)
@@ -12915,6 +13006,7 @@ def call_model_here(run, messages):
                 guard_event(run, "triggered", "script_ban", "scripts_banned", lapse=False, tokens=len(bias))
     if run.stop:
         raise Stopped()
+    wait_for_card(run)
     release_engines(run)
     extra_ensure(run)
     strata_ensure(run)
@@ -12950,6 +13042,8 @@ def call_model_here(run, messages):
         run.session["ctx_ratio"] = round(min(3.0, max(0.6, usage["prompt_tokens"] * 4 / sent)), 3)
     run.emit("usage", prompt_tokens=prompt, completion_tokens=completion, turn=run.turns,
              max_turns=APP.cfg["max_turns"], context_tokens=window or engine_context_tokens())
+    if not getattr(run, "allowed_tools", None):
+        ollama_on_cpu(run)
     return result
 
 

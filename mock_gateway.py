@@ -122,6 +122,7 @@ def strata_own_status():
 
 
 # A Strata engine with session files, for Studio's session cache; off until a test posts /_mock/engine.
+PS = {"models": []}
 BIAS = {"refuse": False, "refused": 0}   # /_mock/bias {"refuse": true}: answer 400 to logit_bias, as the split engine does
 ENGINE = {"on": False, "pid": 1, "loaded": True, "saves": [], "restores": [], "files": [], "port": 0}
 CARD = {"on": False, "running": True, "busy": 0, "mode": "fixed", "pool_mib": 9216, "posts": [],
@@ -737,7 +738,7 @@ class Handler(BaseHTTPRequestHandler):
             self.send_json({"models": [{"name": n, "model": n, "size": s, "details": {"family": "mock"}}
                                        for n, s in TAGS]})
         elif self.path == "/api/ps":
-            self.send_json({"models": []})
+            self.send_json({"models": PS["models"]})
         elif self.path == "/_mock/requests":
             with LOCK:
                 self.send_json({"requests": LOG})
@@ -774,6 +775,9 @@ class Handler(BaseHTTPRequestHandler):
             caps = ["completion", "vision"] if "llama3.2" in name else ["completion", "tools"]     # llama3.2 plays a small model that sees
             ctx = re.search(r"ctx(\d+)k", name)
             self.send_json({"capabilities": caps, **({"parameters": f"num_ctx {int(ctx.group(1)) * 1024}\ntemperature 0.7"} if ctx else {})})
+        elif self.path == "/_mock/ps":          # what Ollama says it has loaded, e.g. a model partly on the CPU
+            PS["models"] = req.get("models") or []
+            self.send_json(PS)
         elif self.path == "/_mock/bias":
             BIAS.update(req)
             self.send_json(dict(BIAS))
