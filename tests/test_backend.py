@@ -6902,6 +6902,13 @@ def test_goal_resume(tmp, gw_port):
         runs = [{"run": "aaaaaaaaaaaa", "session": goal_sid, "ws": ws, "owner": "admin", "model": "quartz:strata",
                  "auto_apply": True, "auto_commands": True, "goal": True}]
         json.dump({"runs": runs, "at": time.time()}, open(os.path.join(data, "active_runs.json"), "w"))
+        # killed again before it carried the goal on (crashes back to back, the reliability trial of 2026-12-06)
+        proc = start_studio(folder, config, port)
+        kept = json.load(open(os.path.join(data, "active_runs.json")))
+        proc.kill()
+        proc.wait(20)
+        check("a goal waiting to be carried on stays in active_runs.json, so a second stop before it runs loses nothing",
+              [r.get("run") for r in kept.get("pending") or []] == ["aaaaaaaaaaaa"] and not kept.get("runs"), kept)
         proc = start_studio(folder, config, port)
         c = Client(port)
         c.post("/api/auth/login", {"username": "admin", "password": "admin password"})

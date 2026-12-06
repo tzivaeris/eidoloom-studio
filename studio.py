@@ -19282,7 +19282,8 @@ def note_active():
                  "goal": (r.session.get("goal") or {}).get("state") == "active" and not getattr(r, "unattended", False)
                  and not getattr(r, "quiet", False) and not getattr(r, "plan_mode", False)}
                 for r in list(APP.active.values()) if not r.finished]
-        write_json_atomic(os.path.join(APP.data_dir, "active_runs.json"), {"runs": runs, "at": time.time()})
+        pending = list(getattr(APP, "pending_resume", None) or [])
+        write_json_atomic(os.path.join(APP.data_dir, "active_runs.json"), {"runs": runs, "at": time.time(), **({"pending": pending} if pending else {})})
     except (OSError, AttributeError):
         pass
 
@@ -19300,10 +19301,17 @@ GOAL_RESUME_NOTE = ("Studio note: Studio was restarted while you were working on
 def runs_cut_off():
     """Every run active_runs.json lists from before this start."""
     try:
-        runs = (read_json(os.path.join(APP.data_dir, "active_runs.json"), {}) or {}).get("runs") or []
+        data = read_json(os.path.join(APP.data_dir, "active_runs.json"), {}) or {}
     except (OSError, ValueError, ApiError):
         return []
-    return [r for r in runs if isinstance(r, dict) and r.get("run") and r.get("session") and r.get("ws") and r.get("owner")]
+    # "pending": goals an earlier start had not yet carried on when it stopped too (crashes back to back, the reliability
+    # trial of 2026-12-06: three kills within five seconds, and the goals waited for someone to send Continue)
+    runs, seen = [], set()
+    for r in (data.get("runs") or []) + (data.get("pending") or []):
+        if isinstance(r, dict) and r.get("run") and r.get("session") and r.get("ws") and r.get("owner") and r["run"] not in seen:
+            seen.add(r["run"])
+            runs.append(r)
+    return runs
 
 
 def goals_cut_off():
@@ -19619,6 +19627,8 @@ def resume_goals(cut, wait_s=5):
             resume_goal(entry)
         except Exception as exc:          # one chat that cannot go on must not stop the others, nor Studio
             print(f"goal in chat {entry.get('session')} not resumed: {exc}", flush=True)
+        APP.pending_resume = [e for e in (getattr(APP, "pending_resume", None) or []) if e.get("run") != entry.get("run")]
+        note_active()
 
 
 def resume_goal(entry):
@@ -20307,6 +20317,7 @@ def main():
     unsettled = note_cut_off_runs(stopped)       # what each cut-off run had done since its chat was last saved (run_journal)
     # a goal whose journal could not be put in its chat waits for the user: carried on blind, it could repeat a step
     cut = [r for r in stopped if r.get("goal") is True and r["run"] not in unsettled] if cfg.get("goal_resume", True) else []
+    APP.pending_resume = list(cut)        # kept in active_runs.json until each goal runs again, so a stop meanwhile loses none
     note_active()                         # no run survives a restart, but a goal carries on (resume_goals)
     if cut:
         threading.Thread(target=resume_goals, args=(cut,), daemon=True).start()
