@@ -74,6 +74,8 @@ A real run with a local Strata model, uncut, with captions added, at 1.6× speed
   <img src="docs/architecture-light.svg" alt="Your browser talks to studio.py over HTTPS. Inside studio.py is the harness: the agent loop, tools, approvals, undo points, context and cache, checks after edits, reply guards, goals and tasks; around it accounts, files and Git, terminals and the waiting room. studio.py calls your model server (Ollama, llama.cpp, vLLM, LM Studio, Strata, or Codex) through the chat API, optional tool servers through MCP, and works in your project folder, on the machine or in its own Docker sandbox.">
 </picture></a>
 
+On a phone, the same diagram one box under another, easier to read: [architecture for phones](docs/GALLERY.md#how-it-fits-together).
+
 The page is only the view: the agent runs on the server, so closing the browser does not stop a run, and any window
 or phone picks it up again. The model server and the tool servers are separate programs that Studio talks to, so
 each can be swapped or left out.

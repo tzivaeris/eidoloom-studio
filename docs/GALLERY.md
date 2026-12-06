@@ -3,9 +3,17 @@
 Every picture from our tests and from work done in Eidoloom Studio, one to a row so they are large on a phone. Tap a
 picture to open it at full size. The runs behind them are in [BENCHMARK.md](BENCHMARK.md).
 
+- [How it fits together](#how-it-fits-together): the diagram, sized for a phone
 - [One-prompt showcases](#one-prompt-showcases): a voxel castle, a snow globe, a Rubik's cube
 - [Built in Studio](#built-in-studio): 3D scenes, sites and apps the agent made
 - [Studio itself](#studio-itself)
+
+## How it fits together
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="architecture-phone-dark.svg">
+  <img src="architecture-phone-light.svg" width="600" alt="Your browser talks to studio.py over HTTPS; inside it the harness (agent loop, tools, approvals, undo points, context and cache, checks after edits, reply guards, goals and tasks), with accounts, files and Git, terminals and the waiting room; studio.py calls your model server through the chat API, optional tool servers through MCP, and works in your project folder, on the machine or in its own Docker sandbox.">
+</picture>
 
 ## One-prompt showcases
 
