@@ -291,6 +291,12 @@ def plan(req):
         if "and stop" in user_text.lower():
             return "", "I stopped here.", None
         return "", "Done.", ("finish", {"summary": "Followed the plan."})
+    if "write slowly toward the goal" in user_text.lower():
+        # a goal that takes a few seconds with no commands, so a stop in the middle leaves nothing to ask about again
+        time.sleep(1.5)
+        if tools_seen < 2:
+            return "", "Writing.", ("write_file", {"path": f"part{tools_seen + 1}.txt", "content": f"part {tools_seen + 1}\n"})
+        return "", "Done.", ("finish", {"summary": "GOAL COMPLETE: both parts written."})
     if "work slowly" in user_text.lower():
         guided = [str(m["content"]).split("\n[End of attached context]\n\n")[-1] for m in messages[idx + 1:]
                   if m["role"] == "user" and str(m["content"]).startswith(GUIDED)]

@@ -7219,7 +7219,7 @@ def test_goal_resume_stress(tmp, gw_port):
         check("the folder is shared and every chat exists", shared == 200 and all(sid for sid, _, _ in chats), chats)
         proc.terminate()
         proc.wait(20)
-        text = "Please work slowly toward the goal"
+        text = "Please write slowly toward the goal"
         for sid, _, _ in chats:
             path = os.path.join(data, "sessions", sid + ".json")
             s = json.load(open(path))
@@ -7250,7 +7250,10 @@ def test_goal_resume_stress(tmp, gw_port):
         log = open(log_path).read()[log_start:]
         busy = [line for line in log.splitlines() if "already works in" in line or "Traceback" in line]
         check("four goals of two people, three in one shared folder, all finish after two kills in a row", all(v == "done" for v in states.values()), goals)
-        check("none is left in the pending list or as a run of active_runs.json", not kept.get("pending") and not kept.get("runs"), kept)
+        stuck = {r["session"]: [(e.get("type"), str(e.get("text") or e.get("command") or e.get("reason") or "")[:80])
+                                for e in json.load(open(os.path.join(data, "sessions", r["session"] + ".json")))["events"][-6:]]
+                 for r in kept.get("runs") or [] if os.path.exists(os.path.join(data, "sessions", r["session"] + ".json"))}
+        check("none is left in the pending list or as a run of active_runs.json", not kept.get("pending") and not kept.get("runs"), (kept, stuck))
         check("some waited their turn for the seat or the folder, and nothing failed", "waits to carry on" in log and not busy, (busy, log[-1200:]))
     finally:
         proc.terminate()
