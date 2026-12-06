@@ -6840,9 +6840,12 @@ function loadKatex() {
   if (!katexLoading) {
     const base = 'https://cdn.jsdelivr.net/npm/katex@0.19.1/dist/';
     document.head.append(el('link', { rel: 'stylesheet', href: base + 'katex.min.css' }));
-    // Monaco's loader defines an AMD `define`, which KaTeX would register with instead of setting window.katex.
-    const amd = window.define; window.define = undefined;
-    katexLoading = loadScript(base + 'katex.min.js').finally(() => { if (amd) window.define = amd; }).catch(e => { katexLoading = null; throw e; });
+    // Monaco's loader defines an AMD `define`, which KaTeX would register with instead of setting window.katex. Only its
+    // `amd` mark is hidden, which is all KaTeX looks at: taking `define` itself away broke Monaco's own modules that
+    // loaded meanwhile ("define is not a function", 2026-12-06, in the browser tests under load).
+    const amdDefine = typeof window.define === 'function' ? window.define : null, amdMark = amdDefine && amdDefine.amd;
+    if (amdDefine) amdDefine.amd = undefined;
+    katexLoading = loadScript(base + 'katex.min.js').finally(() => { if (amdDefine) amdDefine.amd = amdMark; }).catch(e => { katexLoading = null; throw e; });
   }
   return katexLoading;
 }
@@ -6924,7 +6927,7 @@ function userToolLabel(name) { const m = /^user__(.+)$/.exec(name || ''); return
 // Each tool server's look in the chat: an icon and a colour token (per theme in app.css), by its name, then by words in
 // it, else a colour picked from its name so every server keeps its own.
 const SERVER_LOOKS = {
-  comfyui: ['create', 'pictures'], video: ['film', 'video'], voices: ['mic', 'voice'], sounds: ['music', 'sound'], audio: ['volume', 'sound'], blender: ['cube', '3d'],
+  comfyui: ['create', 'pictures'], video: ['film', 'video'], voices: ['mic', 'voice'], sounds: ['music', 'sound'], audio: ['volume', 'sound'], blender: ['cube', '3d'], forma: ['cube', '3d'],
   'greek-check': ['spell', 'language'], 'web-search': ['search', 'web'], fetch: ['download', 'fetch'], context7: ['book', 'docs'],
   'tutoring-db': ['database', 'db'], listmonk: ['mail', 'mail'], 'listmonk-send': ['send', 'send'], browser: ['globe', 'browser'],
 };
@@ -6993,6 +6996,12 @@ const MCP_WORDS = {
     look: a => ['Blender: look at the scene', [a.target, a.mode, a.shading].filter(Boolean).join(' · ')],
     get_scene_info: () => ['Blender: read the scene', ''],
     get_object_info: a => ['Blender: read an object', a.object_name || a.name || ''] },
+  forma: {
+    forma_spec: a => ['Forma: read the language', a.topic || ''],
+    forma_build: a => { const lines = String(a.script || '').split('\n').filter(l => l.trim() && !l.trim().startsWith('#'));
+      const saves = (Array.isArray(a.save) ? a.save : a.save ? [a.save] : []).map(p => String(p).split('/').pop());
+      return ['Forma: build a 3D model', [a.path ? String(a.path).split('/').pop() : `${lines.length} line${lines.length === 1 ? '' : 's'}`,
+        saves.length ? '→ ' + saves.join(', ') : ''].filter(Boolean).join(' · ')]; } },
   listmonk: {
     overview: () => ['listmonk', 'look at lists and campaigns'],
     create_list: a => ['listmonk: new list', a.name],

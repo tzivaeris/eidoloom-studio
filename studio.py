@@ -1169,7 +1169,8 @@ def extra_up(server):
     """A server that answers: its models are remembered for when it is down, and the model list is read again."""
     with on_server(server):
         try:
-            ids = [m["id"] for m in gateway_json("GET", "/v1/models", timeout=5).get("data") or [] if isinstance(m, dict) and isinstance(m.get("id"), str)]
+            ids = [[m["id"], listed_vision(m)] for m in gateway_json("GET", "/v1/models", timeout=5).get("data") or []
+                   if isinstance(m, dict) and isinstance(m.get("id"), str)]
         except (OSError, ValueError, http.client.HTTPException, GatewayStatus):
             ids = []
     if ids:
@@ -1208,8 +1209,17 @@ def extra_seen_path():
     return os.path.join(APP.data_dir, "model_servers", "seen.json")
 
 
+def seen_entry(entry):
+    """(model id, sees pictures or None) from seen.json: [id, vision] since 2026-12-06, a bare id before."""
+    if isinstance(entry, list) and entry and isinstance(entry[0], str):
+        return entry[0], (entry[1] if len(entry) > 1 and isinstance(entry[1], bool) else None)
+    return str(entry), None
+
+
 def extra_seen(url=None, names=None):
-    """The model ids each server with a command was last seen to list ({url: [ids]}); with names, records them."""
+    """The models each server with a command was last seen to list ({url: [[id, vision]]}), so a stopped server's models
+    are listed, and as models that see when they did (the Forma trial of 2026-12-06: Qwen4's vision server was down when
+    the list was made, so its run got no pictures); with names, records them."""
     data = read_json(extra_seen_path(), {}) or {}
     if url is not None and names is not None and data.get(url) != names:
         data[url] = names
@@ -1435,6 +1445,19 @@ def extra_ensure(run):
     if server and server.get("command"):
         extra_start(server, run)
         EXTRA_PROCS.get(server["url"], {})["used"] = time.time()
+        if not getattr(run, "vision", True) and not getattr(run, "vision_checked", False):
+            # started for this run: its list now says whether the model sees, which the list made while it was down could not
+            run.vision_checked = True
+            with on_server(server):
+                try:
+                    listed = gateway_json("GET", "/v1/models", timeout=5).get("data") or []
+                except Exception:                       # a server that does not answer leaves it as it was
+                    listed = []
+            entries = [[m["id"], listed_vision(m)] for m in listed if isinstance(m, dict) and isinstance(m.get("id"), str)]
+            if entries:
+                extra_seen(server["url"], entries)
+            if any(name == run.model and vision is True for name, vision in entries):
+                run.vision = True
         return
     if is_codex(run.model):
         return
@@ -1682,9 +1705,9 @@ def extra_server_models(taken):
     seen = extra_seen() if any(sv.get("command") for sv in servers) else {}
     for server, names in zip(servers, answers):
         if names is None and server.get("command"):        # Studio starts it when a run needs one of its models
-            names = [(n, None) for n in seen.get(server["url"]) or []]
+            names = [seen_entry(n) for n in seen.get(server["url"]) or []]
         elif names is not None and server.get("command"):
-            extra_seen(server["url"], [n for n, _ in names])
+            extra_seen(server["url"], [[n, v] for n, v in names])
         if names is None:                   # down now: a run already on one of its models keeps its address
             where.update({n: server for n, s in previous.items() if s["url"] == server["url"]})
             continue
@@ -8692,21 +8715,28 @@ def picture_reader(run):
 
 
 def read_picture(reader, data, mime, question):
-    """One request to the reader model with the picture; its answer as text. Raises ApiError when it fails."""
-    payload = {"model": reader, "stream": False, "max_tokens": 900, "temperature": 0.2,
+    """One request to the reader model with the picture; its answer as text. Raises ApiError when it fails. Thinking is
+    turned off (reasoning_effort none; sent again without it to a server that refuses the field), since in the Forma
+    trial of 2026-12-06 qwen3.5:9b spent its 900 tokens thinking about a long question and answered nothing, three times."""
+    payload = {"model": reader, "stream": False, "max_tokens": 900, "temperature": 0.2, "reasoning_effort": "none",
                "messages": [{"role": "system", "content": READER_PROMPT},
                             {"role": "user", "content": [{"type": "text", "text": question or "Describe this picture."},
                                                          {"type": "image_url", "image_url": {"url": f"data:{mime};base64,{base64.b64encode(data).decode()}"}}]}]}
-    with gateway_for(reader):
-        conn, prefix = gateway_connect(300)
-        try:
-            conn.request("POST", prefix + "/v1/chat/completions", json.dumps(payload).encode(), studio_gateway_headers())
-            resp = conn.getresponse()
-            body = resp.read()
-        except (OSError, http.client.HTTPException) as exc:
-            raise ApiError(502, f"{reader} did not answer: {exc}")
-        finally:
-            conn.close()
+    for attempt in range(2):
+        with gateway_for(reader):
+            conn, prefix = gateway_connect(300)
+            try:
+                conn.request("POST", prefix + "/v1/chat/completions", json.dumps(payload).encode(), studio_gateway_headers())
+                resp = conn.getresponse()
+                body = resp.read()
+            except (OSError, http.client.HTTPException) as exc:
+                raise ApiError(502, f"{reader} did not answer: {exc}")
+            finally:
+                conn.close()
+        if resp.status == 400 and attempt == 0 and "reasoning_effort" in payload:
+            payload.pop("reasoning_effort")
+            continue
+        break
     if resp.status != 200:
         raise ApiError(502, f"{reader} answered {resp.status}: {body[:200].decode('utf-8', 'replace')}")
     try:
@@ -10261,8 +10291,9 @@ def into_copy(run, command, copy):
     return command
 
 
-TESTS_COPY_CARD = ("The tests run in a temporary copy of the project, with no network and without your home folder (only "
-                   "its tool folders, read-only), so they cannot change the project's files, reach your other files or send "
+TESTS_COPY_CARD = ("The tests run in a temporary copy of the project, with no network, and see of this computer only its "
+                   "system programs and libraries and the program folders of your home folder, read-only (not your other "
+                   "files, settings, caches or environment variables), so they cannot change the project's files or send "
                    "anything out.")
 TESTS_BOX_CARD = ("The tests run in a temporary copy of the project inside the folder's container, so they cannot change its "
                   "files; the container's internet setting still applies.")
@@ -10272,36 +10303,65 @@ TESTS_OPEN_CARD = ("The tests run in a temporary copy of the project, so they ca
 TESTS_COPY_STATUS = "Ran the tests in a temporary copy of the project, since this run changes nothing."
 TESTS_COPY_NOTE = ("Studio ran this in a temporary copy of the project, since this run must not change anything and the tests "
                    "run the project's code; files it made there (gone now): {made}. {where}")
-TESTS_WHERE = {"jail": "The copy ran with no network and without the user's home folder.",
+TESTS_WHERE = {"jail": "The copy ran with no network, seeing only the system's programs and libraries and the program folders of the home folder.",
                "box": "The copy ran in the folder's container.",
                "open": "The copy protects only the project's files."}
-# Toolchains people keep in their home folder, shown read-only to the tests (bubblewrap hides the rest of it)
-HOME_TOOLS = (".local", ".cargo", ".rustup", ".nvm", ".pyenv", ".bun", ".deno", ".sdkman", ".gradle", ".m2", "go", ".npm", ".cache/pip")
+# What the tests see of this machine: an allowlist, not the whole file system with parts hidden (the user's code review of
+# 2026-12-06, third round: with `--ro-bind / /` the tests could still read /etc/*.env, /mnt, /srv, /opt and tokens kept in
+# ~/.npm, ~/.cargo or ~/.m2). System folders read-only, a few files of /etc that programs need to start, and from the home
+# folder only the folders that hold programs, never their caches or settings (which is where credentials live).
+JAIL_SYSTEM = ("/usr", "/bin", "/sbin", "/lib", "/lib32", "/lib64", "/libx32")
+JAIL_ETC = ("ld.so.cache", "ld.so.conf", "ld.so.conf.d", "alternatives", "ssl", "ca-certificates", "passwd", "group", "nsswitch.conf",
+            "localtime", "timezone", "hosts", "host.conf", "fonts", "mime.types", "locale.alias", "locale.conf", "default/locale",
+            "python3", "python3.*", "java-*", "ImageMagick-*", "gitconfig", "inputrc", "bash.bashrc", "profile", "profile.d",
+            "environment", "magic", "magic.mime", "protocols", "services", "lsb-release", "os-release", "debian_version", "machine-id")
+HOME_TOOLS = (".local/bin", ".local/lib", ".cargo/bin", ".rustup/toolchains", ".rustup/settings.toml", ".nvm/versions", ".nvm/nvm.sh",
+              ".pyenv/versions", ".pyenv/shims", ".bun/bin", ".deno/bin", ".sdkman/candidates", "go/bin", "go/pkg/mod")
 DEP_DIRS = ("node_modules", ".venv", "venv")
+JAIL_ENV = ("PATH", "LANG", "LC_ALL", "LC_CTYPE", "TERM", "TZ", "USER", "LOGNAME", "SHELL", "NVM_DIR", "PYENV_ROOT", "GOPATH",
+            "JAVA_HOME")
 
 
-def tests_jail(project, copy):
-    """The bubblewrap prefix that runs the tests with the copy in place of the project (same path), no network, /tmp, /run
-    and every home folder empty but the tool folders, read-only, and the project's own dependencies read-only; or None
-    without bubblewrap. The copy alone kept only the project's files safe (the user's code review of 2026-12-06)."""
+def jail_system():
+    """bubblewrap arguments for the system part of an allowlisted jail: system folders (or their links) and the allowed
+    files of /etc, read-only, with /dev, /proc and an empty /tmp."""
+    argv = ["--dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp", "--dir", "/etc", "--dir", "/var/tmp"]
+    for name in JAIL_SYSTEM:
+        if os.path.islink(name):
+            argv += ["--symlink", os.readlink(name), name]
+        elif os.path.isdir(name):
+            argv += ["--ro-bind", name, name]
+    for pattern in JAIL_ETC:
+        for path in sorted(glob.glob(os.path.join("/etc", pattern))):
+            if os.path.exists(path):
+                argv += ["--ro-bind", path, path]
+    return argv
+
+
+def tests_jail(project, copy, home=None):
+    """The bubblewrap prefix that runs the tests with the copy in place of the project (same path), no network, only the
+    allowlisted parts of the system and of the home folder (JAIL_SYSTEM, JAIL_ETC, HOME_TOOLS) read-only, an empty
+    writable home for caches, the project's own dependencies read-only, and a cleared environment (JAIL_ENV only, since
+    Studio's own may hold keys); or None without bubblewrap."""
     bwrap = shutil.which("bwrap")
     if not bwrap:
         return None
-    home = os.path.expanduser("~")
-    jail = [bwrap, "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp", "--tmpfs", "/run",
-            "--tmpfs", "/home"]
-    if not (home + "/").startswith("/home/"):
-        jail += ["--tmpfs", home]
+    home = home or os.path.expanduser("~")
+    jail = [bwrap, *jail_system(), "--tmpfs", "/home", "--dir", home]
     for name in HOME_TOOLS:
         path = os.path.join(home, name)
-        if os.path.isdir(path):
+        if os.path.exists(path):
             jail += ["--ro-bind", path, path]
     jail += ["--bind", copy, project]
     for name in DEP_DIRS:
         path = os.path.join(project, name)
         if os.path.isdir(path) and not os.path.islink(path):
             jail += ["--ro-bind", path, path]
-    return jail + ["--unshare-all", "--die-with-parent", "--new-session", "--setenv", "HOME", home, "--setenv", "TMPDIR", "/tmp",
+    jail += ["--unshare-all", "--die-with-parent", "--new-session", "--clearenv"]
+    for name in JAIL_ENV:
+        if os.environ.get(name):
+            jail += ["--setenv", name, os.environ[name]]
+    return jail + ["--setenv", "HOME", home, "--setenv", "TMPDIR", "/tmp", "--setenv", "XDG_CACHE_HOME", os.path.join(home, ".cache"),
                    "--chdir", project]
 
 
@@ -10320,7 +10380,8 @@ def run_in_copy(run, command, script, flag, why=None):
     place = tests_place(run) if why else None
     if place == "jail":
         project = os.path.realpath(run.ws["path"])
-        inner = " ".join(shlex.quote(a) for a in tests_jail(project, copy)) + " bash -c " + shlex.quote(command)
+        inner = (" ".join(shlex.quote(a) for a in tests_jail(project, copy)) + ' --setenv STUDIO_RUN "$STUDIO_RUN"'
+                 ' --setenv STUDIO_OP_ID "${STUDIO_OP_ID:-}" bash -c ' + shlex.quote(command))
         ok, summary, text = run_command(run, setup + inner)
     else:
         ok, summary, text = run_command(run, setup + into_copy(run, command, copy))

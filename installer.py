@@ -23,6 +23,7 @@ import secrets
 import shlex
 import shutil
 import subprocess
+import tarfile
 import threading
 import time
 import urllib.error
@@ -179,6 +180,10 @@ PLAYWRIGHT = "1.65.1"           # tests/browser/package.json pins the same
 # Node.js for Playwright when the system's is older than 20 (Ubuntu 24.04's apt gives 18; Playwright 1.65 refuses it,
 # 2026-12-02): the official LTS tarball, pinned with nodejs.org's SHASUMS256, unpacked into ~/.local/opt/node.
 NODE_VERSION = "22.23.4"
+# Forma (github.com/wrong-nebula/forma, GPL-3.0-or-later): a 3D modelling engine for agents, one static program run as a
+# separate process by tools/forma_mcp.py; pinned with the sha256 GitHub gives for the release file (2026-12-06)
+FORMA = {"version": "0.4.5", "sha256": "a4c382c4588bb89127f3a5661ea2afa042b1fc3ac605b951d950fda4316863ef", "size": 1275097,
+         "url": "https://github.com/wrong-nebula/forma/releases/download/v0.4.5/forma-linux-x86_64-musl.tar.gz"}
 LSP_DIR = os.path.join(os.path.expanduser("~"), ".local", "opt", "lsp")
 LSP_PACKAGES = ["pyright@1.1.414", "typescript-language-server@6.1.0", "typescript@6.0.3"]
 NODE_SHA256 = {"x64": "1805bcd35e6815559bd2eb97db438d3fdb0eb3a5e6a977b7c1badca76337e9ce",
@@ -288,6 +293,15 @@ def catalog(root, data_dir):
          "needs": ["ffmpeg", "ffprobe", "rubberband"], "download": 0, "disk": 0,
          "servers": [{"name": "audio", "command": py, "args": [tool("audio_mcp.py")], "env": {"AUDIO_ROOTS": roots},
                       "approval": "with_commands", "users": True, "timeout_s": 900, "description": "Edits sound files with ffmpeg."}]},
+        {"id": "forma", "group": "tools", "name": "3D modelling (Forma)",
+         "what": "Forma " + FORMA["version"] + ", a small 3D modelling engine for agents (GPL-3.0, run as its own program): the agent "
+                 "writes a short script, gets each part's facts and a picture of the model to check, and saves .glb, .stl, .obj, "
+                 ".3mf or .step into the project. Lighter than Blender for objects; no animation, sculpting or rendering. "
+                 "Linux x86_64.",
+         "needs": [], "download": 2, "disk": 3,
+         "servers": [{"name": "forma", "command": py, "args": [tool("forma_mcp.py")], "env": {"FORMA_ROOTS": roots},
+                      "approval": "with_commands", "users": True, "timeout_s": 180,
+                      "description": "Builds 3D models from short scripts with Forma, and shows them."}]},
         {"id": "documents", "group": "tools", "name": "Office documents and PDFs", "what": "Reading .doc, .xls, .ppt, .rtf (LibreOffice) and PDF (pdftotext) files; .docx and .xlsx need nothing.",
          "needs": ["soffice", "pdftotext"], "download": 0, "disk": 0},
         {"id": "language-servers", "group": "tools", "name": "Language servers (pyright, TypeScript)",
@@ -674,6 +688,8 @@ class Installer:
                 return False, "MCP for Blender is not installed"
             if not glob.glob(os.path.join(HOME, ".config", "blender", "*", "scripts", "addons", "blender_mcp.py")):
                 return False, "its add-on is not in Blender"
+        if iid == "forma" and not os.path.exists(os.path.join(OPT, "forma", FORMA["version"], "forma")):
+            return False, ""
         if iid == "documents" and not (shutil.which("soffice") and shutil.which("pdftotext")):
             return False, ""
         if iid == "greek-spelling" and not os.path.exists(GREEK_SPELLING):
@@ -962,6 +978,30 @@ class Installer:
         return ("ready" if not added else "ready, tool server " + ", ".join(added) + " added")
 
     # ------------------------------------------------------------------ recipes
+    def install_forma(self, item):
+        """Forma's release file for this machine, checked against its pinned sha256, unpacked into ~/.local/opt/forma/<version>."""
+        if os.uname().machine != "x86_64":
+            raise Fail("Forma is set up here only for Linux x86_64")
+        folder = os.path.join(OPT, "forma", FORMA["version"])
+        binary = os.path.join(folder, "forma")
+        if not os.path.exists(binary):
+            archive = os.path.join(OPT, "forma", "forma-" + FORMA["version"] + ".tar.gz")
+            self.fetch(FORMA["url"], archive, size=FORMA["size"], sha=FORMA["sha256"])
+            os.makedirs(folder, exist_ok=True)
+            with tarfile.open(archive) as tar:
+                member = tar.getmember("forma")
+                if not member.isfile():
+                    raise Fail("the Forma download holds no program")
+                with tar.extractfile(member) as src, open(binary + ".part", "wb") as dst:
+                    shutil.copyfileobj(src, dst)
+            os.chmod(binary + ".part", 0o755)
+            os.replace(binary + ".part", binary)
+            os.remove(archive)
+        out = self.sh([binary, "--version"], timeout=30)[1]
+        if FORMA["version"] not in out:
+            raise Fail("Forma does not start: " + out[-200:])
+        self.log(f"   {out.strip()}")
+
     def install_greek_spelling(self, item):
         self.log(f"   building {GREEK_SPELLING} from {GREEK_DIC}")
         sys.path.insert(0, os.path.join(self.root, "tools"))

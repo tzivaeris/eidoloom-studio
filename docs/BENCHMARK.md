@@ -502,6 +502,46 @@ After the fixes, all 6 steps answered:
 The chat on the second server waited for the first to finish. At 128K, Ollama keeps 13 of Qwen4's 34 GB off the card,
 and the chat now says so.
 
+
+## Forma and Blender (0.10.0)
+
+`sandbox/forma_trial.py`: Qwen4-35B-A3B (llama-server with its picture encoder, so it sees) built four objects once with
+Forma 0.4.5 through Studio's `tools/forma_mcp.py` and once with Blender 5.3 through MCP for Blender, each in a fresh
+folder of one private Studio, auto modes on, 20 minutes at most. Each run had to save `<object>.glb` and look at its
+result before finishing.
+
+| Object | Tools | Time | Requests | Calls (failed) | Tokens read | Tokens written | .glb | Pictures seen |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| Mug | Forma | 104 s | 9 | 9 (0) | 145,805 | 5,963 | 39.9 KB | 6 |
+| Mug | Blender | 235 s | 18 | 20 (0) | 308,224 | 13,306 | 73.8 KB | 4 |
+| Chess rook | Forma | 63 s | 6 | 6 (0) | 86,951 | 3,629 | 39.1 KB | 2 |
+| Chess rook | Blender | 245 s | 24 | 25 (0) | 454,510 | 14,318 | 63.1 KB | 4 |
+| Table | Forma | 46 s | 4 | 5 (0) | 53,499 | 2,330 | 3.7 KB | 2 |
+| Table | Blender | 38 s | 6 | 7 (0) | 81,210 | 1,959 | 4.3 KB | 1 |
+| Desk lamp | Forma | 127 s | 8 | 9 (1) | 120,887 | 8,145 | 37.3 KB | 3 |
+| Desk lamp | Blender | 126 s | 10 | 11 (0) | 156,561 | 7,318 | 94.9 KB | 2 |
+| **All** | **Forma** | **340 s** | **27** | **29 (1)** | **407,142** | **20,067** | | |
+| **All** | **Blender** | **644 s** | **58** | **63 (0)** | **1,000,505** | **36,901** | | |
+
+All eight finished with a model that matches the request (the last picture of each run, judged by eye): a mug with
+a handle, a rook with a notched crown, a four-legged table, a lamp with a base, a jointed arm and a cone shade. Blender's
+rook is the more detailed (a turned body); Forma's crown is cut as a cross. With Forma the whole set took about half the
+time and read 2.5 times fewer tokens; for the simple table and the lamp the two were alike, the difference is in the
+mug and the rook, where Blender's runs looked again and again.
+
+Caveats: one run each; Forma ran before Blender for every object, and the runs share one Studio, so a skill saved in one
+run was loaded by later ones (both arms saved and used skills); the judgement of quality is by eye.
+
+### Found and fixed on the way
+
+- A model on a model server that Studio starts was not known to see pictures while that server was down (its models
+  came from `seen.json`, names only), so the first attempt (`attempt-1-no-vision/`) got no pictures and asked the
+  picture reader instead. `seen.json` now keeps whether each model sees, and a run that starts the server reads it.
+- The picture reader (qwen3.5:9b) answered nothing three times: its thinking used all 900 tokens. It is now asked with
+  `reasoning_effort: none` (sent again without it if a server refuses the field).
+- In that first attempt the model wrote `mat(mug, …)` four times before finding the pipe form; `forma_build`'s
+  description now shows one.
+
 ## One-prompt showcases (0.8.0 and 0.9.0)
 
 Three prompts that went around Reddit. Each was sent once to a private Studio, with no follow-up message:

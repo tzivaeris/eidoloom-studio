@@ -216,7 +216,7 @@ picture, video, voice, music and sound engines need a graphics card; Tools & set
 | Voices | [VoxCPM2](https://github.com/OpenBMB/VoxCPM) |
 | Music | [ACE-Step 1.5](https://github.com/ace-step/ACE-Step-1.5) or [HeartMuLa](https://github.com/HeartMuLa/heartlib) |
 | Sound effects | [MOSS-SoundEffect](https://huggingface.co/OpenMOSS-Team/MOSS-SoundEffect-v2.0) |
-| 3D | [Blender](https://www.blender.org), through [MCP for Blender](https://pypi.org/project/mcp-for-blender/) |
+| 3D | [Blender](https://www.blender.org), through [MCP for Blender](https://pypi.org/project/mcp-for-blender/); for objects also [Forma](https://github.com/wrong-nebula/forma), through Studio's own tool server |
 | Office documents and PDFs | [LibreOffice](https://www.libreoffice.org), run in a sandbox |
 | Greek spelling and grammar | [LanguageTool](https://languagetool.org), plus Studio's own agreement rules and glossary |
 | Email campaigns | [listmonk](https://listmonk.app), set up by hand ([its README](sandbox/mcp-listmonk/README.md)) |

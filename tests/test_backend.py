@@ -3,6 +3,7 @@
 import base64
 import http.client
 import importlib.util
+import glob
 import json
 import os
 import shutil
@@ -2545,6 +2546,40 @@ def test_plan_mode(c, projects):
               ok_j and "NONET" in out_j and "No such file" in out_j and "HOME-HIDDEN" in out_j and "\nNET\n" not in out_j
               and "made.txt" in out_j and "here.txt" in out_j and not os.path.exists(os.path.join(jailed, "made.txt"))
               and not os.path.exists(os.path.join(jailed, "here.txt")), out_j)
+        # an allowlist, not the whole file system with parts hidden (the third round of the same review): a fake home with
+        # credentials beside program folders, and folders of the system that are not programs
+        fake_home = os.path.join(os.path.dirname(projects), "fakehome")
+        for rel, text in ((".cargo/bin/tool", "#!/bin/sh\necho tool-ran\n"), (".cargo/credentials.toml", "token = 'cargo-secret'\n"),
+                          (".npmrc", "//registry.npmjs.org/:_authToken=npm-secret\n"), (".local/share/keyrings/login.keyring", "keyring-secret\n"),
+                          (".local/bin/helper", "#!/bin/sh\necho helper-ran\n"), (".ssh/id_ed25519", "ssh-secret\n"),
+                          (".m2/settings.xml", "<password>m2-secret</password>\n"), (".npm/_cacache/x", "npm-cache\n")):
+            path = os.path.join(fake_home, rel)
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            open(path, "w").write(text)
+            if "/bin/" in rel:
+                os.chmod(path, 0o755)
+        jproject, jcopy = os.path.join(projects, "jailed2"), os.path.join(projects, "jailed2-copy")
+        os.makedirs(jproject)
+        os.makedirs(jcopy)
+        others = [p for p in ("/mnt", "/media", "/srv", "/opt", "/var/log", "/root", "/etc/hostname", "/etc/fstab", "/etc/environment.d")
+                  if os.path.exists(p)]
+        probe = ("for f in .cargo/credentials.toml .npmrc .local/share/keyrings/login.keyring .ssh/id_ed25519 .m2/settings.xml .npm/_cacache/x; do "
+                 "cat \"$HOME/$f\" 2>/dev/null && echo \"LEAK $f\"; done; "
+                 + "".join(f"test -e {p} && echo 'SEEN {p}'; " for p in others)
+                 + "echo \"env=${STUDIO_TEST_SECRET:-none}\"; $HOME/.cargo/bin/tool; $HOME/.local/bin/helper; "
+                 "python3 -c 'print(\"py-ran\")'; test -d /etc/ssl && echo ssl-seen; echo cache > $HOME/.cache-test && echo home-writable")
+        os.environ["STUDIO_TEST_SECRET"] = "env-secret"
+        try:
+            jr = subprocess.run(sm.tests_jail(jproject, jcopy, home=fake_home) + ["bash", "-c", probe], capture_output=True, text=True, timeout=60)
+        finally:
+            os.environ.pop("STUDIO_TEST_SECRET", None)
+        jout = jr.stdout + jr.stderr
+        check("in the jail no credential of the home folder is readable (cargo, npm, keyring, ssh, Maven, npm's cache)",
+              "LEAK" not in jout and "secret" not in jout, jout)
+        check("nor folders and files of the system outside the allowlist (/mnt, /srv, /opt, /var/log, /etc/hostname…), nor Studio's environment",
+              "SEEN" not in jout and "env=none" in jout, (others, jout))
+        check("while programs still run: the home folder's program folders, python3, /etc/ssl, and an empty home to write caches in",
+              all(w in jout for w in ("tool-ran", "helper-ran", "py-ran", "ssl-seen", "home-writable")), jout)
     english_with_greek = ("All three pieces are done. The search now treats sigma forms alike, so a prefix works. " * 6
                           + "Checks: «Φόνισ», «φόνισσα», «φόνις», «Η ΦΟΝΙΣΣΑ», «καπλανι», «ΚΑΠΛΑΝΑΣ», «πριγκιπας», «Η Φόνισσα», «Το Καπλάνι της Βιτρίνας».")
     check("an English reply that quotes Greek examples is not sent back as mixed", sm.mixed_scripts(english_with_greek, greek_chat=False) == ""
@@ -6782,7 +6817,7 @@ def test_model_servers(tmp):
         # its models, stopped when another local model needs the card; its models stay in the picker while it is down.
         start_port = free_port()
         start_url = f"http://127.0.0.1:{start_port}"
-        command = f"sh -c 'sleep 2; exec env MOCK_OPENAI_ONLY=1 MOCK_MODELS=startme-7b {sys.executable} {os.path.join(ROOT, 'mock_gateway.py')} {start_port}'"
+        command = f"sh -c 'sleep 2; exec env MOCK_OPENAI_ONLY=1 MOCK_MODELS=startme-7b MOCK_VISION_MODELS=startme-7b {sys.executable} {os.path.join(ROOT, 'mock_gateway.py')} {start_port}'"
         s, d, _ = admin.post("/api/admin/model_servers", {"servers": [{"name": "llama.cpp (renamed)", "url": extra_url},
                                                                        {"name": "starter", "url": start_url, "command": command}]})
         starter = next((sv for sv in d.get("servers", []) if sv["url"] == start_url), {})
@@ -6806,8 +6841,11 @@ def test_model_servers(tmp):
         check("and its models join the picker", "startme-7b" in [m["name"] for m in admin.get("/api/models")[1]["models"]])
         s, d, _ = admin.post("/api/admin/model_servers/power", {"url": start_url, "action": "stop"})
         starter = next((sv for sv in d.get("servers", []) if sv["url"] == start_url), {})
+        down_models = {m["name"]: m for m in admin.get("/api/models")[1]["models"]}
         check("Stop ends it, and its models stay in the picker, so a chat can start it again",
-              s == 200 and starter.get("ok") is False and "startme-7b" in [m["name"] for m in admin.get("/api/models")[1]["models"]], d)
+              s == 200 and starter.get("ok") is False and "startme-7b" in down_models, d)
+        check("while it is down its model is still known to see pictures (the Forma trial of 2026-12-06: Qwen4 got no pictures)",
+              down_models.get("startme-7b", {}).get("vision") is True, down_models.get("startme-7b"))
         check("only admins may start or stop a server, and only a known one",
               bob.post("/api/admin/model_servers/power", {"url": start_url, "action": "start"})[0] == 403
               and admin.post("/api/admin/model_servers/power", {"url": "http://127.0.0.1:1", "action": "start"})[0] == 404
@@ -7189,6 +7227,44 @@ def test_goal_resume_stress(tmp, gw_port):
     finally:
         proc.terminate()
         proc.wait(20)
+
+
+def test_forma(tmp):
+    """The Forma tool server (tools/forma_mcp.py, 2026-12-06, the user's request): a script builds a model whose facts and
+    four-view picture come back, saved files land only inside the roots, a broken script says why."""
+    print("3D models with Forma")
+    sys.path.insert(0, os.path.join(ROOT, "tools"))
+    import forma_mcp
+    binary = forma_mcp.forma_binary()
+    if not (os.path.exists(binary) or shutil.which(binary)):
+        skip("the Forma tool server", "Forma is not installed here (Tools & setup → 3D modelling)")
+        return
+    folder = os.path.join(tmp, "forma-root", "proj")
+    os.makedirs(os.path.join(folder, ".strata-studio"))
+    mug = 'units("cm")\nbody = cyl(4, 9, segs=48) | shell(0.4, open_top=true)\nmug = body | add(arc_tube(center=(4.3,0,0), rx=1.8, rz=2.6, start=-90, end=90, r=0.45))\n'
+    calls = [("forma_spec", {}), ("forma_build", {"script": mug, "save": [folder + "/mug.glb", folder + "/out/mug.stl"], "save_script": folder + "/mug.forma"}),
+             ("forma_build", {"script": "x = box(1,1,1) | cut(sphere(2))"}), ("forma_build", {"script": "x = box(1,1,1)", "save": ["/etc/x.glb"]}),
+             ("forma_build", {"path": folder + "/mug.forma", "save": [folder + "/mug.glb"]}),
+             ("forma_build", {"path": folder + "/mug.forma", "save": [folder + "/mug.glb"], "overwrite": True}),
+             ("forma_build", {"script": 'm = load("/etc/passwd")'})]
+    msgs = [{"jsonrpc": "2.0", "id": 0, "method": "initialize", "params": {}}] + [
+        {"jsonrpc": "2.0", "id": i + 1, "method": "tools/call", "params": {"name": n, "arguments": a}} for i, (n, a) in enumerate(calls)]
+    r = subprocess.run([sys.executable, os.path.join(ROOT, "tools", "forma_mcp.py")], input="\n".join(json.dumps(m) for m in msgs) + "\n",
+                       capture_output=True, text=True, timeout=120, env={**os.environ, "FORMA_ROOTS": os.path.dirname(folder)})
+    got = {d["id"]: d.get("result", {}) for d in map(json.loads, r.stdout.splitlines())}
+    text = lambda i: " ".join(c.get("text", "") for c in got[i].get("content", []) if c["type"] == "text")
+    image = lambda i: [c for c in got[i].get("content", []) if c["type"] == "image"]
+    check("forma_spec gives the language", "Prims" in text(1) and not got[1].get("isError"), text(1)[:300])
+    check("a script builds a watertight mug: facts, lint and a PNG picture back; .glb, .stl (a new folder) and the script saved",
+          not got[2].get("isError") and "WT=ok" in text(2) and "Lint" in text(2) and image(2) and image(2)[0]["mimeType"] == "image/png"
+          and all(os.path.getsize(os.path.join(folder, f)) > 1000 for f in ("mug.glb", "out/mug.stl")) and "cyl(4, 9" in open(folder + "/mug.forma").read(),
+          text(2)[-600:])
+    check("a script that leaves no geometry says which line and why", got[3].get("isError") and "line 1" in text(3) and "empty result" in text(3), text(3))
+    check("saving outside the tool's folders is refused", got[4].get("isError") and "outside the folders" in text(4) and not os.path.exists("/etc/x.glb"))
+    check("a file that is there is not replaced without overwrite; with it the old one goes to the project's trash",
+          got[5].get("isError") and "overwrite" in text(5) and not got[6].get("isError")
+          and glob.glob(os.path.join(folder, ".strata-studio", "trash", "*", "mug.glb")), (text(5), text(6)[-300:]))
+    check("a script cannot read files of this machine", got[7].get("isError") and "root:" not in text(7), text(7))
 
 
 def test_restart_journal(tmp, gw_port):
@@ -7762,6 +7838,8 @@ def main():
             test_goal_resume_turns(tmp, gw_port)
         if not only or "test_goal_resume_stress" in only:
             test_goal_resume_stress(tmp, gw_port)
+        if not only or "test_forma" in only:
+            test_forma(tmp)
         if not only or "test_restart_journal" in only:
             test_restart_journal(tmp, gw_port)
         if not only or "test_local_models" in only:
