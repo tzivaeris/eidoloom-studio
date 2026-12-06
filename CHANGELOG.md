@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.9.1 (2026-12-06)
 
 - **Goals of several people after a stop.** A goal cut off by a stop whose owner does not have the agent's seat, or whose folder is busy, now waits its turn: its owner joins the line like anyone asking for the agent, and the goal is tried again (`goal_resume_retry_s`, 10 s) until it starts, its chat works again or the goal is no longer active. Before, it left the pending list after one try and stayed "active" with nothing working (found in a code review; a test with two people and one seat failed before the fix). A scheduled task or carried-on goal that took the seat and then found its folder busy gives the seat back instead of holding it idle.
 - **Read-only, checked harder.** Options that write a file or run a program no longer count as looking: `git grep -O<program>`, `xxd IN OUT`, `xxd -r`, `sort --compress-program`, `tree -R`, `file -C`, `date -s`, and git's `--exec-path`, `--git-dir`, `--work-tree`, `--ext-diff`, `--textconv`; the first three were tried and did write or run. Git commands in a repository whose own config names a program (`core.fsmonitor`, `diff.external`, a textconv driver, an include) do not count as looking either, since `git status` or `git diff` there runs it. For helper agents and Plan first, the project's tests, which run its code, run in a temporary copy of the project, so they cannot change its files.
