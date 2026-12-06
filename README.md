@@ -131,6 +131,17 @@ and fails less than half as often as Qwen3.6, the model of the same size before 
 every run. Run again through Ollama 0.40.21 on the code of 0.7.0, it came out alike: 99 passed, 15 for review, 6
 failed, 32 minutes. Details and each failure: [BENCHMARK.md](docs/BENCHMARK.md#six-models-three-runs-each).
 
+Two more tests run longer work. A reliability test kills Studio while a real npm registry and a real mail server
+hold their answers. Three models passed it: nothing was lost or done twice
+([details](docs/BENCHMARK.md#crashes-and-repeats-080-and-090)). One-prompt showcases took three prompts from Reddit
+(a voxel castle, a snow globe and a Rubik's cube), each sent once with no follow-up, and screenshot the pages the
+models built ([showcases](docs/BENCHMARK.md#one-prompt-showcases-080-and-090)):
+
+<p>
+  <img src="docs/showcases/castle-qwen4-v4-b.jpg" width="49%" alt="A voxel castle built by Qwen4-35B-A3B from one prompt">
+  <img src="docs/showcases/globe-swift15-b.jpg" width="49%" alt="A snow globe village built by Swift 1.5 from one prompt">
+</p>
+
 Every run, the failing check or the reviewer's reason, and how runs are scored: [BENCHMARK.md](docs/BENCHMARK.md).
 
 ## Screenshots

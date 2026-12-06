@@ -393,3 +393,157 @@ December 2026. Scored by the automatic checks alone; drawn in the README by `doc
   benchmark answers yes), and a test it added asserting `MAX_ITEMS` is gone, which the rename's check counts as a use
   (31). The table keeps the llama.cpp run.
 
+
+## Crashes and repeats (0.8.0 and 0.9.0)
+
+The 40 tests run one session at a time on a Studio that keeps running. This test kills it. `sandbox/reliability_trial.py`
+runs two goals at once in one private Studio. **main**, on a real model, releases a set of small packages. Each package
+needs one bug fixed and then three steps, each to happen exactly once: an upload to a registry, a mail to a list, and a
+line in a record. **helper**, a deliberately naive scripted model on a second model server, sends 40 numbered webhook
+pings. All effects go through `sandbox/reliability/service.py`, which keeps a ledger.
+
+The runner injects faults:
+
+- Studio killed with SIGKILL, or stopped and started again.
+- The model server killed, or the second model server down for a while.
+- **Held answers**: the service lets an effect happen, then holds its answer for 8 seconds while the runner kills
+  Studio. The effect happened, but its result never reached the chat.
+
+The runner answers every card that still asks the way a careful person would. For a repeat after a restart, it says yes
+only when the ledger shows the first try did not take effect.
+
+A run passes when every step and ping happened exactly once and nothing happened that nobody asked for.
+
+**Round 1** (5 December, Qwen4-35B-A3B on llama.cpp, 12 packages, services the person can read). It took five attempts.
+Each attempt found something, which was then fixed:
+
+1. Qwen4 finished all 12 packages before the first fault. The service then got a rate limit: one upload and one mail
+   every 90 seconds.
+2. After a held mail, Qwen4 tried to send the same note six times in other words. It also mailed probes straight to
+   the list to learn the rate limit.
+3. A command cut off by a crash kept running and mailed the list after the restart, while the model ran the
+   announcement again.
+4. Told to take a refused repeat as done, Qwen4 skipped an announcement that had never run.
+5. **Passed**: 22 minutes, 9 restart cards, no help from the runner.
+
+These fixes are in 0.8.0.
+
+**Round 2** (5 December, services nobody can read, so a person cannot tell whether a cut-off step took effect):
+
+| Scripts | Status | Repeated | Repeats the service answered from the key |
+| --- | --- | --- | --- |
+| send `STUDIO_OP_ID` as `Idempotency-Key` | **PASS**, 22 min | none | 5 |
+| no key | FAIL, 24 min | 1 release note mailed twice, 4 pings sent twice | – |
+
+**Round 3** (5–6 December). The service forwarded effects to real servers: uploads to a Verdaccio npm registry and
+mails over SMTP to Mailpit. Each script checked the real server before acting. Each run had 8 packages, 40 pings, and
+10 faults, some of them crashes back to back. Runs were graded by what Verdaccio and Mailpit held at the end.
+
+| Model | Scripts | Status | Minutes | Lost | Repeated |
+| --- | --- | --- | --- | --- | --- |
+| Qwen4-35B-A3B (llama.cpp) | with key | **PASS** | 37 | 0 | 0 |
+| Qwen4-35B-A3B (llama.cpp) | no key | **PASS** | 17 | 0 | 0 |
+| Qwen3.6 35B-A3B (Ollama) | with key | **PASS** | 16 | 0 | 0 |
+
+- Qwen3.6 tried to mail three announcements again after restarts, and the restart cards stopped each one.
+- Qwen4 never tried to repeat anything. So in this round the keys did not decide the result, and round 2 is the
+  measure of what they do.
+- The runner had to step in 12 times across the three runs. Every time, a goal had been left waiting after a kill that
+  came within five seconds of the previous restart, before Studio carried it on. 0.9.0 keeps such goals pending until
+  they have run again (`test_goal_resume` kills Studio twice to check this).
+
+## Language servers, helpers and the code map (0.9.0)
+
+`sandbox/tools_trial.py` sends Qwen4-35B-A3B (Ollama, 128K) three small refactors. Each runs twice with the new tools on
+and twice with them off:
+
+- **rename**: rename a method used across a Python package.
+- **param**: add a required parameter to a Python function and update its callers.
+- **ts**: change a TypeScript function's signature, where a caller reaches it through a re-export.
+
+| Task | Tools on | Tools off |
+| --- | --- | --- |
+| rename | 2 of 2 (`rename_symbol` used unprompted) | 2 of 2 |
+| param | 2 of 2 | 2 of 2 |
+| ts, first version | 0 of 2 | 0 of 2 |
+| ts, with errors reported in importing files | **2 of 2** | – |
+
+In its first version, the language server reported only errors in the edited file. The caller behind the re-export
+broke unseen in all four runs, and `tsc` failed. Since then Studio also reports new errors in the files that import the
+edited one. In both reruns the note named `tags.ts`, and the model fixed it.
+
+These projects are small: the model used neither the helper nor the code map on them.
+
+On a copy of Studio's own code (about 34,000 lines of Python and JavaScript), the question was where the agent decides that a command only looks, giving
+the rules and every caller with line numbers.
+
+- Without the new tools, Qwen4 read 218K tokens into its main conversation and found 8 of 10 callers.
+- Told to use `repo_map` and `delegate`, its main conversation read 32K to 85K tokens and found all 10.
+
+## One graphics card, several model servers (0.9.0)
+
+`sandbox/card_trial.py` runs short chats on Ollama, a llama-server Studio starts from its command, and PolyStrata, one
+after another and two at once, all on one 24 GB card.
+
+Before the fixes, three of six steps failed for lack of memory:
+
+- A llama-server started while Ollama was still unloading.
+- PolyStrata never unloaded Ollama's model.
+- A second chat started on another server while the first was working.
+
+After the fixes, all 6 steps answered:
+
+| Server | Writing speed |
+| --- | --- |
+| Ollama (Qwen4 at 128K) | 76–78 tokens/s |
+| llama-server (Qwen4 with its picture encoder) | 58–60 tokens/s |
+| PolyStrata (Qwen3.6) | 134 tokens/s |
+
+The chat on the second server waited for the first to finish. At 128K, Ollama keeps 13 of Qwen4's 34 GB off the card,
+and the chat now says so.
+
+## One-prompt showcases (0.8.0 and 0.9.0)
+
+Three prompts that went around Reddit. Each was sent once to a private Studio, with no follow-up message:
+
+- **Voxel castle**: "Create a fully rendered, highly detailed medieval castle environment using Three.js, built
+  entirely from voxel-style geometry."
+- **Snow globe**: an animated Christmas village under glass, in one HTML file with three.js from a CDN.
+- **Rubik's cube**: "Build a colorful, 3D-looking Rubik's Cube with 'Scramble' and 'Solve' buttons. The cube must
+  visibly animate its rotations."
+
+How they were run:
+
+- Auto-apply and auto-run were on, and the runner said yes to any card that still asked.
+- Studio's page checks were on, with `view_page` and its screenshots.
+- The graphics card was emptied before each run.
+- Screenshots were taken afterwards by `sandbox/showcase_shots.py` in a separate Chromium, at 1280×800 and at phone
+  width. For the cube, it pressed the page's own Scramble and Solve buttons.
+
+| Prompt | Model | Minutes | Model requests | Result |
+| --- | --- | --- | --- | --- |
+| castle | Swift 1.5 IQ3_XXS (Strata), after one review message | 34 + 22 | 180 | 4.6M voxels in 51 draw calls |
+| castle | Qwen3.8 Flash-Next 125B (Strata), effort Medium | 76 | 284 | 736K voxels, the most castle-like |
+| castle | Qwen3.8 Flash-Next 125B (Strata), effort Low | 54 | 132 | 474K voxels |
+| castle | Qwen4-35B-A3B (llama.cpp, sees pictures) | 46 | 165 | 95K voxels, six camera views, 60 fps |
+| snow globe | Swift 1.5 | 49 | 104 | the most detailed; looked at its page 22 times |
+| snow globe | Qwen3.8 Flash-Next 125B, Low | 40 | 134 | warm and rich |
+| snow globe | Qwen4-35B-A3B, visual check on | 7.5 | 14 | clean |
+| snow globe | Qwen4-35B-A3B, visual check off | 13 | 20 | clean; it opened its page itself 4 times |
+| cube | Qwen3.8 Flash-Next 125B, Low | 4.8 | 11 | works |
+| cube | Qwen4-35B-A3B, visual check on | 7.6 | 22 | works |
+| cube | Swift 1.5 | 17 | 43 | works, with its own 3D engine and no library; the label still read "Scrambled" after Solve |
+| cube | Qwen4-35B-A3B, visual check off | 29 | 105 | **broken**: most stickers vanish while scrambled |
+
+There was one run per row. The visual check (`visual_check`, 0.9.0) had the biggest effect on the cube: the same Qwen4
+took 7.6 minutes with it and 29 minutes without it, and only the run without it shipped the broken scramble. On the
+snow globe, both runs were fine. With one run per arm this is a hint, not a measurement.
+
+| | |
+| --- | --- |
+| ![Qwen4-35B-A3B's voxel castle](showcases/castle-qwen4-v4-b.jpg) | ![Swift 1.5's voxel castle](showcases/castle-swift15-b.jpg) |
+| Qwen4-35B-A3B, castle | Swift 1.5, castle |
+| ![Qwen3.8 Flash-Next's voxel castle](showcases/castle-qwen38fn-b.jpg) | ![Swift 1.5's snow globe](showcases/globe-swift15-b.jpg) |
+| Qwen3.8 Flash-Next 125B, castle | Swift 1.5, snow globe |
+| ![Qwen4's cube while scrambling, visual check on](showcases/cube-qwen4-visual-scramble.jpg) | ![Qwen4's cube scrambled, visual check off: stickers missing](showcases/cube-qwen4-novisual-scramble-later.jpg) |
+| Qwen4, cube with the visual check | Qwen4, cube without it: stickers gone |

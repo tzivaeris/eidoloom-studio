@@ -1,7 +1,8 @@
 # Changelog
 
-## Unreleased
+## 0.9.0 (2026-12-06)
 
+- **Benchmarks.** `docs/BENCHMARK.md` adds the reliability rounds (crashes and held answers, readable services, services nobody can read with and without idempotency keys, and a real Verdaccio registry and Mailpit server), the language-server trial, the one-card trial and the one-prompt showcases with screenshots (`docs/showcases/`); their runners are now in `sandbox/` (`reliability_trial.py` with `reliability/`, `goal_trial.py`, `tools_trial.py`, `card_trial.py`, `oneshot_trial.py`, `showcase_shots.py`).
 - **Goals after crashes back to back.** A goal cut off by a stop is kept in `active_runs.json` (`pending`) until it runs again, so a second stop in the five seconds before Studio carries it on no longer loses it; in a reliability run with real services (a Verdaccio registry and a Mailpit mail server) three kills within seconds had left both goals waiting for someone to send Continue.
 - **One graphics card, several model servers.** A trial of Ollama, a llama-server Studio starts and PolyStrata on one card found three out-of-memory failures, now fixed: a server started right after Ollama was asked to unload found the card still full (Studio now waits until Ollama's models are gone), PolyStrata did not unload Ollama's models at all, and a run on another program than the one holding the card started beside it and failed three times; it now waits its turn and says so (config `card_wait`). An Ollama model that runs partly on the CPU is named in the chat with how much did not fit (Qwen4 at 128K: 13 of 34 GB).
 - **Private Studios used again.** `Studio.private` keeps its password in its data folder (readable only by its owner), so a data folder given again signs in instead of failing with 401.
