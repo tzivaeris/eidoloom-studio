@@ -10344,7 +10344,7 @@ def tests_jail(project, copy, home=None):
     writable home for caches, the project's own dependencies read-only, and a cleared environment (JAIL_ENV only, since
     Studio's own may hold keys); or None without bubblewrap."""
     bwrap = shutil.which("bwrap")
-    if not bwrap:
+    if not bwrap or not bwrap_works():
         return None
     home = home or os.path.expanduser("~")
     jail = [bwrap, *jail_system(), "--tmpfs", "/home", "--dir", home]
@@ -10365,11 +10365,29 @@ def tests_jail(project, copy, home=None):
                    "--chdir", project]
 
 
+BWRAP_OK = {}
+
+
+def bwrap_works():
+    """Whether bubblewrap is here and may run (an AppArmor rule against user namespaces stops it on some Ubuntu machines,
+    GitHub's runners among them); tried once. STUDIO_NO_BWRAP=1 says no (tests of the path without it)."""
+    if os.environ.get("STUDIO_NO_BWRAP"):
+        return False
+    if "ok" not in BWRAP_OK:
+        bwrap = shutil.which("bwrap")
+        try:
+            BWRAP_OK["ok"] = bool(bwrap) and subprocess.run([bwrap, *jail_system(), "--unshare-all", "--die-with-parent", "true"],
+                                                             capture_output=True, timeout=20).returncode == 0
+        except (OSError, subprocess.TimeoutExpired):
+            BWRAP_OK["ok"] = False
+    return BWRAP_OK["ok"]
+
+
 def tests_place(run):
     """Where the tests copy runs: "box" (the folder's container), "jail" (bubblewrap on this machine) or "open"."""
     if sandboxed(run.ws):
         return "box"
-    return "jail" if shutil.which("bwrap") else "open"
+    return "jail" if bwrap_works() else "open"
 
 
 def run_in_copy(run, command, script, flag, why=None):
@@ -20650,12 +20668,35 @@ def main():
     shown = "localhost" if cfg["host"] in ("0.0.0.0", "") else cfg["host"]
     state = "setup needed: open the page and create a password" if APP.auth.setup_needed() else "password set, login required"
     print(f"Eidoloom Studio on http://{shown}:{cfg['port']}/ (bound to {cfg['host']}) - {state}", flush=True)
+    def on_term(signum, frame):
+        raise KeyboardInterrupt
+    signal.signal(signal.SIGTERM, on_term)       # so a stop by systemd or the SDK runs the clean-up below
     try:
         server.serve_forever()
     except KeyboardInterrupt:
         pass
     finally:
         server.server_close()
+        stop_started_programs()
+
+
+def stop_started_programs():
+    """At a stop: the model servers Studio started (each holds the graphics card, and a deleted data folder could never
+    stop them at the next start) and, with config stop_apps_on_exit (private Studios of the SDK), the programs tool
+    servers needed, such as Blender. The Forma trial of 2026-12-06 found a llama-server and a Blender of a private
+    Studio still running long after it was closed, the llama-server holding the card."""
+    try:
+        for server in extra_model_servers():
+            if extra_running(server):
+                extra_stop(server)
+    except Exception as exc:                     # a stop goes on whatever happens here
+        print(f"stopping model servers: {exc}", flush=True)
+    if APP.cfg.get("stop_apps_on_exit") and getattr(APP, "mcp", None):
+        for name in list(getattr(APP.mcp, "apps", {}) or {}):
+            try:
+                APP.mcp.stop_app(name)
+            except Exception as exc:
+                print(f"stopping {name}: {exc}", flush=True)
 
 
 if __name__ == "__main__":

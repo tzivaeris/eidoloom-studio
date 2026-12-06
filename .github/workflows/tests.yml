@@ -19,7 +19,7 @@ jobs:
       - uses: actions/checkout@v4
       - name: Install ffmpeg and an English word list
         # the word list tells English from other languages' words in Greek text; without it those checks are skipped
-        run: sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg wamerican
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg wamerican bubblewrap
       - name: Git identity for the tests' repositories
         run: |
           git config --global user.name "Eidoloom tests"

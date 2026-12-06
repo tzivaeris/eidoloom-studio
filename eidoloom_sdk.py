@@ -33,7 +33,8 @@ import urllib.parse
 HERE = os.path.dirname(os.path.abspath(__file__))
 # A private Studio for scripted runs: no waiting room limits, no backups, no questions to a person who is not there.
 PRIVATE_DEFAULTS = {"sandbox_default": False, "queue_idle_s": 86400, "queue_max_s": 864000, "backup_interval_h": 0, "ask_tool": False,
-                    "tasks": False, "updates": False, "installer": False, "goal_resume": False}
+                    "tasks": False, "updates": False, "installer": False, "goal_resume": False,
+                    "stop_apps_on_exit": True}
 
 
 class StudioError(Exception):
@@ -184,9 +185,9 @@ class Studio:
     def close(self):
         """Stops a private Studio (and removes its data folder if it made one)."""
         if self.process and self.process.poll() is None:
-            self.process.terminate()
+            self.process.terminate()             # Studio stops the model servers and programs it started first
             try:
-                self.process.wait(15)
+                self.process.wait(60)
             except subprocess.TimeoutExpired:
                 self.process.kill()
         if self.process and getattr(self, "owned", False) and self.data_dir:

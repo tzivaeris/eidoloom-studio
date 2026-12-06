@@ -23,6 +23,13 @@ ROOT = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
 RESULTS = {"pass": 0, "fail": 0}
 
 
+def sm_bwrap_works():
+    """studio.bwrap_works() as this machine answers it (imported late, as the tests import studio)."""
+    sys.path.insert(0, ROOT)
+    import studio
+    return studio.bwrap_works()
+
+
 def skip(part, why):
     """A part this machine cannot test (a program it lacks). It is listed at the end and in the report, never counted as a
     pass, so a count from a machine without it is not mistaken for full coverage."""
@@ -2519,8 +2526,8 @@ def test_plan_mode(c, projects):
           not sm.looking(plain_run, "cd $OTHER && git status") and not sm.looking(plain_run, "GIT_DIR=../repo-hostile/.git git log")
           and sm.looking(plain_run, "cd ../repo-hostile && ls"))
     # the tests' copy runs in bubblewrap: no network, the user's home and /tmp hidden (the same review)
-    if not shutil.which("bwrap"):
-        skip("the tests copy in bubblewrap", "bubblewrap is not installed here")
+    if not sm.bwrap_works():
+        skip("the tests copy in bubblewrap", "bubblewrap is not installed here, or may not run (AppArmor)")
     else:
         jailed = os.path.join(projects, "jailed")
         os.makedirs(jailed)
@@ -6633,9 +6640,15 @@ def test_cli(tmp, gw_port):
         hres = studio.send(studio.open_folder(hfolder), "Please delegate the tests to a helper", "quartz:strata").wait(on_event=hev.append)
     made = sorted(f for f in os.listdir(hfolder) if f.endswith(".txt"))
     hresults = [e for e in hev if e.get("type") == "tool_result" and e.get("sub")]
-    check("a helper runs the project's tests in a temporary copy: they ran, and the file they write is not in the project",
-          "tests-ran-here" in hres.get("summary", "") and "temporary copy" in hres.get("summary", "") and "made-by-tests.txt" not in made
-          and hresults and hresults[0].get("ok") is True, (made, hres.get("summary", "")[:600]))
+    if sm_bwrap_works():
+        check("a helper runs the project's tests in a temporary copy: they ran, and the file they write is not in the project",
+              "tests-ran-here" in hres.get("summary", "") and "temporary copy" in hres.get("summary", "") and "made-by-tests.txt" not in made
+              and hresults and hresults[0].get("ok") is True, (made, hres.get("summary", "")[:600]))
+    else:
+        # without bubblewrap the copy cannot be walled off, so the tests ask first even with auto-run (refused here)
+        check("without bubblewrap a helper's tests ask first even with auto-run; refused, nothing ran and nothing was made",
+              "tests-ran-here" not in hres.get("summary", "") and "did not allow" in hres.get("summary", "") and made == []
+              and hresults and hresults[0].get("ok") is False, (made, hres.get("summary", "")[:600]))
     check("git grep -O and git status in a repository whose config runs a program are refused to a helper, and nothing ran",
           len(hresults) == 3 and hresults[1].get("ok") is False and hresults[2].get("ok") is False and made == [], (made, hresults))
     kept_dir = os.path.join(tmp, "cli-kept-data")
@@ -6877,6 +6890,21 @@ def test_model_servers(tmp):
                 break
             time.sleep(0.25)
         check("and the next start of Studio stops it, so it does not hold the graphics card with no one to stop it", not wait_port_open(start_port))
+        admin = Client(port)
+        admin.post("/api/auth/login", {"username": "admin", "password": "admin password"})
+        bob = Client(port)
+        bob.post("/api/auth/login", {"username": "bob", "password": "member password"})
+        admin.post("/api/admin/model_servers/power", {"url": start_url, "action": "start"})
+        for _ in range(100):
+            if next((sv for sv in admin.get("/api/admin/model_servers")[1]["servers"] if sv["url"] == start_url), {}).get("ok"):
+                break
+            time.sleep(0.2)
+        # a normal stop (SIGTERM, as systemd and the SDK send) stops it too (the Forma trial of 2026-12-06 found one running
+        # long after a private Studio closed, holding the card)
+        servers[0].terminate()
+        servers[0].wait(60)
+        check("a Studio stopped normally stops the model server it started", not wait_port_open(start_port))
+        servers[0] = start_studio(folder, config, port)
         admin = Client(port)
         admin.post("/api/auth/login", {"username": "admin", "password": "admin password"})
         bob = Client(port)
