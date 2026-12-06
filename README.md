@@ -69,10 +69,10 @@ A real run with a local Strata model, uncut, with captions added, at 1.6× speed
 
 ## How it fits together
 
-<picture>
+<a href="docs/architecture-light.svg"><picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/architecture-dark.svg">
   <img src="docs/architecture-light.svg" alt="Your browser talks to studio.py over HTTPS. Inside studio.py is the harness: the agent loop, tools, approvals, undo points, context and cache, checks after edits, reply guards, goals and tasks; around it accounts, files and Git, terminals and the waiting room. studio.py calls your model server (Ollama, llama.cpp, vLLM, LM Studio, Strata, or Codex) through the chat API, optional tool servers through MCP, and works in your project folder, on the machine or in its own Docker sandbox.">
-</picture>
+</picture></a>
 
 The page is only the view: the agent runs on the server, so closing the browser does not stop a run, and any window
 or phone picks it up again. The model server and the tool servers are separate programs that Studio talks to, so
@@ -120,10 +120,10 @@ name or with its uses rewritten, which Studio's checks let through. That is fixe
 In December six local models ran the 40 tests three times each with the guards on, on one 24 GB AMD card, scored by
 the automatic checks alone (the runs "for review" passed every check but need a person's judgement):
 
-<picture>
+<a href="docs/benchmark-light.svg"><picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/benchmark-dark.svg">
   <img src="docs/benchmark-light.svg" alt="Of 120 runs each: Inkling 2 Mini 105 passed, 15 for review, 0 failed, 28 minutes for the 40 tests; Swift 1.5 104, 15, 1, 52 minutes; Ornith 1.5 122B 104, 14, 2, 112 minutes; Qwen3.8 27B 102, 14, 4, 62 minutes; Qwen4 35B-A3B 100, 15, 5, 29 minutes; Qwen3.6 35B-A3B 86, 12, 22, 51 minutes.">
-</picture>
+</picture></a>
 
 Inkling's result leans on Studio: it makes most changes with scripts, which Studio turns back into edit cards. Ornith
 does not fit on the card and runs mostly from RAM, so it is the slowest. Qwen4-35B-A3B, released on 4 December, is as fast as Inkling
