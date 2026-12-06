@@ -138,26 +138,29 @@ hold their answers. Three models passed it: nothing was lost or done twice
 models built ([showcases](docs/BENCHMARK.md#one-prompt-showcases-080-and-090)):
 
 <p>
-  <img src="docs/showcases/castle-qwen4-v4-b.jpg" width="49%" alt="A voxel castle built by Qwen4-35B-A3B from one prompt">
-  <img src="docs/showcases/globe-swift15-b.jpg" width="49%" alt="A snow globe village built by Swift 1.5 from one prompt">
+  <a href="docs/showcases/castle-swift15-b.jpg"><img src="docs/showcases/castle-swift15-b.jpg" width="49%" alt="A voxel castle built by Swift 1.5 from one prompt"></a>
+  <a href="docs/showcases/globe-swift15-b.jpg"><img src="docs/showcases/globe-swift15-b.jpg" width="49%" alt="A snow globe village built by Swift 1.5 from one prompt"></a>
 </p>
 
-Every run, the failing check or the reviewer's reason, and how runs are scored: [BENCHMARK.md](docs/BENCHMARK.md).
+Every run, the failing check or the reviewer's reason, and how runs are scored: [BENCHMARK.md](docs/BENCHMARK.md). Every picture, large and one to a row (easier on a phone): [the gallery](docs/GALLERY.md).
 
 ## Screenshots
 
+Tap a picture to open it at full size. All of them, one to a row and large on a phone, with every showcase on desktop and
+phone: [the gallery](docs/GALLERY.md).
+
 <p>
-  <img src="docs/screenshots/approval.png" width="49%" alt="An edit waiting for approval: the diff, with Choose parts, Open diff, Reject and Accept">
-  <img src="docs/screenshots/dashboard.png" width="49%" alt="The model dashboard: GPU, VRAM, CPU, RAM, context and temperature gauges, and what is loaded on the graphics card">
+  <a href="docs/screenshots/approval.png"><img src="docs/screenshots/approval.png" width="49%" alt="An edit waiting for approval: the diff, with Choose parts, Open diff, Reject and Accept"></a>
+  <a href="docs/screenshots/dashboard.png"><img src="docs/screenshots/dashboard.png" width="49%" alt="The model dashboard: GPU, VRAM, CPU, RAM, context and temperature gauges, and what is loaded on the graphics card"></a>
 </p>
 
 Every edit waits for your yes unless you turn on auto-apply (left), and the model dashboard shows the graphics card and
 memory live (right). The model in these pictures is Qwen3.8-Flash-Next, served by Strata.
 
 <p>
-  <img src="docs/screenshots/phone-chat.png" width="260" alt="Studio on a phone: the agent's summary of a finished run">
+  <a href="docs/screenshots/phone-chat.png"><img src="docs/screenshots/phone-chat.png" width="260" alt="Studio on a phone: the agent's summary of a finished run"></a>
   &nbsp;
-  <img src="docs/screenshots/phone-audio.png" width="260" alt="Studio on a phone: the narrated line in the sound player">
+  <a href="docs/screenshots/phone-audio.png"><img src="docs/screenshots/phone-audio.png" width="260" alt="Studio on a phone: the narrated line in the sound player"></a>
 </p>
 
 On a phone, Studio shows one section at a time: the chat, the files, the editor and players, the terminal.
@@ -170,15 +173,15 @@ In one chat, the agent made all of this for the focus timer: a title picture (Co
 sound's waveform.
 
 <p>
-  <img src="docs/screenshots/picture.png" width="49%" alt="The title picture, made by ComfyUI, open in Studio's image viewer">
-  <img src="docs/screenshots/blender.png" width="49%" alt="The 3D tomato timer the agent built in Blender, with the agent's Blender steps beside it">
+  <a href="docs/screenshots/picture.png"><img src="docs/screenshots/picture.png" width="49%" alt="The title picture, made by ComfyUI, open in Studio's image viewer"></a>
+  <a href="docs/screenshots/blender.png"><img src="docs/screenshots/blender.png" width="49%" alt="The 3D tomato timer the agent built in Blender, with the agent's Blender steps beside it"></a>
 </p>
 <p>
-  <img src="docs/screenshots/audio-editor.png" width="49%" alt="The music bed in Studio's wave editor">
-  <img src="docs/screenshots/timeline.png" width="49%" alt="The intro video in Studio's timeline editor: the picture, the music, the narration and the chime">
+  <a href="docs/screenshots/audio-editor.png"><img src="docs/screenshots/audio-editor.png" width="49%" alt="The music bed in Studio's wave editor"></a>
+  <a href="docs/screenshots/timeline.png"><img src="docs/screenshots/timeline.png" width="49%" alt="The intro video in Studio's timeline editor: the picture, the music, the narration and the chime"></a>
 </p>
 <p>
-  <img src="docs/screenshots/media.png" width="49%" alt="The Media view: every picture, sound and video in the project">
+  <a href="docs/screenshots/media.png"><img src="docs/screenshots/media.png" width="49%" alt="The Media view: every picture, sound and video in the project"></a>
 </p>
 
 ### More projects
@@ -186,12 +189,12 @@ sound's waveform.
 Each picture is a real chat in Studio with a local model, Swift 1.5 on Strata, open beside the project it made.
 
 <p>
-  <img src="docs/screenshots/lantern-isle.png" width="49%" alt="Lantern Isle: an island built in Blender, running as a three.js page in Studio's Live tab, beside the agent's summary">
-  <img src="docs/screenshots/reading-corner.png" width="49%" alt="A reading corner at dusk that the agent built in Blender, one script per part, open beside the chat">
+  <a href="docs/screenshots/lantern-isle.png"><img src="docs/screenshots/lantern-isle.png" width="49%" alt="Lantern Isle: an island built in Blender, running as a three.js page in Studio's Live tab, beside the agent's summary"></a>
+  <a href="docs/screenshots/reading-corner.png"><img src="docs/screenshots/reading-corner.png" width="49%" alt="A reading corner at dusk that the agent built in Blender, one script per part, open beside the chat"></a>
 </p>
 <p>
-  <img src="docs/screenshots/reading-club.png" width="49%" alt="A reading club's site redesigned: the header picture made with ComfyUI, and the agent's own review of its design">
-  <img src="docs/screenshots/spelling-app.png" width="49%" alt="A Greek spelling-practice app running in Studio's Live tab, beside the agent's report on its tests">
+  <a href="docs/screenshots/reading-club.png"><img src="docs/screenshots/reading-club.png" width="49%" alt="A reading club's site redesigned: the header picture made with ComfyUI, and the agent's own review of its design"></a>
+  <a href="docs/screenshots/spelling-app.png"><img src="docs/screenshots/spelling-app.png" width="49%" alt="A Greek spelling-practice app running in Studio's Live tab, beside the agent's report on its tests"></a>
 </p>
 
 Lantern Isle is an island built in Blender and shown as a three.js page with orbit and walk modes, plus a 31-second
