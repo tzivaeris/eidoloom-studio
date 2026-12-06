@@ -505,42 +505,46 @@ and the chat now says so.
 
 ## Forma and Blender (0.10.0)
 
-`sandbox/forma_trial.py`: Qwen4-35B-A3B (llama-server with its picture encoder, so it sees) built four objects once with
-Forma 0.4.5 through Studio's `tools/forma_mcp.py` and once with Blender 5.3 through MCP for Blender, each in a fresh
-folder of one private Studio, auto modes on, 20 minutes at most. Each run had to save `<object>.glb` and look at its
-result before finishing.
+[Forma](https://github.com/wrong-nebula/forma) is a small 3D modelling engine for agents; Studio gives it to the agent
+through its own tool server (`tools/forma_mcp.py`). The question: does it make 3D objects better or cheaper than
+Blender? `sandbox/forma_trial.py` built four objects (a mug, a chess rook, a table, a desk lamp) three times each, with
+two models that see pictures:
 
-| Object | Tools | Time | Requests | Calls (failed) | Tokens read | Tokens written | .glb | Pictures seen |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| Mug | Forma | 104 s | 9 | 9 (0) | 145,805 | 5,963 | 39.9 KB | 6 |
-| Mug | Blender | 235 s | 18 | 20 (0) | 308,224 | 13,306 | 73.8 KB | 4 |
-| Chess rook | Forma | 63 s | 6 | 6 (0) | 86,951 | 3,629 | 39.1 KB | 2 |
-| Chess rook | Blender | 245 s | 24 | 25 (0) | 454,510 | 14,318 | 63.1 KB | 4 |
-| Table | Forma | 46 s | 4 | 5 (0) | 53,499 | 2,330 | 3.7 KB | 2 |
-| Table | Blender | 38 s | 6 | 7 (0) | 81,210 | 1,959 | 4.3 KB | 1 |
-| Desk lamp | Forma | 127 s | 8 | 9 (1) | 120,887 | 8,145 | 37.3 KB | 3 |
-| Desk lamp | Blender | 126 s | 10 | 11 (0) | 156,561 | 7,318 | 94.9 KB | 2 |
-| **All** | **Forma** | **340 s** | **27** | **29 (1)** | **407,142** | **20,067** | | |
-| **All** | **Blender** | **644 s** | **58** | **63 (0)** | **1,000,505** | **36,901** | | |
+- Qwen4-35B-A3B (llama.cpp with its picture encoder) and Swift 1.5 IQ3_XXS (Strata);
+- arms: **Forma** only, **Blender** only, and for Qwen4 also **both** offered, the model choosing;
+- each run in a fresh folder, saved skills off, the order of the arms turned round each repetition, Blender closed
+  before every run that offered it, 20 minutes at most;
+- every model file drawn afterwards the same way (four views by Forma), and judged by eye from those pictures.
 
-All eight finished with a model that matches the request (the last picture of each run, judged by eye): a mug with
-a handle, a rook with a notched crown, a four-legged table, a lamp with a base, a jointed arm and a cone shade. Blender's
-rook is the more detailed (a turned body); Forma's crown is cut as a cross. With Forma the whole set took about half the
-time and read 2.5 times fewer tokens; for the simple table and the lamp the two were alike, the difference is in the
-mug and the rook, where Blender's runs looked again and again.
+| Model | Arm | Runs | Model file | Median time | Mean time | Mean tokens read | Calls | Failed calls | Faulty results |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| Qwen4 | Forma | 12 | 12 | 103 s | 131 s | 118K | 7.3 | 11 | 3 |
+| Qwen4 | Blender | 12 | 12 | 112 s | 171 s | 213K | 15.4 | 2 | 1, minor |
+| Qwen4 | both | 12 | 12 | 125 s | 153 s | 81K | 6.5 | 11 | 0 |
+| Swift 1.5 | Forma | 12 | 12 | 122 s | 163 s | 146K | 8.7 | 17 | 1 |
+| Swift 1.5 | Blender | 12 | 12 | 162 s | 184 s | 268K | 17.0 | 1 | 1, minor |
 
-Caveats: one run each; Forma ran before Blender for every object, and the runs share one Studio, so a skill saved in one
-run was loaded by later ones (both arms saved and used skills); the judgement of quality is by eye.
+- Every run ended with a model file.
+- Forma read about half the tokens and needed half the calls, since each result already carries the facts and a
+  picture of the model. It was somewhat faster, not twice as fast.
+- It failed more calls (mistakes in its own language, mended in the next call) and, with Qwen4, gave more faulty
+  results: a handle above the rim, a rough tangled rook (in a run that also used Blender against the prompt), a table
+  with six legs. Swift 1.5 drew one lamp with its shade at the foot. Blender's faults were a handle standing above a rim
+  and a kinked handle.
+- Blender's rooks are the more detailed; the tables and lamps are alike.
+- Given both, Qwen4 chose Forma for 10 of 12 objects and both tools for 2 lamps. That arm read the fewest tokens and had
+  no faulty results.
 
-### Found and fixed on the way
+So Forma is a cheaper way to make single objects, not a better one. Blender stays the more reliable for detailed shapes
+and the only one for scenes, materials, animation and rendering; offering both did best. Three runs per cell, two
+models and four simple objects: a measurement, but a small one.
 
-- A model on a model server that Studio starts was not known to see pictures while that server was down (its models
-  came from `seen.json`, names only), so the first attempt (`attempt-1-no-vision/`) got no pictures and asked the
-  picture reader instead. `seen.json` now keeps whether each model sees, and a run that starts the server reads it.
-- The picture reader (qwen3.5:9b) answered nothing three times: its thinking used all 900 tokens. It is now asked with
-  `reasoning_effort: none` (sent again without it if a server refuses the field).
-- In that first attempt the model wrote `mat(mug, …)` four times before finding the pipe form; `forma_build`'s
-  description now shows one.
+A first round of one run per object (Qwen4, Forma always first, shared skills, one Blender scene across runs) had
+suggested half the time; this round did not confirm it. It also found three faults in Studio, fixed: a model on a
+stopped vision server was not known to see pictures, the picture reader thought away its tokens and answered nothing,
+and a Studio stopped normally left its model server and Blender running.
+
+All 60 results, drawn alike, are in the [gallery](GALLERY.md#3d-objects-forma-and-blender).
 
 ## One-prompt showcases (0.8.0 and 0.9.0)
 

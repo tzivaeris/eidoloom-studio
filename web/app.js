@@ -7885,6 +7885,9 @@ function settleRows() {
   });
 }
 function runEnded() {
+  // Stop pressed counts even when the run's end arrives without its done event (the stream closed first under load,
+  // and A.lastReason still held the run before's "finished", so a message queued for after went out, 2026-12-07)
+  const stopped = A.stopping || /^stop/.test(A.lastReason || '');
   if (V.agent) tlAgentActivity('');
   if (/^codex:/.test(S.model || '')) codexUsageLoad();
   const lost = !A.doneSeen && msgsEl.querySelector('.m-tool.running');
@@ -7894,12 +7897,12 @@ function runEnded() {
   A.tEnd = Date.now(); if (A.es) { A.es.close(); A.es = null; }
   setRunning(false); A.statusText = ''; A.load = null; A.toolNow = null; A.pending = 0; pendingGhost(false); renderStatus();
   for (const [id, a] of A.approvals) if (!a.resolved) resolveApprovalUI(id, null);
-  renderQueue(); if (!/^stop/.test(A.lastReason || '')) setTimeout(sendQueued, 400);   // after Stop, queued messages wait for the user
+  renderQueue(); if (!stopped) setTimeout(sendQueued, 400);   // after Stop, queued messages wait for the user
   loadSessions(); refreshTreeSoon(); gitRefresh();
 }
 function attachRun(run, after) {
   if (A.es) { A.es.close(); A.es = null; }
-  A.run = run; A.lastSeq = after || 0; A.doneSeen = false; A.retry = 0; A.pending = 0; syncAuto();
+  A.run = run; A.lastSeq = after || 0; A.doneSeen = false; A.retry = 0; A.pending = 0; if (!after) A.lastReason = ''; syncAuto();
   if (!A.running) { if (!A.t0) A.t0 = Date.now(); setRunning(true); }
   renderStatus(); connectStream(); if (!after) pendingGhost(true);
 }

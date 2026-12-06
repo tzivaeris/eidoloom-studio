@@ -5,6 +5,7 @@ picture to open it at full size. The runs behind them are in [BENCHMARK.md](BENC
 
 - [How it fits together](#how-it-fits-together): the diagram, sized for a phone
 - [One-prompt showcases](#one-prompt-showcases): a voxel castle, a snow globe, a Rubik's cube
+- [3D objects: Forma and Blender](#3d-objects-forma-and-blender): 60 models from one trial, drawn alike
 - [Built in Studio](#built-in-studio): 3D scenes, sites and apps the agent made
 - [Studio itself](#studio-itself)
 
@@ -98,6 +99,28 @@ rotations."
 <a href="showcases/cube-qwen4-novisual--desktop-b.jpg"><img src="showcases/cube-qwen4-novisual--desktop-b.jpg" width="100%" alt="Qwen4's cube, visual check off, before scrambling"></a>
 <a href="showcases/cube-qwen4-novisual--desktop-scramble-later.jpg"><img src="showcases/cube-qwen4-novisual--desktop-scramble-later.jpg" width="100%" alt="Qwen4's cube scrambled, visual check off: stickers missing"></a>
 <a href="showcases/cube-qwen4-novisual--phone-a.jpg"><img src="showcases/cube-qwen4-novisual--phone-a.jpg" width="390" alt="Qwen4's cube on a phone, visual check off"></a>
+
+## 3D objects: Forma and Blender
+
+Four objects, three runs each, by Qwen4-35B-A3B and Swift 1.5, with Forma, with Blender, and (Qwen4) with both
+offered. Every model file is drawn the same way, front, side, top and three-quarter views, so they can be compared.
+[The trial](BENCHMARK.md#forma-and-blender-0100).
+
+**A coffee mug with a handle:**
+
+<a href="showcases/forma-blender-mug.jpg"><img src="showcases/forma-blender-mug.jpg" width="100%" alt="A coffee mug with a handle, made 15 times: Qwen4 with Forma, with Blender and with both; Swift 1.5 with Forma and with Blender"></a>
+
+**A chess rook with a notched crown:**
+
+<a href="showcases/forma-blender-rook.jpg"><img src="showcases/forma-blender-rook.jpg" width="100%" alt="A chess rook with a notched crown, made 15 times: Qwen4 with Forma, with Blender and with both; Swift 1.5 with Forma and with Blender"></a>
+
+**A square table with four legs:**
+
+<a href="showcases/forma-blender-table.jpg"><img src="showcases/forma-blender-table.jpg" width="100%" alt="A square table with four legs, made 15 times: Qwen4 with Forma, with Blender and with both; Swift 1.5 with Forma and with Blender"></a>
+
+**A desk lamp: a round base, a two-part arm, a cone shade:**
+
+<a href="showcases/forma-blender-lamp.jpg"><img src="showcases/forma-blender-lamp.jpg" width="100%" alt="A desk lamp: a round base, a two-part arm, a cone shade, made 15 times: Qwen4 with Forma, with Blender and with both; Swift 1.5 with Forma and with Blender"></a>
 
 ## Built in Studio
 
