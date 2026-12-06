@@ -292,7 +292,8 @@ def catalog(root, data_dir):
          "needs": ["soffice", "pdftotext"], "download": 0, "disk": 0},
         {"id": "language-servers", "group": "tools", "name": "Language servers (pyright, TypeScript)",
          "what": "The agent learns after each edit of Python, JavaScript or TypeScript what it broke (wrong calls, unknown names, types), "
-                 "finds a name's real uses and renames it everywhere (find_symbol, rename_symbol). Only for folders with the Sandbox off.",
+                 "finds a name's real uses and renames it everywhere (find_symbol, rename_symbol). Only for folders with the Sandbox off: "
+                 "they read every file of the project on this machine, so for a project you do not trust keep its Sandbox on.",
          "needs": ["npm"], "download": 25, "disk": 70},
         {"id": "greek-spelling", "group": "tools", "name": "Greek spelling",
          "what": "LibreOffice's Greek dictionary (hunspell-el), turned into the list Studio checks Greek replies against: "

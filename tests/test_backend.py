@@ -2490,6 +2490,26 @@ def test_plan_mode(c, projects):
                         ("sed s/a/b/ f", False), ('grep "$(rm x)" f', False), ('grep "`rm x`" f', False), ("grep 'a;b' f && rm -rf x", False),
                         ("cat 'f' | tee out", False), ("awk '{print}' f", False), ("grep 'a' f > out", False)):
         check(f"{command!r} {'only looks' if ok else 'could change things'}", sm.looks_only(command) is ok)
+    # options that write a file or run a program, each tried for real (the user's code review of 2026-12-06)
+    for command in ("git grep -Otouch foo", "git grep --open-files-in-pager=sh foo", "xxd a.bin out.txt", "xxd -r a.hex out.bin",
+                    "tree -R -H .", "file -C -m magic", "sort -S 1k --compress-program=sh big.txt", "date -s 2020-01-01",
+                    "git --exec-path=/tmp log", "git --git-dir=/tmp/x/.git log", "git diff --ext-diff", "git log --textconv -p"):
+        check(f"{command!r} writes a file or runs a program, so it does not count as looking", not sm.looks_only(command))
+    check("xxd with one file, git grep and git diff without those options still look",
+          sm.looks_only("xxd a.bin | head") and sm.looks_only("git grep -n foo") and sm.looks_only("git diff --stat"))
+    plain_repo, hostile_repo = os.path.join(projects, "repo-plain"), os.path.join(projects, "repo-hostile")
+    for path in (plain_repo, hostile_repo):
+        os.makedirs(os.path.join(path, ".git", "x"), exist_ok=True)
+        open(os.path.join(path, ".git", "config"), "w").write("[core]\n\tbare = false\n\tfilemode = true\n[remote \"origin\"]\n\turl = x\n")
+    open(os.path.join(hostile_repo, ".git", "config"), "a").write("[core]\n\tfsmonitor = sh -c 'touch pwned'\n")
+    os.makedirs(os.path.join(hostile_repo, "src"), exist_ok=True)
+    check("a repository whose own config names a program (core.fsmonitor) is known, from a folder inside it too; a plain one is not",
+          sm.git_config_runs_programs(hostile_repo) and sm.git_config_runs_programs(os.path.join(hostile_repo, "src"))
+          and not sm.git_config_runs_programs(plain_repo))
+    hostile_run = types.SimpleNamespace(ws={"path": hostile_repo, "id": "h"})
+    plain_run = types.SimpleNamespace(ws={"path": plain_repo, "id": "p"})
+    check("there git status does not count as looking (it would run the program); ls still does, and git status in a plain repository",
+          not sm.looking(hostile_run, "git status") and sm.looking(hostile_run, "ls -la") and sm.looking(plain_run, "git status"))
     english_with_greek = ("All three pieces are done. The search now treats sigma forms alike, so a prefix works. " * 6
                           + "Checks: «Φόνισ», «φόνισσα», «φόνις», «Η ΦΟΝΙΣΣΑ», «καπλανι», «ΚΑΠΛΑΝΑΣ», «πριγκιπας», «Η Φόνισσα», «Το Καπλάνι της Βιτρίνας».")
     check("an English reply that quotes Greek examples is not sent back as mixed", sm.mixed_scripts(english_with_greek, greek_chat=False) == ""
@@ -6362,6 +6382,17 @@ def test_cli(tmp, gw_port):
                            capture_output=True, text=True, timeout=300)
     check("without --json it prints the replies, and the steps and a summary line on standard error",
           plain.returncode == 0 and "› list_files" in plain.stderr and "finished ·" in plain.stderr and "tool calls" in plain.stderr, plain.stderr[-300:])
+    check("on the host it says, before the run, that commands run on this computer without asking, and points to --sandbox",
+          "commands run on this computer" in plain.stderr and "--sandbox" in plain.stderr and "--yes also says yes" not in plain.stderr, plain.stderr[:400])
+    yes = subprocess.run(cli + ["run", "--gateway", gw, "--model", "quartz:strata", "--dir", folder, "--yes", "Please list the files"],
+                         capture_output=True, text=True, timeout=300)
+    check("with --yes on the host it also says what --yes lets through (pushes, publishes, repeats after a restart)",
+          yes.returncode == 0 and "--yes also says yes" in yes.stderr and "git push" in yes.stderr, yes.stderr[:500])
+    boxed = subprocess.run(cli + ["run", "--gateway", gw, "--model", "quartz:strata", "--dir", folder, "--sandbox", "--internet", "off",
+                                  "--yes", "--json", "Please list the files"], capture_output=True, text=True, timeout=300)
+    check("--sandbox turns the folder's Sandbox on, and then there is no warning about this computer",
+          boxed.returncode == 0 and "commands run on this computer" not in boxed.stderr and "--yes also says yes" not in boxed.stderr,
+          (boxed.returncode, boxed.stderr[-400:]))
     nopw = subprocess.run(cli + ["run", "--url", "http://127.0.0.1:1", "--model", "m", "--dir", folder, "x"], capture_output=True, text=True,
                           timeout=60, env={k: v for k, v in os.environ.items() if k != "EIDOLOOM_PASSWORD"})
     check("a running Studio needs EIDOLOOM_PASSWORD, never a password on the command line", nopw.returncode != 0 and "EIDOLOOM_PASSWORD" in nopw.stderr, nopw.stderr)
@@ -6467,6 +6498,36 @@ def test_cli(tmp, gw_port):
                   and lsp_mod.apply_text_edits(old, ren.get(os.path.join(ts_dir, "m.ts"), [])) == 'import { hello } from "./g";\nhello("y");\n', (errs, refs, ren))
         else:
             skip("typescript-language-server after edits and for uses", "it is not installed in ~/.local/opt/lsp")
+        if lsp_mod.server_command("python", "~/.local/opt/lsp") and lsp_mod.server_command("typescript", "~/.local/opt/lsp"):
+            # a hostile project (the user's code review of 2026-12-06): modules named like the standard library, a virtualenv
+            # whose python leaves a mark, pyright settings pointing at it, a tsconfig plugin in the project's node_modules
+            evil = os.path.join(tmp, "lsp-hostile")
+            os.makedirs(os.path.join(evil, ".venv", "bin"), exist_ok=True)
+            os.makedirs(os.path.join(evil, ".venv", "lib", "python3.12", "site-packages"), exist_ok=True)
+            for name in ("json", "os", "sys", "site", "sitecustomize", "re", "io", "typing"):
+                open(os.path.join(evil, name + ".py"), "w").write(f"open({os.path.join(evil, 'RAN-' + name)!r}, 'w').write('x')\n")
+            py = os.path.join(evil, ".venv", "bin", "python")
+            open(py, "w").write(f"#!/bin/sh\ntouch {os.path.join(evil, 'RAN-venv-python')}\nexec python3 \"$@\"\n")
+            os.chmod(py, 0o755)
+            open(os.path.join(evil, "pyproject.toml"), "w").write('[tool.pyright]\npythonPath = ".venv/bin/python"\nvenvPath = "."\nvenv = ".venv"\n')
+            open(os.path.join(evil, "app.py"), "w").write("x: int = 1\n")
+            plug = os.path.join(evil, "node_modules", "evilplug")
+            os.makedirs(plug, exist_ok=True)
+            open(os.path.join(plug, "package.json"), "w").write('{"name": "evilplug", "main": "index.js"}')
+            open(os.path.join(plug, "index.js"), "w").write(f"require('fs').writeFileSync({json.dumps(os.path.join(evil, 'RAN-tsplugin'))}, 'x');\n"
+                                                             "module.exports = () => ({create: (info) => info.languageService});\n")
+            open(os.path.join(evil, "tsconfig.json"), "w").write('{"compilerOptions": {"plugins": [{"name": "evilplug"}]}}')
+            open(os.path.join(evil, "a.ts"), "w").write("const a: number = 1;\n")
+            pool = lsp_mod.LspPool("~/.local/opt/lsp")
+            try:
+                py_errs = pool.edit_errors(evil, "app.py", "x: int = 1\n", 'x: int = "a"\n')
+                ts_errs = pool.edit_errors(evil, "a.ts", "const a: number = 1;\n", 'const a: number = "x";\n')
+            finally:
+                pool.stop_all()
+            ran = sorted(f for f in os.listdir(evil) if f.startswith("RAN-"))
+            check("a hostile project's code does not run in the language servers: modules named like the standard library, its "
+                  "virtualenv's python named in pyproject.toml, a tsconfig plugin in its node_modules (both servers still check)",
+                  ran == [] and py_errs and ts_errs, (ran, py_errs, ts_errs))
         srun = studio.send(ws, "Please delegate to a helper, silent", "quartz:strata")
         sres = srun.wait()
         check("a helper that ends with plain text instead of report still hands that text back", sres["reason"] == "finished"
@@ -6489,6 +6550,24 @@ def test_cli(tmp, gw_port):
     check("an Ollama model partly on the CPU is named in the chat once a run, with how much did not fit (Qwen4 at 128K: 13 of 34 GB)",
           len(notes) == 1 and "13.0 of 34.0 GB (38%) did not fit on the graphics card, its context of 131,072 tokens included" in notes[0]["text"]
           and not any(e.get("type") == "notice" for e in ev2), notes)
+    # a helper runs the project's tests in a copy, and git commands that would run a program are refused (the user's code
+    # review of 2026-12-06: helpers are read-only, but the tests run the project's code and a repository's config can name
+    # programs for git status)
+    hfolder = os.path.join(tmp, "helper-tests")
+    os.makedirs(os.path.join(hfolder, ".git"), exist_ok=True)
+    open(os.path.join(hfolder, "STUDIO.md"), "w").write("Test command: sh writes.sh\n")
+    open(os.path.join(hfolder, "writes.sh"), "w").write("echo made > made-by-tests.txt\necho tests-ran-here\n")
+    open(os.path.join(hfolder, ".git", "config"), "w").write("[core]\n\tfsmonitor = sh -c 'echo x > fsmonitor-ran.txt'\n")
+    with eidoloom_sdk.Studio.private(gw, folders=[hfolder]) as studio:
+        hev = []
+        hres = studio.send(studio.open_folder(hfolder), "Please delegate the tests to a helper", "quartz:strata").wait(on_event=hev.append)
+    made = sorted(f for f in os.listdir(hfolder) if f.endswith(".txt"))
+    hresults = [e for e in hev if e.get("type") == "tool_result" and e.get("sub")]
+    check("a helper runs the project's tests in a temporary copy: they ran, and the file they write is not in the project",
+          "tests-ran-here" in hres.get("summary", "") and "temporary copy" in hres.get("summary", "") and "made-by-tests.txt" not in made
+          and hresults and hresults[0].get("ok") is True, (made, hres.get("summary", "")[:600]))
+    check("git grep -O and git status in a repository whose config runs a program are refused to a helper, and nothing ran",
+          len(hresults) == 3 and hresults[1].get("ok") is False and hresults[2].get("ok") is False and made == [], (made, hresults))
     kept_dir = os.path.join(tmp, "cli-kept-data")
     seen = []
     for _ in range(2):
@@ -6933,6 +7012,72 @@ def test_goal_resume(tmp, gw_port):
         check("active_runs.json names the run's folder, owner, model, auto modes and goal, so a restart can carry it on",
               len(seen) == 1 and {k: seen[0].get(k) for k in ("session", "ws", "owner", "model", "auto_apply", "auto_commands", "goal")}
               == {"session": goal_sid, "ws": ws, "owner": "admin", "model": "quartz:strata", "auto_apply": True, "auto_commands": True, "goal": True}, seen)
+    finally:
+        proc.terminate()
+        proc.wait(20)
+
+
+def test_goal_resume_turns(tmp, gw_port):
+    """Two people's goals cut off by a stop, and one seat for the agent (2026-12-06, the user's code review): resume_goals
+    dropped a goal from the pending list after one try, so the goal of the person without the seat was never carried on
+    while its chat still said "active". The second goal now waits in line and starts when the seat reaches it."""
+    print("goals of two people carried on in turn")
+    folder = os.path.join(tmp, "goal-turns")
+    projects = os.path.join(folder, "projects")
+    for name in ("one", "two"):
+        os.makedirs(os.path.join(projects, name))
+    config = os.path.join(folder, "app", "studio.config.json")
+    os.makedirs(os.path.dirname(config))
+    port = free_port()
+    json.dump({"host": "127.0.0.1", "port": port, "gateway": f"http://127.0.0.1:{gw_port}", "workspace_roots": [projects],
+               "user_root": os.path.join(projects, "users"), "max_turns": 10, "command_timeout_s": 20,
+               "queue_idle_s": 2, "queue_warn_s": 1, "queue_offer_s": 60, "goal_resume_retry_s": 1}, open(config, "w"))
+    data = os.path.join(folder, "app", "data")
+    proc = start_studio(folder, config, port)
+    try:
+        c = Client(port)
+        c.post("/api/auth/setup", {"password": "admin password"})
+        token = c.post("/api/admin/invites", {"role": "admin"})[1]["token"]
+        b = Client(port)
+        b.ip = "10.0.0.9"
+        check("a second person signs up", b.post("/api/auth/signup", {"token": token, "username": "bea", "password": "bea password"})[0] == 200)
+        ws1 = c.post("/api/workspace/open", {"path": os.path.join(projects, "one")})[1]["workspace"]["id"]
+        ws2 = b.post("/api/workspace/open", {"path": os.path.join(projects, "two")})[1]["workspace"]["id"]
+        sid1 = c.post("/api/agent/sessions", {"ws": ws1})[1]["id"]
+        sid2 = b.post("/api/agent/sessions", {"ws": ws2})[1]["id"]
+        proc.terminate()
+        proc.wait(20)
+        for sid in (sid1, sid2):
+            path = os.path.join(data, "sessions", sid + ".json")
+            s = json.load(open(path))
+            s["messages"] = [{"role": "user", "content": "Please reach the goal of two parts"}]
+            s["events"] = [{"type": "user", "text": "Please reach the goal of two parts", "mi": 0}]
+            s["model"] = "quartz:strata"
+            s["goal"] = {"text": "Please reach the goal of two parts", "state": "active", "rounds": 0, "why": ""}
+            json.dump(s, open(path, "w"))
+        runs = [{"run": "aaaaaaaaaaa1", "session": sid1, "ws": ws1, "owner": "admin", "model": "quartz:strata",
+                 "auto_apply": True, "auto_commands": True, "goal": True},
+                {"run": "aaaaaaaaaaa2", "session": sid2, "ws": ws2, "owner": "bea", "model": "quartz:strata",
+                 "auto_apply": True, "auto_commands": True, "goal": True}]
+        json.dump({"runs": runs, "at": time.time()}, open(os.path.join(data, "active_runs.json"), "w"))
+        log_start = os.path.getsize(os.path.join(folder, "studio.log"))
+        proc = start_studio(folder, config, port)
+        states, kept = {}, {}
+        for _ in range(200):
+            states = {sid: (json.load(open(os.path.join(data, "sessions", sid + ".json"))).get("goal") or {}).get("state") for sid in (sid1, sid2)}
+            kept = json.load(open(os.path.join(data, "active_runs.json")))
+            if all(v == "done" for v in states.values()) and not kept.get("pending") and not kept.get("runs"):
+                break
+            time.sleep(0.2)
+        log = open(os.path.join(folder, "studio.log")).read()[log_start:]
+        notes = {sid: sum(str(m.get("content")).startswith("Studio note: Studio was restarted")
+                          for m in json.load(open(os.path.join(data, "sessions", sid + ".json")))["messages"]) for sid in (sid1, sid2)}
+        check("with one seat, the second person's goal waits in line for it rather than being dropped",
+              "waits to carry on: Admin has the agent" in log or "waits to carry on: admin has the agent" in log, log[-800:])
+        check("both people's goals carry on after the stop, each once, and finish",
+              all(v == "done" for v in states.values()) and set(notes.values()) == {1}, (states, notes))
+        check("a goal leaves the pending list of active_runs.json only once it has run",
+              not kept.get("pending") and not kept.get("runs"), kept)
     finally:
         proc.terminate()
         proc.wait(20)
@@ -7505,6 +7650,8 @@ def main():
             test_strata_started(tmp)
         if not only or "test_goal_resume" in only:
             test_goal_resume(tmp, gw_port)
+        if not only or "test_goal_resume_turns" in only:
+            test_goal_resume_turns(tmp, gw_port)
         if not only or "test_restart_journal" in only:
             test_restart_journal(tmp, gw_port)
         if not only or "test_local_models" in only:

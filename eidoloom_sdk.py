@@ -58,6 +58,7 @@ class Studio:
         self.url, self.scheme, self.host = url.rstrip("/"), parts.scheme, parts.hostname
         self.port = parts.port or (443 if parts.scheme == "https" else 80)
         self.timeout, self.cookie, self.process, self.data_dir = timeout, None, None, None
+        self.folders = {}
         self.tls = None if parts.scheme == "http" else (ssl.create_default_context() if verify_tls else ssl._create_unverified_context())
 
     # -- the connection --------------------------------------------------------------------------------------------
@@ -102,8 +103,22 @@ class Studio:
         return self.call("GET", "/api/models").get("models", [])
 
     def open_folder(self, path):
-        """Opens a folder (inside the Studio's workspace roots) and returns its workspace id."""
-        return self.call("POST", "/api/workspace/open", {"path": os.path.abspath(path)})["workspace"]["id"]
+        """Opens a folder (inside the Studio's workspace roots) and returns its workspace id; folder(id) gives its
+        settings (sandbox, internet)."""
+        ws = self.call("POST", "/api/workspace/open", {"path": os.path.abspath(path)})["workspace"]
+        self.folders[ws["id"]] = ws
+        return ws["id"]
+
+    def folder(self, ws):
+        """What Studio said of an opened folder: path, sandbox (commands in its container), sandbox_network..."""
+        return self.folders.get(ws) or {}
+
+    def sandbox(self, ws, enabled=True, network=None):
+        """Turns the folder's Sandbox on or off (network: off, install or on). Needs Docker for on."""
+        body = {"ws": ws, "enabled": bool(enabled), **({"network": network} if network else {})}
+        out = self.call("POST", "/api/workspace/sandbox", body)
+        self.folders[ws] = {**self.folders.get(ws, {}), **(out.get("workspace") or {})}
+        return self.folders[ws]
 
     def new_chat(self, ws):
         return self.call("POST", "/api/agent/sessions", {"ws": ws})["id"]

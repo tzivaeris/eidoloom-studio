@@ -6,7 +6,9 @@
   eidoloom models --gateway http://127.0.0.1:11434
 
 A run is an ordinary Studio run (tools, guards, journal), with Auto-apply and auto-run on. Cards that ask even then
-(a push, a publish, a repeat after a restart) are refused unless --yes. With a running Studio the password comes from
+(a push, a publish, a repeat after a restart) are refused unless --yes. Commands run on this computer, as you, unless
+the folder's Sandbox is on or --sandbox turns it on (Docker): then they run in the folder's container, and --internet
+sets its internet (off, install, on). On the host, eidoloom says so on standard error before the run starts. With a running Studio the password comes from
 EIDOLOOM_PASSWORD (never the command line). --json prints every event as one JSON line; the last line is the summary.
 Exit code: 0 when the run finished or answered, 1 when it ended another way, 2 for a usage or connection error.
 """
@@ -68,6 +70,9 @@ def cmd_run(a):
     studio = connect(a, [folder])
     try:
         ws = studio.open_folder(folder)
+        if a.sandbox or a.internet:
+            studio.sandbox(ws, True, a.internet)
+        warn_host(a, studio.folder(ws), folder)
         run = studio.send(ws, prompt, a.model, auto_apply=True, auto_commands=True, goal=a.goal, effort=a.effort)
         if a.json:
             result = run.wait(on_approval=lambda ev: "accept" if a.yes else "reject",
@@ -99,6 +104,22 @@ def cmd_run(a):
         studio.close()
 
 
+HOST_WARNING = ("eidoloom: commands run on this computer, in {folder} and anywhere else they reach, as your account, "
+                "without asking (auto-run). Add --sandbox to run them in the folder's container instead.")
+HOST_YES_WARNING = ("eidoloom: --yes also says yes, without asking, to what Studio would stop and ask about: git push, "
+                    "package publishing, deploys, sudo, ssh, and commands repeated after a restart.")
+
+
+def warn_host(a, ws, folder):
+    """A run whose commands reach this computer says so before it starts (the user's review of 2026-12-06: the private
+    Studio has the Sandbox off, and with --yes nothing stops a push or a publish)."""
+    if ws.get("sandbox"):
+        return
+    print(HOST_WARNING.format(folder=folder), file=sys.stderr, flush=True)
+    if a.yes:
+        print(HOST_YES_WARNING, file=sys.stderr, flush=True)
+
+
 def cmd_models(a):
     studio = connect(a, [os.getcwd()])
     try:
@@ -123,7 +144,10 @@ def main(argv=None):
             s.add_argument("--model", required=True)
             s.add_argument("--dir", default=".", help="the project folder (default: here)")
             s.add_argument("--json", action="store_true", help="every event as a JSON line, then the summary")
-            s.add_argument("--yes", action="store_true", help="say yes to cards that ask even with auto-run on")
+            s.add_argument("--yes", action="store_true", help="say yes to cards that ask even with auto-run on (pushes, publishes, "
+                           "deploys); prefer it with --sandbox")
+            s.add_argument("--sandbox", action="store_true", help="run commands in the folder's container (Docker), not on this computer")
+            s.add_argument("--internet", choices=("off", "install", "on"), help="the container's internet (implies --sandbox)")
             s.add_argument("--goal", action="store_true", help="work on it as a goal, in rounds, until done")
             s.add_argument("--effort", help="reasoning effort (none … xhigh), when the model offers it")
             s.add_argument("--minutes", type=float, help="stop the run after this long")

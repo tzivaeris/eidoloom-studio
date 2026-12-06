@@ -2,9 +2,11 @@
 analysers of a language (pyright for Python, typescript-language-server for JavaScript and TypeScript) over the Language
 Server Protocol (JSON-RPC on the server's stdin and stdout). Standard library only.
 
-A server reads the project and may load code the project names (tsserver plugins from tsconfig, the Python of a project's
-virtualenv for pyright's search paths), so Studio starts one only for folders whose commands already run on this machine
-(the Sandbox off). Servers stop after LSP_IDLE_S unused.
+A server reads every file of the project on this machine, so Studio starts one only for folders whose commands already run
+here (the Sandbox off). Tried with a hostile project on 2026-12-06 (the user's code review), neither ran its code: tsserver
+loads tsconfig plugins only from its own install (no allowLocalPluginLoads), and pyright found a virtualenv named in
+pyproject.toml by its folders without running its python, nor imported the project's json.py or os.py. A bug in a server
+could still be aimed at, hence the Sandbox rule. Servers stop after LSP_IDLE_S unused.
 
     pool = LspPool(servers_dir="~/.local/opt/lsp")
     errors = pool.edit_errors(root, "app.py", old_text, new_text)        # [(line, message)] new since the edit

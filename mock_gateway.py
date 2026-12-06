@@ -164,6 +164,13 @@ def plan(req):
         return "", f"Asked: {asked} A red pixel on a transparent background; nothing covers it.", None    # Studio's picture reader
     if not req.get("tools") or ("hello" in user_text.lower() and tools_seen == 0):
         return "The user greets me.", "Hello! I am the mock model. How can I help?", None
+    if user_text.startswith("Helper task: run the tests"):
+        # a helper agent that runs the project's tests (which write a file), then two git commands that would run a program
+        steps = [("run", {"command": "sh writes.sh"}), ("run", {"command": "git grep -O'sh -c \"echo x > grep-ran.txt\"' foo"}),
+                 ("run", {"command": "git status"})]
+        if tools_seen < len(steps):
+            return "", "", steps[tools_seen]
+        return "", "", ("report", {"findings": "RESULTS:\n" + "\n=====\n".join(str(m.get("content", "")) for m in messages if m["role"] == "tool")})
     if user_text.startswith("Helper task:"):
         # a helper agent (Studio's delegate tool): it looks, tries to change something, then reports
         names = [t["function"]["name"] for t in req.get("tools") or []]
@@ -190,6 +197,11 @@ def plan(req):
         if tools_seen == 1:
             return "", "", ("find_symbol", {"name": "greet"})
         return "", "Done.", ("finish", {"summary": "MAP:\n" + "\n".join(str(m.get("content", "")) for m in messages if m["role"] == "tool")})
+    if "delegate the tests to a helper" in user_text.lower():
+        if tools_seen == 0:
+            return "", "", ("delegate", {"task": "Helper task: run the tests and say what failed"})
+        report = next((str(m.get("content", "")) for m in messages if m["role"] == "tool" and "helper's report" in str(m.get("content", ""))), "")
+        return "", "Done.", ("finish", {"summary": "The helper said: " + report})
     if "delegate to a helper" in user_text.lower():
         if tools_seen == 0:
             return "", "", ("delegate", {"task": "Helper task: what files are at the top?" + (" silent" if "silent" in user_text else "")})

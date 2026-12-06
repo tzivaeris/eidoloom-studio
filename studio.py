@@ -9913,8 +9913,14 @@ LOOK_COMMANDS = {"cd", "ls", "cat", "head", "tail", "wc", "grep", "egrep", "fgre
                  "sort", "uniq", "cut", "nl", "echo", "which", "diff", "cmp", "md5sum", "sha1sum", "sha256sum", "basename", "dirname",
                  "realpath", "readlink", "date", "whoami", "uname", "printenv", "true", "jq", "tr", "column", "hexdump", "xxd", "od", "strings"}
 LOOK_GIT = {"status", "log", "diff", "show", "ls-files", "blame", "grep", "rev-parse", "describe", "shortlog", "branch", "tag", "remote"}
-WRITING_FLAGS = {"find": re.compile(r"^-(exec|execdir|delete|ok|okdir|fprint\w*|fls)$"), "sort": re.compile(r"^(-o.*|--output.*)$"),
-                 "tree": re.compile(r"^-o$"), "rg": re.compile(r"^--pre.*$"), "git": re.compile(r"^(-c|--output.*|-o)$")}
+# Options that write a file or run a program (the user's code review of 2026-12-06 found `git grep -O<program>`, `xxd IN OUT`
+# and `sort --compress-program` passing as looking; each was tried and did write or run).
+WRITING_FLAGS = {"find": re.compile(r"^-(exec|execdir|delete|ok|okdir|fprint\w*|fls)$"),
+                 "sort": re.compile(r"^(-o.*|--output.*|--compress-program.*)$"),
+                 "tree": re.compile(r"^(-o.*|-R|--output.*)$"), "rg": re.compile(r"^--pre.*$"),
+                 "git": re.compile(r"^(-c|--output.*|-o|-O.*|--open-files-in-pager.*|--exec-path.*|--git-dir.*|--work-tree.*|"
+                                   r"--ext-diff|--textconv|--config-env.*)$"),
+                 "xxd": re.compile(r"^-(r|revert)$"), "file": re.compile(r"^(-C|--compile)$"), "date": re.compile(r"^(-s.*|--set.*)$")}
 
 
 def looks_only(command, test_command=None):
@@ -9979,9 +9985,66 @@ def looks_part(part, index=0, test_command=None):
         return False
     if program in WRITING_FLAGS and any(WRITING_FLAGS[program].match(w) for w in rest):
         return False
-    if program == "uniq" and len([w for w in rest if not w.startswith("-")]) > 1:      # uniq IN OUT writes OUT
+    if program in ("uniq", "xxd") and len([w for w in rest if not w.startswith("-")]) > 1:      # uniq IN OUT, xxd IN OUT write OUT
         return False
     return True
+
+
+# A repository's own config can make a looking git command run a program: core.fsmonitor on `git status`, diff.external
+# and a diff driver's textconv on `git diff` and `git log -p` (both tried on 2026-12-06, the user's code review). Such a
+# repository's git commands do not count as looking, so they ask (and a helper agent cannot run them).
+GIT_PROGRAM_KEYS = re.compile(r"^\s*(fsmonitor|external|textconv|pager|sshcommand|askpass|editor|hookspath|helper|command|"
+                              r"program|clean|smudge|process|gpgprogram|path)\s*=", re.I | re.M)
+GIT_WORD_RE = re.compile(r"(?:^|[\s|;&(])git(?:\s|$)")
+
+
+def git_config_runs_programs(root):
+    """True when the repository at root (or above) has config that names a program, or includes another config file."""
+    path = os.path.realpath(root)
+    for _ in range(40):
+        dot = os.path.join(path, ".git")
+        if os.path.exists(dot):
+            gitdir = dot
+            if os.path.isfile(dot):
+                try:
+                    line = open(dot, errors="replace").read(4096).strip()
+                except OSError:
+                    return True
+                if not line.startswith("gitdir:"):
+                    return True
+                gitdir = os.path.join(path, line[7:].strip())
+            for name in ("config", "config.worktree"):
+                try:
+                    text = open(os.path.join(gitdir, name), errors="replace").read(1 << 20)
+                except FileNotFoundError:
+                    continue
+                except OSError:
+                    return True
+                if GIT_PROGRAM_KEYS.search(text) or re.search(r"^\s*\[\s*include", text, re.I | re.M):
+                    return True
+            return False
+        parent = os.path.dirname(path)
+        if parent == path:
+            return False
+        path = parent
+    return False
+
+
+def looking(run, command, tests=True):
+    """looks_only for a run's folder: the project's test command counts when `tests`, and git commands do not count in a
+    repository whose own config runs programs."""
+    try:
+        test = detect_test_command(run.ws["path"]) if tests else None
+    except (OSError, KeyError, TypeError):
+        test = None
+    if not looks_only(command, test):
+        return False
+    return not (GIT_WORD_RE.search(command) and git_config_runs_programs(run.ws["path"]))
+
+
+def runs_tests_only(run, command):
+    """A command that counts as looking only because it is the project's test command, which runs the project's code."""
+    return looking(run, command) and not looking(run, command, tests=False)
 
 
 BASH_ONLY = [(re.compile(r"<<-?\s*['\"]?[A-Za-z_]\w*['\"]?"), "a heredoc (<<)"),
@@ -10146,7 +10209,13 @@ def into_copy(run, command, copy):
     return command
 
 
-def run_in_copy(run, command, script, flag):
+TESTS_COPY_CARD = "The tests run in a temporary copy of the project, so they cannot change its files."
+TESTS_COPY_STATUS = "Ran the tests in a temporary copy of the project, since this run changes nothing."
+TESTS_COPY_NOTE = ("Studio ran this in a temporary copy of the project, since this run must not change anything and the tests "
+                   "run the project's code; files it made there (gone now): {made}. The copy protects only the project's files.")
+
+
+def run_in_copy(run, command, script, flag, why=None):
     """Runs the command in a temporary copy of the project (host or sandbox) and lists what it made there."""
     copy = "/tmp/studio-copy-" + secrets.token_hex(6)
     setup = (f"mkdir -p {copy} && tar --exclude=./node_modules --exclude=./.git --exclude=./.venv --exclude=./venv "
@@ -10155,6 +10224,9 @@ def run_in_copy(run, command, script, flag):
     look = run_command(run, f"cd {copy} 2>/dev/null && find . -newer .studio-stamp -type f ! -name .studio-stamp | sed 's|^\\./||' | head -40; rm -rf {copy}")
     made = ", ".join(line for line in look[2].split("\n", 1)[-1].splitlines() if line.strip()) or "none"
     guard_event(run, "recovered", "isolate_checks", "ran_in_copy", script=script, flag=flag)
+    if why:
+        run.emit("status", text=why)
+        return ok, summary + " (in a copy)", TESTS_COPY_NOTE.format(made=made[:600]) + "\n" + text
     run.emit("status", text=f"Ran the command in a temporary copy, since it runs {script} without {flag}.")
     return ok, summary + " (in a copy)", COPY_NOTE.format(flag=flag, script=script, made=made[:600]) + "\n" + text
 
@@ -10169,14 +10241,23 @@ def tool_run(run, args):
         guard_event(run, "blocked", "rule_checks", "stdlib_install")
         return False, "Not run: standard library only", STDLIB_HELD.format(rule=rule)
     touched = None
-    if run.plan_mode and not looks_only(command, detect_test_command(run.ws["path"])):
+    if run.plan_mode and runs_tests_only(run, command):
+        # Plan first and helper agents change nothing, but the tests run the project's own code, which may write files: they
+        # run in a temporary copy of the project (the user's code review of 2026-12-06). Not for computer folders.
+        if not run.ws.get("helper"):
+            if not run.auto_commands:
+                decision, note = run.ask(kind="command", command=command, plan=True, warning=TESTS_COPY_CARD)
+                if decision != "accept":
+                    return False, "Command skipped", "The user did not allow running the tests." + (f" Note: {note}" if note else "")
+            return run_in_copy(run, command, "the tests", "", why=TESTS_COPY_STATUS)
+    if run.plan_mode and not looking(run, command, tests=not run.ws.get("helper")):
         decision, note = run.ask(kind="command", command=command, plan=True)
         if decision != "accept":
             return False, "Command skipped", ("Plan mode is on, and the user did not allow this command, which could change things. "
                                               "Look with commands that only read, and put what you would run in your plan." + (f" Note: {note}" if note else ""))
     else:
         touched = names_rejected_files(run, command)
-        if touched and looks_only(command, detect_test_command(run.ws["path"])):
+        if touched and looking(run, command):
             touched = []
         real = real_run(run, command)
         outward = outward_effect(run, command)
@@ -12470,7 +12551,7 @@ def tool_delegate(run, args):
                 sub.emit("tool_call", id=f"s{sub_id}-{tc['id']}", name=name, args=clip_args(cargs if isinstance(cargs, dict) else {}))
                 if name not in SUB_TOOLS:
                     ok, summ, out = False, "Not for a helper", f"A helper agent has only {', '.join(sorted(SUB_TOOLS))} and report."
-                elif name == "run" and not looks_only(str(cargs.get("command") or ""), detect_test_command(run.ws["path"])):
+                elif name == "run" and not looking(run, str(cargs.get("command") or ""), tests=not run.ws.get("helper")):
                     ok, summ, out = False, "Only commands that look", ("A helper agent runs only commands that only read (ls, cat, head, grep, sed -n 'A,Bp', "
                                                                        "git log, the tests), with no redirections or $(…); it cannot change anything. To read "
                                                                        "lines use read_file with start_line and end_line; to find text use search or find_symbol.")
@@ -15504,7 +15585,11 @@ def start_task(task):
             task["last"] = {"started": time.time(), "ended": time.time(), "reason": "error", "summary": "Paused: its folder or account is gone."}
             APP.tasks.save()
         return None
+    with APP.lock:
+        if ws["id"] in APP.active:
+            return "another run was working in its folder"
     room = APP.room
+    granted = False
     with room.lock:
         holder = room.holder
         if holder and holder["username"] != user["username"]:
@@ -15513,6 +15598,7 @@ def start_task(task):
             if room.queue:
                 return "people were waiting for the agent"
             room.grant({**user, "username": user["username"]})
+            granted = True
     loop = task.get("loop")
     if loop:
         try:
@@ -15523,6 +15609,9 @@ def start_task(task):
             with APP.tasks.lock:
                 task["enabled"] = False
                 APP.tasks.save()
+            with room.lock:
+                if granted and room.holder and room.holder["username"] == user["username"] and not room.run_for(user["username"]):
+                    room.end_turn()
             return None
     else:
         session = {"id": secrets.token_hex(6), "ws": ws["id"], "owner": task["owner"], "title": f"Task: {task['title']}"[:60],
@@ -15535,11 +15624,16 @@ def start_task(task):
     run.owner, run.unattended, run.plan_mode = task["owner"], True, mode == "look"
     run.task_id = task["id"]
     with APP.lock:
-        if ws["id"] in APP.active:
-            return "another run was working in its folder"
-        APP.active[ws["id"]] = run
-        note_active()
-        APP.runs[run.id] = run
+        clash = ws["id"] in APP.active
+        if not clash:
+            APP.active[ws["id"]] = run
+            note_active()
+            APP.runs[run.id] = run
+    if clash:
+        with room.lock:            # the seat taken for this task goes back (it was held, idle, until the idle limit)
+            if granted and room.holder and room.holder["username"] == user["username"] and not room.run_for(user["username"]):
+                room.end_turn()
+        return "another run was working in its folder"
     message = task["prompt"]
     extras = plan_note() if run.plan_mode else ""
     extras += ("This message comes from a scheduled task, and nobody is watching. Whatever needs the user's yes "
@@ -17179,7 +17273,7 @@ def codex_answer(run, client, msg, items):
             refuse = "decline"
             if run.stop:
                 return client.reply(rid, {"decision": refuse})
-            if (run.auto_commands and not run.plan_mode) or looks_only(command):
+            if (run.auto_commands and not run.plan_mode) or looking(run, command, tests=False):
                 return client.reply(rid, {"decision": "accept"})
             extra = {"purpose": "codex_network", "reason": params["reason"]} if params.get("reason") else {}
             decision, note = run.ask(kind="command", command=command, plan=run.plan_mode, **extra)
@@ -19613,54 +19707,112 @@ def restart_repeat(run, command):
     """The commands from before a restart that this command repeats (the same step or script, in other words too), until
     the user allows it once; [] for none."""
     pending = getattr(run, "after_restart", None)
-    if not pending or looks_only(command, detect_test_command(run.ws["path"])):
+    if not pending or looking(run, command):
         return []
     mine = command_keys(command)
     return [old for old in pending if " ".join(command.split()) == old or mine & command_keys(old)]
 
 
+# A goal that cannot start yet waits its turn (2026-12-06, the user's code review: resume_goals dropped every goal from the
+# pending list after one try, so a goal whose owner did not have the agent's seat, whose folder was busy, was lost from the
+# automatic carry-on while its chat still said "active"). resume_goal says what happened: "started", "waiting" (another
+# person has the seat or is ahead in line, or another chat works in its folder: tried again every goal_resume_retry_s, and
+# the owner joins the line like anyone asking for the agent, so the seat reaches the goal in turn) or "gone" (the goal is
+# no longer active, its chat, folder or account is gone, or the chat is working again, so the goal goes on there). Only a
+# started or gone goal leaves the pending list.
 def resume_goals(cut, wait_s=5):
-    """Starts each cut-off goal again in its own chat, as its owner, once the server is up."""
+    """Starts each cut-off goal again in its own chat, as its owner, once the server is up; a goal that has to wait for the
+    seat or its folder is tried again until it starts or can no longer go on."""
     time.sleep(wait_s)
-    for entry in cut:
-        try:
-            resume_goal(entry)
-        except Exception as exc:          # one chat that cannot go on must not stop the others, nor Studio
-            print(f"goal in chat {entry.get('session')} not resumed: {exc}", flush=True)
-        APP.pending_resume = [e for e in (getattr(APP, "pending_resume", None) or []) if e.get("run") != entry.get("run")]
-        note_active()
+    waiting, said, queued = list(cut), {}, set()
+    while waiting:
+        still = []
+        for entry in waiting:
+            try:
+                state, why = resume_goal(entry, queued)
+            except Exception as exc:          # one chat that cannot go on must not stop the others, nor Studio
+                state, why = "waiting", f"error: {exc}"
+            if state == "waiting":
+                still.append(entry)
+                if said.get(entry["run"]) != why:
+                    said[entry["run"]] = why
+                    print(f"goal in chat {entry.get('session')} waits to carry on: {why}", flush=True)
+                continue
+            if state == "gone" and entry["owner"] in queued:
+                resume_leave_line(entry["owner"], queued)
+            APP.pending_resume = [e for e in (getattr(APP, "pending_resume", None) or []) if e.get("run") != entry.get("run")]
+            note_active()
+        waiting = still
+        if waiting:
+            time.sleep(float(APP.cfg.get("goal_resume_retry_s", 10)))
 
 
-def resume_goal(entry):
+def resume_leave_line(username, queued):
+    """Takes out of the line a place that resume_goals took for a goal that will not run after all."""
+    queued.discard(username)
+    with APP.room.lock:
+        entry = APP.room.find(username)
+        if entry:
+            APP.room.queue.remove(entry)
+            APP.room.changed()
+
+
+def resume_goal(entry, queued=None):
+    """Carries one cut-off goal on. Returns (state, why): "started", "waiting" or "gone" (see above)."""
+    queued = set() if queued is None else queued
     user = APP.auth.users.get(entry["owner"])
     ws = APP.workspaces.get(entry["ws"])
     if not user or not ws or not os.path.isdir(ws["path"]):
-        return
-    session = read_json(session_path(entry["session"]), None)
+        return "gone", "its account or folder is gone"
+    try:
+        session = read_json(session_path(entry["session"]), None)
+    except ApiError:
+        session = None
     goal = (session or {}).get("goal")
     if not session or not isinstance(goal, dict) or goal.get("state") != "active" or session.get("ws") != ws["id"]:
-        return
+        return "gone", "the goal is no longer active"
+    if session_busy(session["id"]):
+        return "gone", "its chat is working again"
+    with APP.lock:
+        busy = ws["id"] in APP.active
+    if busy:
+        return "waiting", "another chat works in its folder"
     model = entry.get("model") or session.get("model") or APP.cfg["default_model"]
     known = {m["name"]: m for m in get_models()[0]}
     if is_codex(model):
         known.update({m["name"]: m for m in codex_models()})
-    room = APP.room
+    room, name = APP.room, user["username"]
     with room.lock:
+        room.seen[name] = time.time()
         holder = room.holder
-        if holder and holder["username"] != user["username"]:
-            return
-        if not holder:
-            room.grant({**user, "username": user["username"]})
+        granted = False
+        if not (holder and holder["username"] == name):
+            if holder or (room.queue and room.queue[0]["username"] != name):
+                if not room.find(name):
+                    room.enter_line({**user, "username": name})
+                    queued.add(name)
+                return "waiting", f"{holder['name'] if holder else 'someone ahead in line'} has the agent"
+            if room.queue:
+                room.queue.pop(0)
+            room.grant({**user, "username": name})
+            granted = True
+            queued.discard(name)
     run = Run(ws, session, model, known.get(model, {}).get("tools") is not False, bool(entry.get("auto_apply")),
               bool(entry.get("auto_commands")), None)
-    run.owner = user["username"]
+    run.owner = name
     run.vision = known.get(model, {}).get("vision") is True
     with APP.lock:
-        if ws["id"] in APP.active or session_busy(session["id"]):
-            return
-        APP.active[ws["id"]] = run
-        note_active()
-        APP.runs[run.id] = run
+        clash = "its chat is working again" if session_busy(session["id"]) else \
+            "another chat works in its folder" if ws["id"] in APP.active else ""
+        if not clash:
+            APP.active[ws["id"]] = run
+            note_active()
+            APP.runs[run.id] = run
+    if clash:
+        with room.lock:            # the seat taken for this goal goes back, unless a run of its owner works now
+            if granted and room.holder and room.holder["username"] == name and not room.run_for(name):
+                room.end_turn()
+        return ("gone" if clash.startswith("its chat") else "waiting"), clash
     session["messages"].append({"role": "user", "content": GOAL_RESUME_NOTE})
     save_session(session)
     guard_event(run, "recovered", "goal_resume", "after_restart", lapse=False)
@@ -19669,6 +19821,7 @@ def resume_goal(entry):
     threading.Thread(target=agent_main, args=(run,), daemon=True).start()
     room.changed()
     sync_publish(run.owner, "", "run_started", ws=ws["id"], session=session["id"], run=run.id)
+    return "started", ""
 
 
 def card_path():
