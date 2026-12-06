@@ -6904,7 +6904,11 @@ def test_goal_resume(tmp, gw_port):
         json.dump({"runs": runs, "at": time.time()}, open(os.path.join(data, "active_runs.json"), "w"))
         # killed again before it carried the goal on (crashes back to back, the reliability trial of 2026-12-06)
         proc = start_studio(folder, config, port)
-        kept = json.load(open(os.path.join(data, "active_runs.json")))
+        for _ in range(25):           # the server answers a moment before it has written the file again
+            kept = json.load(open(os.path.join(data, "active_runs.json")))
+            if "pending" in kept:
+                break
+            time.sleep(0.2)
         proc.kill()
         proc.wait(20)
         check("a goal waiting to be carried on stays in active_runs.json, so a second stop before it runs loses nothing",
