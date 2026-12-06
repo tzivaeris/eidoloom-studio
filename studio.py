@@ -10030,16 +10030,68 @@ def git_config_runs_programs(root):
     return False
 
 
+def git_dirs(root, command, sandbox=False):
+    """The folders a command's git calls run in: the folder itself, after each `cd`/`pushd`, and each `git -C DIR`, or
+    None when that cannot be told (a variable, a subshell, GIT_* settings before a command). A repository reached by cd
+    has its own .git/config (the user's code review of 2026-12-06, after the first check read only the run's folder)."""
+    home = os.path.expanduser("~")
+    def place(base, target):
+        if sandbox and (target == "/work" or target.startswith("/work/")):
+            target = root + target[5:]
+        if target == "~" or target.startswith("~/"):
+            target = home + target[1:]
+        return os.path.normpath(os.path.join(base, target))
+    cwd, found = root, set()
+    for part in re.split(r"&&|\|\||[;|\n]", command):
+        if re.search(r"[$`]|\(|\)", part):
+            if GIT_WORD_RE.search(part) or re.search(r"(?:^|\s)(?:cd|pushd)(?:\s|$)", part):
+                return None
+            continue
+        try:
+            words = shlex.split(part)
+        except ValueError:
+            return None
+        while words and re.match(r"^[A-Za-z_]\w*=", words[0]):
+            if words[0].upper().startswith("GIT_"):
+                return None
+            words = words[1:]
+        if not words:
+            continue
+        if words[0] in ("cd", "pushd"):
+            args = [w for w in words[1:] if not w.startswith("-")]
+            if args and re.search(r"[*?\[]", args[0]):
+                return None
+            cwd = place(cwd, args[0]) if args else home
+        elif words[0] == "git":
+            at, i = cwd, 1
+            while i < len(words) and words[i].startswith("-"):
+                if words[i] == "-C" and i + 1 < len(words):
+                    at = place(at, words[i + 1])
+                    i += 1
+                elif words[i] == "-c":
+                    i += 1
+                i += 1
+            found.add(at)
+    return found
+
+
 def looking(run, command, tests=True):
     """looks_only for a run's folder: the project's test command counts when `tests`, and git commands do not count in a
-    repository whose own config runs programs."""
+    repository whose own config runs programs, the run's own or one the command reaches by cd or -C."""
     try:
         test = detect_test_command(run.ws["path"]) if tests else None
     except (OSError, KeyError, TypeError):
         test = None
     if not looks_only(command, test):
         return False
-    return not (GIT_WORD_RE.search(command) and git_config_runs_programs(run.ws["path"]))
+    if not GIT_WORD_RE.search(command):
+        return True
+    try:
+        boxed = sandboxed(run.ws)
+    except Exception:
+        boxed = False
+    dirs = git_dirs(run.ws["path"], command, sandbox=boxed)
+    return dirs is not None and not any(git_config_runs_programs(d) for d in dirs | {run.ws["path"]})
 
 
 def runs_tests_only(run, command):
@@ -10209,10 +10261,55 @@ def into_copy(run, command, copy):
     return command
 
 
-TESTS_COPY_CARD = "The tests run in a temporary copy of the project, so they cannot change its files."
+TESTS_COPY_CARD = ("The tests run in a temporary copy of the project, with no network and without your home folder (only "
+                   "its tool folders, read-only), so they cannot change the project's files, reach your other files or send "
+                   "anything out.")
+TESTS_BOX_CARD = ("The tests run in a temporary copy of the project inside the folder's container, so they cannot change its "
+                  "files; the container's internet setting still applies.")
+TESTS_OPEN_CARD = ("The tests run in a temporary copy of the project, so they cannot change its files, but bubblewrap is not "
+                   "installed here (sudo apt install bubblewrap): they run with your account's rights, can read your other "
+                   "files and reach the network.")
 TESTS_COPY_STATUS = "Ran the tests in a temporary copy of the project, since this run changes nothing."
 TESTS_COPY_NOTE = ("Studio ran this in a temporary copy of the project, since this run must not change anything and the tests "
-                   "run the project's code; files it made there (gone now): {made}. The copy protects only the project's files.")
+                   "run the project's code; files it made there (gone now): {made}. {where}")
+TESTS_WHERE = {"jail": "The copy ran with no network and without the user's home folder.",
+               "box": "The copy ran in the folder's container.",
+               "open": "The copy protects only the project's files."}
+# Toolchains people keep in their home folder, shown read-only to the tests (bubblewrap hides the rest of it)
+HOME_TOOLS = (".local", ".cargo", ".rustup", ".nvm", ".pyenv", ".bun", ".deno", ".sdkman", ".gradle", ".m2", "go", ".npm", ".cache/pip")
+DEP_DIRS = ("node_modules", ".venv", "venv")
+
+
+def tests_jail(project, copy):
+    """The bubblewrap prefix that runs the tests with the copy in place of the project (same path), no network, /tmp, /run
+    and every home folder empty but the tool folders, read-only, and the project's own dependencies read-only; or None
+    without bubblewrap. The copy alone kept only the project's files safe (the user's code review of 2026-12-06)."""
+    bwrap = shutil.which("bwrap")
+    if not bwrap:
+        return None
+    home = os.path.expanduser("~")
+    jail = [bwrap, "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp", "--tmpfs", "/run",
+            "--tmpfs", "/home"]
+    if not (home + "/").startswith("/home/"):
+        jail += ["--tmpfs", home]
+    for name in HOME_TOOLS:
+        path = os.path.join(home, name)
+        if os.path.isdir(path):
+            jail += ["--ro-bind", path, path]
+    jail += ["--bind", copy, project]
+    for name in DEP_DIRS:
+        path = os.path.join(project, name)
+        if os.path.isdir(path) and not os.path.islink(path):
+            jail += ["--ro-bind", path, path]
+    return jail + ["--unshare-all", "--die-with-parent", "--new-session", "--setenv", "HOME", home, "--setenv", "TMPDIR", "/tmp",
+                   "--chdir", project]
+
+
+def tests_place(run):
+    """Where the tests copy runs: "box" (the folder's container), "jail" (bubblewrap on this machine) or "open"."""
+    if sandboxed(run.ws):
+        return "box"
+    return "jail" if shutil.which("bwrap") else "open"
 
 
 def run_in_copy(run, command, script, flag, why=None):
@@ -10220,13 +10317,19 @@ def run_in_copy(run, command, script, flag, why=None):
     copy = "/tmp/studio-copy-" + secrets.token_hex(6)
     setup = (f"mkdir -p {copy} && tar --exclude=./node_modules --exclude=./.git --exclude=./.venv --exclude=./venv "
              f"--exclude=./.strata-studio -cf - . | tar -xf - -C {copy} && touch {copy}/.studio-stamp && cd {copy} || exit 97\n")
-    ok, summary, text = run_command(run, setup + into_copy(run, command, copy))
+    place = tests_place(run) if why else None
+    if place == "jail":
+        project = os.path.realpath(run.ws["path"])
+        inner = " ".join(shlex.quote(a) for a in tests_jail(project, copy)) + " bash -c " + shlex.quote(command)
+        ok, summary, text = run_command(run, setup + inner)
+    else:
+        ok, summary, text = run_command(run, setup + into_copy(run, command, copy))
     look = run_command(run, f"cd {copy} 2>/dev/null && find . -newer .studio-stamp -type f ! -name .studio-stamp | sed 's|^\\./||' | head -40; rm -rf {copy}")
     made = ", ".join(line for line in look[2].split("\n", 1)[-1].splitlines() if line.strip()) or "none"
     guard_event(run, "recovered", "isolate_checks", "ran_in_copy", script=script, flag=flag)
     if why:
         run.emit("status", text=why)
-        return ok, summary + " (in a copy)", TESTS_COPY_NOTE.format(made=made[:600]) + "\n" + text
+        return ok, summary + " (in a copy)", TESTS_COPY_NOTE.format(made=made[:600], where=TESTS_WHERE[place]) + "\n" + text
     run.emit("status", text=f"Ran the command in a temporary copy, since it runs {script} without {flag}.")
     return ok, summary + " (in a copy)", COPY_NOTE.format(flag=flag, script=script, made=made[:600]) + "\n" + text
 
@@ -10245,8 +10348,10 @@ def tool_run(run, args):
         # Plan first and helper agents change nothing, but the tests run the project's own code, which may write files: they
         # run in a temporary copy of the project (the user's code review of 2026-12-06). Not for computer folders.
         if not run.ws.get("helper"):
-            if not run.auto_commands:
-                decision, note = run.ask(kind="command", command=command, plan=True, warning=TESTS_COPY_CARD)
+            place = tests_place(run)
+            if not run.auto_commands or place == "open":
+                card = {"jail": TESTS_COPY_CARD, "box": TESTS_BOX_CARD, "open": TESTS_OPEN_CARD}[place]
+                decision, note = run.ask(kind="command", command=command, plan=True, warning=card, must_ask=place == "open")
                 if decision != "accept":
                     return False, "Command skipped", "The user did not allow running the tests." + (f" Note: {note}" if note else "")
             return run_in_copy(run, command, "the tests", "", why=TESTS_COPY_STATUS)

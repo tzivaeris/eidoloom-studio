@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- **The tests' copy, walled off.** For helper agents and Plan first, the project's tests already ran in a temporary copy of the project; with bubblewrap installed that copy now runs with no network, with `/tmp`, `/run` and the home folders empty (only tool folders such as `~/.local` and `~/.cargo` shown, read-only), and with the project's own `node_modules` or virtualenv read-only, at the project's own path. In a sandboxed folder it runs in the folder's container; without bubblewrap it asks first even with auto-run. Before, the copy kept the project's files safe but the tests could still read your other files and reach the network.
+- **Git config of another repository.** A git command that reaches another repository with `cd`, `pushd` or `git -C` no longer counts as looking when that repository's own config names a program, and neither does one whose folder cannot be told (a variable, a `GIT_*` setting).
+- **Goals through crashes, tested harder.** A new test kills Studio twice in a row while four goals of two people, three of them in one shared folder, work or wait for the seat or the folder: all four finish, none is left pending.
+
 ## 0.9.1 (2026-12-06)
 
 - **Goals of several people after a stop.** A goal cut off by a stop whose owner does not have the agent's seat, or whose folder is busy, now waits its turn: its owner joins the line like anyone asking for the agent, and the goal is tried again (`goal_resume_retry_s`, 10 s) until it starts, its chat works again or the goal is no longer active. Before, it left the pending list after one try and stayed "active" with nothing working (found in a code review; a test with two people and one seat failed before the fix). A scheduled task or carried-on goal that took the seat and then found its folder busy gives the seat back instead of holding it idle.

@@ -2510,6 +2510,41 @@ def test_plan_mode(c, projects):
     plain_run = types.SimpleNamespace(ws={"path": plain_repo, "id": "p"})
     check("there git status does not count as looking (it would run the program); ls still does, and git status in a plain repository",
           not sm.looking(hostile_run, "git status") and sm.looking(hostile_run, "ls -la") and sm.looking(plain_run, "git status"))
+    # a repository reached by cd or git -C has its own config (the user's code review of 2026-12-06, second round)
+    check("git status after cd into a repository whose config runs a program, or with git -C, does not count as looking",
+          not sm.looking(plain_run, "cd ../repo-hostile && git status") and not sm.looking(plain_run, "git -C ../repo-hostile log")
+          and not sm.looking(plain_run, f"cd {hostile_repo}/src; git diff") and sm.looking(plain_run, "cd ../repo-plain && git status"))
+    check("nor when the folder cannot be told (a variable, GIT_* settings), while other commands with cd still look",
+          not sm.looking(plain_run, "cd $OTHER && git status") and not sm.looking(plain_run, "GIT_DIR=../repo-hostile/.git git log")
+          and sm.looking(plain_run, "cd ../repo-hostile && ls"))
+    # the tests' copy runs in bubblewrap: no network, the user's home and /tmp hidden (the same review)
+    if not shutil.which("bwrap"):
+        skip("the tests copy in bubblewrap", "bubblewrap is not installed here")
+    else:
+        jailed = os.path.join(projects, "jailed")
+        os.makedirs(jailed)
+        secret = os.path.join(os.path.dirname(projects), "secret-beside.txt")
+        open(secret, "w").write("not for tests")
+        saved = (sm.APP, sm.sandboxed, sm.guard_event)
+        sm.APP = types.SimpleNamespace(cfg={"command_timeout_s": 30})
+        sm.sandboxed = lambda ws: False
+        sm.guard_event = lambda *a, **k: None
+        listener = socket.socket()
+        listener.bind(("127.0.0.1", 0))
+        listener.listen(1)
+        try:
+            jrun = types.SimpleNamespace(ws={"path": jailed, "id": "j"}, id="rj", stop=False, emit=lambda *a, **k: None, op_now="")
+            probe = (f"echo made > {jailed}/made.txt; echo here > here.txt; cat {secret} 2>&1 | head -1; "
+                     f"python3 -c \"import socket; socket.create_connection(('127.0.0.1', {listener.getsockname()[1]}), 2); print('NET')\" 2>/dev/null || echo NONET; "
+                     f"test -e {os.path.expanduser('~/.bashrc')} && echo HOME-SEEN || echo HOME-HIDDEN")
+            ok_j, _, out_j = sm.run_in_copy(jrun, probe, "the tests", "", why="x")
+        finally:
+            listener.close()
+            sm.APP, sm.sandboxed, sm.guard_event = saved
+        check("the tests' copy has the project's path, sees neither the network, /tmp beside it nor the home folder, and leaves the project alone",
+              ok_j and "NONET" in out_j and "No such file" in out_j and "HOME-HIDDEN" in out_j and "\nNET\n" not in out_j
+              and "made.txt" in out_j and "here.txt" in out_j and not os.path.exists(os.path.join(jailed, "made.txt"))
+              and not os.path.exists(os.path.join(jailed, "here.txt")), out_j)
     english_with_greek = ("All three pieces are done. The search now treats sigma forms alike, so a prefix works. " * 6
                           + "Checks: «Φόνισ», «φόνισσα», «φόνις», «Η ΦΟΝΙΣΣΑ», «καπλανι», «ΚΑΠΛΑΝΑΣ», «πριγκιπας», «Η Φόνισσα», «Το Καπλάνι της Βιτρίνας».")
     check("an English reply that quotes Greek examples is not sent back as mixed", sm.mixed_scripts(english_with_greek, greek_chat=False) == ""
@@ -7083,6 +7118,79 @@ def test_goal_resume_turns(tmp, gw_port):
         proc.wait(20)
 
 
+def test_goal_resume_stress(tmp, gw_port):
+    """Goals of two people, three in one shared folder (two in the same person's chats), cut off by a stop and then killed
+    twice more while some work and the rest wait for the seat or the folder (the user's code review of 2026-12-06, second
+    round). Every goal must end done, none lost from the pending list, none run twice at once in one folder."""
+    print("goals of several people through crashes back to back")
+    folder = os.path.join(tmp, "goal-stress")
+    projects = os.path.join(folder, "projects")
+    for name in ("one", "two"):
+        os.makedirs(os.path.join(projects, name))
+    config = os.path.join(folder, "app", "studio.config.json")
+    os.makedirs(os.path.dirname(config))
+    port = free_port()
+    json.dump({"host": "127.0.0.1", "port": port, "gateway": f"http://127.0.0.1:{gw_port}", "workspace_roots": [projects],
+               "user_root": os.path.join(projects, "users"), "max_turns": 10, "command_timeout_s": 20,
+               "queue_idle_s": 2, "queue_warn_s": 1, "queue_offer_s": 60, "goal_resume_retry_s": 1}, open(config, "w"))
+    data = os.path.join(folder, "app", "data")
+    proc = start_studio(folder, config, port)
+    try:
+        c = Client(port)
+        c.post("/api/auth/setup", {"password": "admin password"})
+        token = c.post("/api/admin/invites", {"role": "admin"})[1]["token"]
+        b = Client(port)
+        b.ip = "10.0.0.9"
+        b.post("/api/auth/signup", {"token": token, "username": "bea", "password": "bea password"})
+        ws1 = c.post("/api/workspace/open", {"path": os.path.join(projects, "one")})[1]["workspace"]["id"]
+        shared = c.post("/api/share/set", {"ws": ws1, "username": "bea", "rights": {"files": True, "agent": True, "terminal": True}})[0]
+        ws2 = b.post("/api/workspace/open", {"path": os.path.join(projects, "two")})[1]["workspace"]["id"]
+        b.post("/api/workspace/open", {"path": os.path.join(projects, "one")})
+        chats = [(c.post("/api/agent/sessions", {"ws": ws1})[1]["id"], ws1, "admin"),
+                 (c.post("/api/agent/sessions", {"ws": ws1})[1]["id"], ws1, "admin"),
+                 (b.post("/api/agent/sessions", {"ws": ws1})[1]["id"], ws1, "bea"),
+                 (b.post("/api/agent/sessions", {"ws": ws2})[1]["id"], ws2, "bea")]
+        check("the folder is shared and every chat exists", shared == 200 and all(sid for sid, _, _ in chats), chats)
+        proc.terminate()
+        proc.wait(20)
+        text = "Please work slowly toward the goal"
+        for sid, _, _ in chats:
+            path = os.path.join(data, "sessions", sid + ".json")
+            s = json.load(open(path))
+            s["messages"] = [{"role": "user", "content": text}]
+            s["events"] = [{"type": "user", "text": text, "mi": 0}]
+            s["model"] = "quartz:strata"
+            s["goal"] = {"text": text, "state": "active", "rounds": 0, "why": ""}
+            json.dump(s, open(path, "w"))
+        runs = [{"run": f"bbbbbbbbbbb{i}", "session": sid, "ws": ws, "owner": owner, "model": "quartz:strata",
+                 "auto_apply": True, "auto_commands": True, "goal": True} for i, (sid, ws, owner) in enumerate(chats)]
+        json.dump({"runs": runs, "at": time.time()}, open(os.path.join(data, "active_runs.json"), "w"))
+        log_path = os.path.join(folder, "studio.log")
+        log_start = os.path.getsize(log_path)
+        for wait in (2.5, 4.0):
+            proc = start_studio(folder, config, port)
+            time.sleep(wait)
+            proc.kill()
+            proc.wait(20)
+        proc = start_studio(folder, config, port)
+        states, kept = {}, {}
+        for _ in range(600):
+            goals = {sid: json.load(open(os.path.join(data, "sessions", sid + ".json"))).get("goal") or {} for sid, _, _ in chats}
+            states = {sid: g.get("state") for sid, g in goals.items()}
+            kept = json.load(open(os.path.join(data, "active_runs.json")))
+            if all(v == "done" for v in states.values()) and not kept.get("pending") and not kept.get("runs"):
+                break
+            time.sleep(0.2)
+        log = open(log_path).read()[log_start:]
+        busy = [line for line in log.splitlines() if "already works in" in line or "Traceback" in line]
+        check("four goals of two people, three in one shared folder, all finish after two kills in a row", all(v == "done" for v in states.values()), goals)
+        check("none is left in the pending list or as a run of active_runs.json", not kept.get("pending") and not kept.get("runs"), kept)
+        check("some waited their turn for the seat or the folder, and nothing failed", "waits to carry on" in log and not busy, (busy, log[-1200:]))
+    finally:
+        proc.terminate()
+        proc.wait(20)
+
+
 def test_restart_journal(tmp, gw_port):
     """Studio stopped in the middle of a reply's tool calls (2026-12-04, the user's review of 0.6.0): the chat is saved
     once all the calls of a reply have run, so a goal carried on after a SIGKILL knew nothing of a git push that had gone
@@ -7652,6 +7760,8 @@ def main():
             test_goal_resume(tmp, gw_port)
         if not only or "test_goal_resume_turns" in only:
             test_goal_resume_turns(tmp, gw_port)
+        if not only or "test_goal_resume_stress" in only:
+            test_goal_resume_stress(tmp, gw_port)
         if not only or "test_restart_journal" in only:
             test_restart_journal(tmp, gw_port)
         if not only or "test_local_models" in only:

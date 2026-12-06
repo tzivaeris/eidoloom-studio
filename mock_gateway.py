@@ -301,7 +301,7 @@ def plan(req):
             return "", "Working.", ("run", {"command": "sleep 1", "progress": f"{tools_seen + 1}/3"})
         if "slow end" in user_text.lower() and not guided:
             time.sleep(2)
-        text = "Done." + (" Guidance: " + " | ".join(guided) if guided else "")
+        text = ("GOAL COMPLETE: " if "toward the goal" in user_text.lower() else "") + "Done." + (" Guidance: " + " | ".join(guided) if guided else "")
         return "", text, None if "and answer" in user_text.lower() else ("finish", {"summary": text})
     if "goal" in user_text.lower() and any(k in user_text.lower() for k in ("goal long round", "goal stuck")):
         # "goal long round": the first round never finishes, so it ends on max_turns; the next one completes the goal.
