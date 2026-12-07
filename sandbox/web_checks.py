@@ -54,7 +54,9 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
       return r;
     };
   });
-  const add = (name, ok, evidence) => out.checks.push({ name, ok: !!ok, evidence });
+  // kind "measured": the thing itself was read (a signal on the audio output); "visual": only pixels changed, a sign that
+  // something happened, not proof that the right thing did (the user's review, 2026-12-07)
+  const add = (name, ok, evidence, kind = "visual") => out.checks.push({ name, ok: !!ok, evidence, kind });
   async function level(ms) {          // the loudest sample over ms
     let peak = 0;
     for (let t = 0; t < ms; t += 50) {
@@ -108,7 +110,7 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
         if (p > peakKeys) { peakKeys = p; used = key; }
         if (p > 0.01) break;
       }
-      add("a computer key makes sound", peakKeys > 0.01, `peak ${peakKeys.toFixed(3)} on "${used}" (silence ${silent.toFixed(3)}, ${await page.evaluate(() => (window.__an || []).length)} audio outputs)`);
+      add("a computer key makes sound", peakKeys > 0.01, `peak ${peakKeys.toFixed(3)} on "${used}" (silence ${silent.toFixed(3)}, ${await page.evaluate(() => (window.__an || []).length)} audio outputs)`, "measured");
       // a key on the page: an element that looks like a piano key, or the lower part of the keyboard drawing
       const target = await page.evaluate(() => {
         const sel = ['[data-note]', '[data-key]', '.key.white', '.white-key', '.white', '.key', '[class*="key"]'];
@@ -123,9 +125,9 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
         await page.mouse.down();
         const p = await level(500);
         await page.mouse.up();
-        add("a key clicked on the page makes sound", p > 0.01, `peak ${p.toFixed(3)} clicking ${target.how} at ${Math.round(target.x)},${Math.round(target.y)}`);
+        add("a key clicked on the page makes sound", p > 0.01, `peak ${p.toFixed(3)} clicking ${target.how} at ${Math.round(target.x)},${Math.round(target.y)}`, "measured");
       } else {
-        add("a key clicked on the page makes sound", false, "no element that looks like a piano key ([data-note], .key, .white-key…)");
+        add("a key clicked on the page makes sound", false, "no element that looks like a piano key ([data-note], .key, .white-key…)", "measured");
       }
     } else if (task === "solar") {
       const moving = await motion(700, full);

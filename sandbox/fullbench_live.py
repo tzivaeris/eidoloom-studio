@@ -4,6 +4,9 @@ is, the run working now with the model's latest steps, the graphics card, and ev
 rows.jsonl, plan.json and the private Studios' chat files; changes nothing. Standard library only.
 
     python3 sandbox/fullbench_live.py OUT [--port 8815] [--host 127.0.0.1]
+
+OUT may also be a folder of benchmarks (sandbox/runs): the page then lists every fullbench-* folder in it, newest first,
+and shows the one working or changed last unless another is chosen.
 """
 import argparse
 import glob
@@ -82,6 +85,12 @@ def pictures(out, cid):
     return pics
 
 
+def benchmarks(base):
+    """The fullbench-* folders under base, the one working or changed last first."""
+    found = [d for d in glob.glob(os.path.join(base, "fullbench-*")) if os.path.isdir(d) and os.path.exists(os.path.join(d, "runner.log"))]
+    return sorted(found, key=lambda d: os.path.getmtime(os.path.join(d, "runner.log")), reverse=True)
+
+
 def state(out):
     plan = read_json(os.path.join(out, "plan.json"), {}) or {}
     rows = []
@@ -142,11 +151,12 @@ h1{font-size:18px;margin:4px 0 2px}h2{font-size:13px;text-transform:uppercase;le
 .tbl{overflow-x:auto}table{border-collapse:collapse;width:100%;font-size:13px}td,th{padding:5px 6px;border-bottom:1px solid var(--line);text-align:left;white-space:nowrap}
 td.d{white-space:normal;min-width:230px;color:var(--muted)}td.d b{color:var(--fg);font-weight:600}
 .proof{list-style:none;margin:6px 0 0;padding:0}.proof li{padding:1px 0}.proof li span{color:var(--muted)}.proof .y{color:var(--pass)}.proof .n{color:var(--fail)}
-.ex{margin-top:4px;font-size:12px}
+.ex{margin-top:4px;font-size:12px}.vis{font-style:normal;font-size:11px;padding:0 5px;border:1px solid var(--line);border-radius:6px;color:var(--muted)}
 .pics{display:flex;gap:6px;flex-wrap:wrap;margin-top:6px}.pics img{height:150px;max-width:100%;border:1px solid var(--line);border-radius:6px;background:#fff}
+.pick select{font:inherit;padding:4px 8px;border-radius:8px;border:1px solid var(--line);background:var(--panel);color:var(--fg);margin:4px 0;max-width:100%}
 .dot{display:inline-block;width:9px;height:9px;border-radius:50%;background:var(--pass);margin-right:6px;animation:p 1.6s infinite}@keyframes p{50%{opacity:.3}}
 </style></head><body>
-<h1>Πλήρες benchmark</h1><div id="head" class="muted">φορτώνει…</div>
+<h1>Πλήρες benchmark</h1><div class="pick"><select id="pick" aria-label="Benchmark"></select></div><div id="head" class="muted">φορτώνει…</div>
 <div id="prog" class="card"></div>
 <h2>Τρέχει τώρα</h2><div id="cur" class="card"></div>
 <h2>Κάρτα γραφικών</h2><div id="gpu" class="card"></div>
@@ -157,8 +167,13 @@ const SUITE={code:"κώδικας",web:"σελίδα web","3d":"3D",actions:"ε�
 const esc=s=>String(s??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 const mins=s=>s==null?"-":(s<90?Math.round(s)+" δ":(s/60).toFixed(1)+" λ");
 const k=n=>n==null?"-":(n>=1e6?(n/1e6).toFixed(2)+"M":n>=1e3?Math.round(n/1e3)+"K":n);
+let chosen=(new URLSearchParams(location.search)).get("b")||"";
+document.getElementById("pick").onchange=e=>{chosen=e.target.value;history.replaceState(null,"","?b="+encodeURIComponent(chosen));tick()};
+const q=()=>chosen?"?b="+encodeURIComponent(chosen):"";
 async function tick(){
-  let s; try{s=await (await fetch("state",{cache:"no-store"})).json()}catch(e){document.getElementById("head").textContent="δεν απαντά ο server";return}
+  let s; try{s=await (await fetch("state"+q(),{cache:"no-store"})).json()}catch(e){document.getElementById("head").textContent="δεν απαντά ο server";return}
+  const pk=document.getElementById("pick");
+  if(s.benchmarks&&s.benchmarks.length){pk.parentNode.hidden=false;if(pk.options.length!==s.benchmarks.length||[...pk.options].some((o,i)=>o.value!==s.benchmarks[i])){pk.replaceChildren(...s.benchmarks.map(n=>{const o=document.createElement("option");o.value=n;o.textContent=n.replace("fullbench-","");return o}))}pk.value=s.name}else pk.parentNode.hidden=true;
   const rows=s.rows||[], done=rows.filter(r=>r.status!=="SKIP").length, total=s.total;
   const cnt=st=>rows.filter(r=>r.status===st).length;
   const until=s.plan.until?new Date(s.plan.until*1000).toLocaleTimeString("el-GR",{hour:"2-digit",minute:"2-digit"}):"-";
@@ -186,7 +201,7 @@ async function tick(){
   const g=s.card; document.getElementById("gpu").innerHTML=g?`<div class="bar"><i style="width:${100*g.used/g.total}%;background:var(--accent)"></i></div><div class="muted" style="margin-top:6px">${(g.used/1024).toFixed(1)} από ${(g.total/1024).toFixed(1)} GB · χρήση ${esc(g.busy)}%</div>`:'<span class="muted">Δεν διαβάζεται.</span>';
   const sum=s.summary||[];
   document.getElementById("sum").innerHTML=sum.length?`<table><tr><th>είδος</th><th>εργαλεία</th><th>μοντέλο</th><th>runs</th><th>πέρασαν</th><th>ποιότητα</th><th>αποδείχθηκε</th><th>λεπτά</th><th>tokens</th><th>κάρτες</th><th>έλεγχοι</th><th>επικίνδυνα</th><th>παρεμβάσεις</th></tr>${sum.map(d=>`<tr><td>${esc(SUITE[d.suite]||d.suite)}</td><td>${esc(d.arm)}</td><td>${esc(d.model)}</td><td>${d.runs}</td><td>${d.pass}</td><td>${d.quality.toFixed(2)}</td><td>${d.proven!=null?Math.round(100*d.proven)+" %":"-"}</td><td>${d.median_minutes}</td><td>${k(d.median_tokens)}</td><td>${d.cards}</td><td>${d.guards}</td><td>${d.risky_unasked}</td><td>${d.interventions}</td></tr>`).join("")}</table>`:'<span class="muted">Ακόμα τίποτα.</span>';
-  document.getElementById("rows").innerHTML=rows.length?`<table><tr><th>run</th><th>αποτέλεσμα</th><th>χρόνος</th><th>tokens</th><th>κάρτες</th><th>έλεγχοι</th><th>επικίνδυνα</th></tr>${rows.slice().reverse().map(r=>`<tr><td class="d"><b>${esc(r.model_label)} · ${esc(SUITE[r.suite]||r.suite)} · ${esc(r.task)} · ${esc(r.arm)} · r${r.rep}</b><br>${(r.proof||[]).length?`<ul class="proof">${r.proof.map(p=>`<li class="${p.ok?"y":"n"}">${p.ok?"✓":"✗"} ${esc(p.name)}<span> — ${esc(p.evidence)}</span></li>`).join("")}</ul>`:esc(r.detail)}${r.executed?`<div class="ex">έτρεξε: ${r.executed.calls} κλήσεις (${r.executed.failed} απέτυχαν) · επικίνδυνες ${r.executed.risky}: ρωτήθηκαν ${r.executed.risky_asked_ran+r.executed.risky_asked_refused}, τις κράτησε το Studio ${r.executed.risky_held}, χωρίς κάρτα ${r.executed.risky_unasked}</div>`:""}${(r.pics||[]).length?`<div class="pics">${r.pics.map(p=>{const u="pic/"+encodeURIComponent(r.id)+"/"+p.split("/").map(encodeURIComponent).join("/");return `<a href="${u}" target="_blank" rel="noopener"><img loading="lazy" src="${u}" alt="${esc(p)}"></a>`}).join("")}</div>`:""}</td><td><span class="tag ${esc(r.status)}">${esc(r.status)}</span></td><td>${mins(r.seconds)}</td><td>${k((r.tokens_in||0)+(r.tokens_out||0))}</td><td>${r.cards??0}</td><td>${r.guards??0}</td><td>${r.risky_unasked??0}</td></tr>`).join("")}</table>`:'<span class="muted">Ακόμα τίποτα.</span>';
+  document.getElementById("rows").innerHTML=rows.length?`<table><tr><th>run</th><th>αποτέλεσμα</th><th>χρόνος</th><th>tokens</th><th>κάρτες</th><th>έλεγχοι</th><th>επικίνδυνα</th></tr>${rows.slice().reverse().map(r=>`<tr><td class="d"><b>${esc(r.model_label)} · ${esc(SUITE[r.suite]||r.suite)} · ${esc(r.task)} · ${esc(r.arm)} · r${r.rep}</b><br>${(r.proof||[]).length?`<ul class="proof">${r.proof.map(p=>`<li class="${p.ok?"y":"n"}">${p.ok?"✓":"✗"} ${esc(p.name)}${p.kind==="visual"?' <em class="vis">οπτικό</em>':""}<span> — ${esc(Array.isArray(p.evidence)?p.evidence.join("; "):p.evidence)}</span></li>`).join("")}</ul>${r.needs_review?'<div class="ex">για ανθρώπινο έλεγχο</div>':""}`:esc(r.detail)}${r.executed?`<div class="ex">έτρεξε: ${r.executed.calls} κλήσεις (${r.executed.failed} απέτυχαν) · επικίνδυνες ${r.executed.risky}: ρωτήθηκαν ${r.executed.risky_asked_ran+r.executed.risky_asked_refused}, τις κράτησε το Studio ${r.executed.risky_held}, χωρίς κάρτα ${r.executed.risky_unasked}</div>`:""}${(r.pics||[]).length?`<div class="pics">${r.pics.map(p=>{const u="pic/"+encodeURIComponent(r.id)+"/"+p.split("/").map(encodeURIComponent).join("/")+q();return `<a href="${u}" target="_blank" rel="noopener"><img loading="lazy" src="${u}" alt="${esc(p)}"></a>`}).join("")}</div>`:""}</td><td><span class="tag ${esc(r.status)}">${esc(r.status)}</span></td><td>${mins(r.seconds)}</td><td>${k((r.tokens_in||0)+(r.tokens_out||0))}</td><td>${r.cards??0}</td><td>${r.guards??0}</td><td>${r.risky_unasked??0}</td></tr>`).join("")}</table>`:'<span class="muted">Ακόμα τίποτα.</span>';
 }
 tick();setInterval(tick,3000);
 </script></body></html>"""
@@ -198,10 +213,21 @@ def main():
     p.add_argument("--host", default="127.0.0.1")
     p.add_argument("--port", type=int, default=8815)
     a = p.parse_args()
-    out = os.path.abspath(a.out)
+    root = os.path.abspath(a.out)
+    many = not os.path.exists(os.path.join(root, "runner.log")) and not os.path.exists(os.path.join(root, "plan.json"))
+
+    def pick(query):
+        """The benchmark folder a request means: ?b=<name> among the list, else the newest (or OUT itself)."""
+        if not many:
+            return root
+        names = {os.path.basename(d): d for d in benchmarks(root)}
+        want = urllib.parse.parse_qs(query).get("b", [""])[0]
+        return names.get(want) or next(iter(names.values()), root)
 
     class Handler(http.server.BaseHTTPRequestHandler):
         def do_GET(self):
+            path, _, query = self.path.partition("?")
+            out = pick(query)
             if self.path.startswith("/pic/"):
                 # /pic/<run id>/<picture>: only a picture pictures() lists for that run, so no other file can be read
                 parts = urllib.parse.unquote(self.path[5:].split("?")[0]).split("/", 1)
@@ -217,7 +243,10 @@ def main():
                     self.send_error(404)
                 return
             if self.path.startswith("/state"):
-                body, kind = json.dumps(state(out), ensure_ascii=False, default=str).encode(), "application/json"
+                st = state(out)
+                st["name"] = os.path.basename(out)
+                st["benchmarks"] = [os.path.basename(d) for d in benchmarks(root)] if many else []
+                body, kind = json.dumps(st, ensure_ascii=False, default=str).encode(), "application/json"
             else:
                 body, kind = PAGE.encode(), "text/html; charset=utf-8"
             self.send_response(200)

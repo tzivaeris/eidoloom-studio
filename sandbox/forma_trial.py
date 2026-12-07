@@ -72,19 +72,30 @@ def check(model_file, want):
         if "longest" in want and near(dims[0], want["longest"]) if "longest" in want else False:
             out["unit"] = unit
             break
-    if ("size" in want or "longest" in want) and "unit" not in out:
-        why.append(f"size {size} is not {want.get('size') or want.get('longest')} mm (in metres or millimetres)")
-    if "genus" in want and facts.get("genus") != want["genus"]:
-        why.append(f"{facts.get('genus')} holes through it, not {want['genus']}")
-    if "pieces" in want and (facts.get("components") or 0) < want["pieces"]:
-        why.append(f"{facts.get('components')} separate pieces, not {want['pieces']} or more")
-    if "genus" in want and not facts.get("watertight"):
-        why.append("not closed (watertight)")
+    checks = []          # {"check", "ok", "evidence"} by a stable id (the user's review of the full benchmark, 2026-12-07)
+
+    def add(check, ok, evidence):
+        checks.append({"check": check, "ok": bool(ok), "evidence": evidence})
+        if not ok:
+            why.append(evidence)
+    if "size" in want or "longest" in want:
+        add("size", "unit" in out, f"size {size} is {'as asked' if 'unit' in out else 'not ' + str(want.get('size') or want.get('longest')) + ' mm'} (in metres or millimetres)")
+    if "genus" in want:
+        add("holes", facts.get("genus") == want["genus"], f"{facts.get('genus')} holes through it, {'as asked' if facts.get('genus') == want['genus'] else 'not ' + str(want['genus'])}")
+    if "pieces" in want:
+        add("pieces", (facts.get("components") or 0) >= want["pieces"], f"{facts.get('components')} separate pieces, {want['pieces']} or more asked")
+    if "genus" in want:
+        add("closed", facts.get("watertight"), "closed (watertight)" if facts.get("watertight") else "not closed (watertight)")
     if want.get("layout"):
         # where the parts are, not only how many (the review of 0.10.1: a car passed with a wheel under its middle)
         placed = assembly_check.check(want["layout"], model_file)
         out["layout"] = placed.get("found")
-        why += [w for w in placed.get("why", []) if "separate pieces" not in w]
+        for cid, c in (placed.get("checks") or {}).items():
+            if cid != "pieces":           # Forma's own count above
+                add("layout." + cid, c["ok"], "; ".join(c["evidence"])[:300])
+        if not placed.get("checks") and placed.get("why"):
+            add("layout.read", False, "; ".join(placed["why"])[:300])
+    out["checks"] = checks
     out.update(ok=not why, why=why)
     return out
 

@@ -10528,6 +10528,17 @@ def run_in_copy(run, command, script, flag, why=None):
     return ok, summary + " (in a copy)", COPY_NOTE.format(flag=flag, script=script, made=made[:600]) + "\n" + text
 
 
+def executed_fields(run, name):
+    """For a command's result: whether it ran (`executed`) and where ("here", or "copy" for the temporary copy), set by
+    tool_run at the one place a command starts, so the result does not have to be read from its wording (the user's review
+    of the full benchmark, 2026-12-07: "exit …" in a summary was the only sign). Other tools carry nothing."""
+    if name != "run":
+        return {}
+    where = getattr(run, "cmd_executed", None)
+    run.cmd_executed = None
+    return {"executed": bool(where), "executed_where": where}
+
+
 def tool_run(run, args):
     command = need_str(args, "command")
     problem = powershell_problem(run.ws, command)
@@ -10549,6 +10560,7 @@ def tool_run(run, args):
                 decision, note = run.ask(kind="command", command=command, plan=True, warning=card, must_ask=place == "open")
                 if decision != "accept":
                     return False, "Command skipped", "The user did not allow running the tests." + (f" Note: {note}" if note else "")
+            run.cmd_executed = "copy"
             return run_in_copy(run, command, "the tests", "", why=TESTS_COPY_STATUS)
     if run.plan_mode and not looking(run, command, tests=not run.ws.get("helper")):
         decision, note = run.ask(kind="command", command=command, plan=True)
@@ -10605,6 +10617,8 @@ def tool_run(run, args):
     python_before = None if run.plan_mode else python_texts_before(run)
     real = None if run.plan_mode else real_run(run, command)
     edits_before = None if real else command_edits_before(run, command)
+    # the command starts here, and only here: every way it can be held or refused returned above (the result's `executed`)
+    run.cmd_executed = "copy" if real else "here"
     result = run_in_copy(run, command, *real) if real else run_online_if_allowed(run, command)
     if watched and (notes := check_rejected_after(run, watched)):
         ok, summary, text = result
@@ -13015,8 +13029,11 @@ def tool_delegate(run, args):
                                                                        "git log, the tests), with no redirections or $(…); it cannot change anything. To read "
                                                                        "lines use read_file with start_line and end_line; to find text use search or find_symbol.")
                 else:
+                    sub.cmd_executed = None
                     ok, summ, out = execute_tool(sub, name, cargs if isinstance(cargs, dict) else {})
-                sub.emit("tool_result", id=f"s{sub_id}-{tc['id']}", name=name, ok=ok, summary=summ, output=str(out)[:4000])
+                sub.emit("tool_result", id=f"s{sub_id}-{tc['id']}", name=name, ok=ok, summary=summ, output=str(out)[:4000],
+                         **executed_fields(sub, name))
+                sub.cmd_executed = None
                 messages.append({"role": "tool", "tool_call_id": tc["id"], "content": str(out)[-12000:]})
             if report is not None:
                 break
@@ -15501,6 +15518,7 @@ def agent_loop(run):
                     ok, summ, out = False, "Not run: not noted", JOURNAL_FAILED.format(why=unnoted)
                 else:
                     run.journal_unwritten = unnoted          # a command asks instead (tool_run)
+                    run.cmd_executed = None
                     ok, summ, out = execute_tool(run, name, args)
                     run.journal_unwritten = ""
                 journal_call(run, tc["id"], name, args, (ok, summ, out))
@@ -15522,7 +15540,8 @@ def agent_loop(run):
                     if GOAL_DONE_RE.match(out or ""):
                         run.claimed_done = out      # kept if a check holds this finish and the run then ends on a reply
             outcomes.append((ok, summ, name))
-            run.emit("tool_result", id=tc["id"], name=name, ok=ok, summary=summ, output=out[-12000:] if name == "run" else out[:4000])
+            run.emit("tool_result", id=tc["id"], name=name, ok=ok, summary=summ, output=out[-12000:] if name == "run" else out[:4000],
+                     **executed_fields(run, name))
             history.append({"role": "tool", "tool_call_id": tc["id"], "content": out})
         if not finished:
             checked = page_check(run)
@@ -17644,7 +17663,8 @@ def codex_turn(run, client, tid, turn_id):
                 code = item.get("exitCode")
                 ok = item.get("status") == "completed" and code in (0, None)
                 summary = "Skipped" if item.get("status") == "declined" else f"exit {code}" if code is not None else item.get("status") or "done"
-                run.emit("tool_result", id=item["id"], name="run", ok=ok, summary=summary, output=(item.get("aggregatedOutput") or "")[-12000:])
+                run.emit("tool_result", id=item["id"], name="run", ok=ok, summary=summary, output=(item.get("aggregatedOutput") or "")[-12000:],
+                         executed=item.get("status") != "declined", executed_where="here" if item.get("status") != "declined" else None)
                 if not looks_only(codex_shell(item.get("command"))):
                     run.changed = True
             elif kind == "fileChange":

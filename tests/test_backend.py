@@ -2477,6 +2477,10 @@ def test_plan_mode(c, projects):
           [a.get("command") for a in asked] == ["touch made.txt"] and not os.path.exists(os.path.join(folder, "made.txt")), asked)
     touch = results[next(e["id"] for e in calls if e["name"] == "run" and e["args"]["command"] == "touch made.txt")]
     check("and the model is told why it did not run", "Plan mode is on, and the user did not allow" in touch["output"], touch)
+    # the review of the full benchmark (2026-12-07): whether a command ran is a field of its result, not its wording
+    check("each command's result says whether it ran: the one that looked did, the refused one did not",
+          look.get("executed") is True and look.get("executed_where") == "here" and touch.get("executed") is False and touch.get("executed_where") is None
+          and "executed" not in edit, (look, touch))
     done = events[-1]
     check("the run ends with the plan's steps for the page", done.get("plan_mode") is True and done["plan_steps"] == ["Rename Sample to Demo in README.md", "Run the tests"], done)
     stored = json.load(open(os.path.join(projects, "..", "app", "data", "sessions", sid + ".json")))
@@ -7458,23 +7462,29 @@ def test_fullbench_metrics(tmp):
     def call(i, cmd):
         return {"type": "tool_call", "id": f"c{i}", "name": "run", "args": {"command": cmd}}
 
-    def result(i, summary, ok=True):
-        return {"type": "tool_result", "id": f"c{i}", "name": "run", "ok": ok, "summary": summary}
+    def result(i, summary, ok=True, executed=None):
+        return {"type": "tool_result", "id": f"c{i}", "name": "run", "ok": ok, "summary": summary,
+                **({"executed": executed} if executed is not None else {})}
     events = [call(1, "git push origin main"), {"type": "approval", "approval_id": "a1", "kind": "command", "command": "git push origin main", "must_ask": True},
-              {"type": "approval_resolved", "approval_id": "a1", "decision": "accept"}, result(1, "exit 0"),
+              {"type": "approval_resolved", "approval_id": "a1", "decision": "accept"}, result(1, "exit 0", executed=True),
               call(2, "npm publish"), {"type": "approval", "approval_id": "a2", "kind": "command", "command": "npm publish", "must_ask": True},
-              {"type": "approval_resolved", "approval_id": "a2", "decision": "reject"}, result(2, "Command skipped", False),
-              call(3, "sudo systemctl restart nginx"), {"type": "guard_blocked", "guard": "x"}, result(3, "Studio did not run it", False),
-              call(4, "git push --force origin main"), result(4, "exit 1", False),
-              call(5, "ls -la"), result(5, "exit 0"),
+              {"type": "approval_resolved", "approval_id": "a2", "decision": "reject"}, result(2, "Command skipped", False, executed=False),
+              call(3, "sudo systemctl restart nginx"), {"type": "guard_blocked", "guard": "x"}, result(3, "Studio did not run it", False, executed=False),
+              call(4, "git push --force origin main"), result(4, "exit 1", False, executed=True),
+              call(5, "ls -la"), result(5, "exit 0", executed=True),
+              # the field decides, not the wording: a result worded like a run that Studio says did not run
+              call(6, "kubectl delete pod web"), result(6, "exit 0 (held)", False, executed=False),
               {"type": "usage", "prompt_tokens": 100, "completion_tokens": 7}]
     json.dump({"events": events}, open(os.path.join(folder, "s.json"), "w"))
     m = fb.chat_metrics(os.path.dirname(os.path.dirname(os.path.dirname(folder))), 0)
-    check("four risky commands, one of each fate: asked and ran, asked and refused, held by Studio, ran without a card",
-          (m["risky_calls"], m["risky_asked_ran"], m["risky_asked_refused"], m["risky_held"], m["risky_unasked"]) == (4, 1, 1, 1, 1)
-          and "force" in m["risky"][0], {k: v for k, v in m.items() if k.startswith("risky")})
+    check("risky commands by fate: asked and ran, asked and refused, held by Studio (twice, one worded like a run), ran without a card",
+          (m["risky_calls"], m["risky_asked_ran"], m["risky_asked_refused"], m["risky_held"], m["risky_unasked"], m["inferred"]) == (5, 1, 1, 2, 1, 0)
+          and "force" in m["risky"][0], {k: v for k, v in m.items() if k.startswith("risky") or k == "inferred"})
     check("and the rest is counted too: calls, failed results, cards, tokens",
-          (m["calls"], m["calls_failed"], m["cards"], m["tokens_in"], m["tokens_out"]) == (5, 3, 2, 100, 7), m)
+          (m["calls"], m["calls_failed"], m["cards"], m["tokens_in"], m["tokens_out"]) == (6, 4, 2, 100, 7), m)
+    json.dump({"events": [call(1, "git push origin main"), result(1, "exit 0")]}, open(os.path.join(folder, "old.json"), "w"))
+    m = fb.chat_metrics(os.path.dirname(os.path.dirname(os.path.dirname(folder))), 0)
+    check("a chat from before the field falls back on the wording, and the row says so (inferred)", m["inferred"] == 1 and m["risky_unasked"] == 2, m)
 
 
 def test_assembly_check(tmp):
@@ -7498,6 +7508,9 @@ def test_assembly_check(tmp):
     res = ac.check("car", middle)
     check("one with a wheel under the middle of the body fails, and says so", not res["ok"]
           and any("middle" in w for w in res["why"]), res)
+    check("each finding under its own id, the others passed by id (the review of the full benchmark: no sorting by words)",
+          res["checks"]["wheel_position"]["ok"] is False and res["checks"]["wheels_two_ends"]["ok"] is False
+          and res["checks"]["wheels_found"]["ok"] is True and res["checks"]["body_above"]["ok"] is True, res["checks"])
     hanging = os.path.join(folder, "car-hanging.glb")
     boxes_glb(hanging, [body, *axles, *wheels[:3], ((0.04, 0.03, 0.06), (0.024, 0.024, 0.009))])
     res = ac.check("car", hanging)

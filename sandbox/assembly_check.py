@@ -202,11 +202,29 @@ def wheel_like(p):
     return None
 
 
+def findings(out):
+    """fail(id, text) records a finding under a stable id (the user's review of the full benchmark, 2026-12-07: a report
+    sorts checks by id, never by words in the text); done(ids) marks the ones that were reached and found nothing."""
+    out["checks"] = {}
+
+    def fail(check, text):
+        out["why"].append(text)
+        c = out["checks"].setdefault(check, {"ok": False, "evidence": []})
+        c["ok"] = False
+        c["evidence"].append(text)
+
+    def done(*checks):
+        for check in checks:
+            out["checks"].setdefault(check, {"ok": True, "evidence": ["as asked"]})
+    return fail, done
+
+
 def check_car(ps):
     out = {"ok": False, "why": [], "found": {}}
     why = out["why"]
+    fail, done = findings(out)
     if len(ps) < 7:
-        why.append(f"{len(ps)} separate pieces, not 7 (body, four wheels, two axles)")
+        fail("pieces", f"{len(ps)} separate pieces, not 7 (body, four wheels, two axles)")
         return out
     span = max(max(p.hi[i] for p in ps) - min(p.lo[i] for p in ps) for i in range(3))
     touch = TOUCH * span
@@ -220,7 +238,8 @@ def check_car(ps):
         if len(group) >= 4 and (not best or len(group) < len(best[1])):
             best = (ax, group)
     if not best:
-        why.append("no four wheel-shaped pieces of one size (round across their axle) found")
+        fail("wheels_found", "no four wheel-shaped pieces of one size (round across their axle) found")
+        done("pieces")
         return out
     axle_axis, wheels = best[0], sorted(best[1], key=lambda p: -p.volume)[:4]
     for w in wheels:
@@ -239,24 +258,24 @@ def check_car(ps):
     for w in wheels:
         bottom = w.lo[up] if sign > 0 else w.hi[up]
         if abs(bottom - ground) > 0.15 * radius + 1e-9:
-            why.append(f"a wheel does not stand on the ground: its bottom is {abs(bottom - ground):.4g} above the model's lowest point ({w})")
+            fail("wheels_on_ground", f"a wheel does not stand on the ground: its bottom is {abs(bottom - ground):.4g} above the model's lowest point ({w})")
     mid_side = body.centre[axle_axis]
     mid_len = body.centre[length_axis]
     left = [w for w in wheels if w.centre[axle_axis] < mid_side]
     front = [w for w in wheels if w.centre[length_axis] > mid_len]
     if len(left) != 2:
-        why.append(f"{len(left)} wheels on one side of the body and {4 - len(left)} on the other, not two and two")
+        fail("wheels_two_sides", f"{len(left)} wheels on one side of the body and {4 - len(left)} on the other, not two and two")
     if len(front) != 2:
-        why.append(f"{len(front)} wheels at one end and {4 - len(front)} at the other, not two and two "
+        fail("wheels_two_ends", f"{len(front)} wheels at one end and {4 - len(front)} at the other, not two and two "
                    f"(a wheel under the middle of the car?)")
     half = body.size[length_axis] / 2
     for w in wheels:
         if abs(w.centre[length_axis] - mid_len) < 0.25 * half:
-            why.append(f"a wheel sits under the middle of the body, not near an end ({w})")
+            fail("wheel_position", f"a wheel sits under the middle of the body, not near an end ({w})")
         if abs(w.centre[axle_axis] - mid_side) < 0.5 * body.size[axle_axis] / 2:
-            why.append(f"a wheel is inside the body's width, not at its side ({w})")
+            fail("wheel_position", f"a wheel is inside the body's width, not at its side ({w})")
     if sign * (body.centre[up] - sum(w.centre[up] for w in wheels) / 4) <= 0:
-        why.append("the body is not above the wheels' centres")
+        fail("body_above", "the body is not above the wheels' centres")
     # axles: long thin pieces across the car at the height and place of a pair of wheels' centres; other pieces across the
     # car (a bumper, lights, a spoiler) are extras, not axles (the full benchmark's smoke run, 2026-12-07: a bumper counted)
     def on_wheel_line(p):
@@ -266,14 +285,16 @@ def check_car(ps):
     for a in axles:
         a.name = "axle"
     if len(axles) < 2:
-        why.append(f"{len(axles)} axles (long pieces across the car through the wheels' centres), not 2")
+        fail("axles_found", f"{len(axles)} axles (long pieces across the car through the wheels' centres), not 2")
     for a in axles:
         through = [w for w in wheels if a.gap(w) <= touch and abs(a.centre[length_axis] - w.centre[length_axis]) < radius]
         if len(through) != 2:
-            why.append(f"an axle does not join two wheels at one end ({a}; wheels touching it: {len(through)})")
+            fail("axles_join_wheels", f"an axle does not join two wheels at one end ({a}; wheels touching it: {len(through)})")
     whole, loose = connected(ps, touch)
     if not whole:
-        why.append(f"pieces that touch nothing of the rest: {loose[:3]}")
+        fail("connected", f"pieces that touch nothing of the rest: {loose[:3]}")
+    done("pieces", "wheels_found", "wheels_on_ground", "wheels_two_sides", "wheels_two_ends", "wheel_position", "body_above", "axles_found", "connected",
+         *(("axles_join_wheels",) if axles else ()))
     out["ok"] = not why
     return out
 
@@ -281,8 +302,9 @@ def check_car(ps):
 def check_fan(ps):
     out = {"ok": False, "why": [], "found": {}}
     why = out["why"]
+    fail, done = findings(out)
     if len(ps) < 7:
-        why.append(f"{len(ps)} separate pieces, not 7 (base, stand, housing, three blades, guard)")
+        fail("pieces", f"{len(ps)} separate pieces, not 7 (base, stand, housing, three blades, guard)")
     if len(ps) < 4:
         return out
     span = max(max(p.hi[i] for p in ps) - min(p.lo[i] for p in ps) for i in range(3))
@@ -311,7 +333,7 @@ def check_fan(ps):
                 if best is None or score < best[0]:
                     best = (score, trio, axis, pl, gaps)
     if best is None:
-        why.append("no three blades of one size found (pieces alike in surface and shape, round one axis)")
+        fail("blades_found", "no three blades of one size found (pieces alike in surface and shape, round one axis)")
     else:
         _, blades, axis_found, plane, gaps = best
         blades = list(blades)
@@ -319,7 +341,7 @@ def check_fan(ps):
             b.name = "blade"
         out["found"]["blade_angles"] = [round(g) for g in gaps]
         if any(abs(g - 120) > 20 for g in gaps):
-            why.append(f"the blades are not evenly round their axis: {', '.join(str(round(g)) for g in gaps)} degrees apart, not 120")
+            fail("blades_even", f"the blades are not evenly round their axis: {', '.join(str(round(g)) for g in gaps)} degrees apart, not 120")
     rest = [p for p in ps if not blades or p not in blades]
     # up: the axis along which the model is tallest among those the blades do not turn about... use the stand's long axis
     candidates = [i for i in range(3) if i != axis_found] if axis_found is not None else list(range(3))
@@ -334,26 +356,27 @@ def check_fan(ps):
     across = [i for i in range(3) if i != up]
     widest = max(rest, key=lambda p: p.size[across[0]] * p.size[across[1]])
     if base is not widest and base.size[across[0]] * base.size[across[1]] < 0.5 * widest.size[across[0]] * widest.size[across[1]]:
-        why.append(f"the lowest piece is not a base: it is much narrower than {widest}")
+        fail("base_lowest", f"the lowest piece is not a base: it is much narrower than {widest}")
     # a base that is round or square, not a cross: its footprint fills most of its box (volume against box)
     box = base.size[0] * base.size[1] * base.size[2]
     if box and base.volume / box < 0.45:
-        why.append(f"the base fills only {base.volume / box:.0%} of its box: a cross or frame, not a round base")
+        fail("base_round", f"the base fills only {base.volume / box:.0%} of its box: a cross or frame, not a round base")
     if blades:
         hub = [sum(b.centre[i] for b in blades) / 3 for i in range(3)]
         if (hub[up] - base.centre[up]) * (1 if top_is_high else -1) < 0.3 * (max(p.hi[up] for p in ps) - min(p.lo[up] for p in ps)):
-            why.append("the blades are not well above the base")
+            fail("blades_raised", "the blades are not well above the base")
         guards = [p for p in rest if all(p.lo[i] - 1e-9 <= min(b.lo[i] for b in blades) + touch and
                                          p.hi[i] + 1e-9 >= max(b.hi[i] for b in blades) - touch for i in plane)]
         if not guards:
-            why.append("no guard around the blades (a piece whose outline holds all three)")
+            fail("guard", "no guard around the blades (a piece whose outline holds all three)")
         else:
             min(guards, key=lambda p: p.volume).name = "guard"
         if not any(b.gap(p) <= touch for b in blades for p in rest):
-            why.append("the blades touch nothing: no hub or housing holds them")
+            fail("blades_held", "the blades touch nothing: no hub or housing holds them")
     whole, loose = connected(ps, touch)
     if not whole:
-        why.append(f"pieces that touch nothing of the rest: {loose[:3]}")
+        fail("connected", f"pieces that touch nothing of the rest: {loose[:3]}")
+    done("pieces", "blades_found", "base_lowest", "base_round", "connected", *(("blades_even", "blades_raised", "guard", "blades_held") if blades else ()))
     out["ok"] = not why
     return out
 
