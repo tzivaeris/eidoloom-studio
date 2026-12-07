@@ -4249,6 +4249,16 @@ def test_installer(c):
     check("with Node.js 18 the script takes Node.js's own pinned LTS, checked, for Chromium's libraries; with 22 it uses the system's",
           installer.NODE_SHA256["x64"] in old_node and "sha256sum -c" in old_node and f"node-v{installer.NODE_VERSION}-linux-x64.tar.xz" in old_node
           and "npx -y playwright@" in old_node and "sha256sum" not in new_node and "npx -y playwright@" in new_node, old_node[-700:])
+    # Forma needs bubblewrap, and where AppArmor stops its user namespaces (Studio's service on Ubuntu 24.04, the night
+    # benchmark of 2026-12-07) the script adds a profile that allows them
+    blocked = installer.Installer(tempfile.mkdtemp(), tempfile.mkdtemp(), inst.hooks)
+    blocked.machine = dict(inst.machine)
+    blocked.sudo_needed = lambda step, m: step == "bwrap-userns"
+    bscript = blocked.sudo_script(["forma"])
+    check("Forma on a machine without bubblewrap, or whose AppArmor stops it: the script installs it and allows its namespaces",
+          " bubblewrap" in bscript and "/etc/apparmor.d/studio-bwrap" in bscript and "profile studio-bwrap /usr/bin/bwrap" in bscript
+          and "userns," in bscript and "apparmor_parser -r /etc/apparmor.d/studio-bwrap" in bscript, bscript)
+    check("where namespaces are not restricted, no profile is asked for", not installer.bwrap_blocked(dict(inst.machine, apparmor_userns=False)))
     inst.machine.update(node_major=0, programs={})
     st = inst.status(inst.items["comfyui"], inst.machine)
     check("a graphics engine without an AMD card is listed as not fitting", st["status"] == "no" and "AMD" in st["why"], st)
@@ -7311,6 +7321,14 @@ def test_forma(tmp):
           refused and "only inside bubblewrap" in why and "FORMA_ALLOW_UNJAILED" in why, why)
     check("allowed by FORMA_ALLOW_UNJAILED=1 it runs, and its result says it ran without the jail",
           not allowed and "WT=ok" in said and "without bubblewrap" in said, said)
+    # a bubblewrap that AppArmor stops: the refusal says so and where the fix is
+    fake = os.path.join(tempfile.mkdtemp(), "bwrap")
+    with open(fake, "w") as f:
+        f.write("#!/bin/sh\necho 'bwrap: setting up uid map: Permission denied' >&2\nexit 1\n")
+    os.chmod(fake, 0o755)
+    stopped, told = run_without({"FORMA_BWRAP": fake})
+    check("a bubblewrap stopped by AppArmor: Forma refuses, names the error and points to Tools & setup",
+          stopped and "uid map" in told and "AppArmor" in told and "Tools & setup" in told, told)
 
 
 def test_app_orphans(tmp, gw_port):

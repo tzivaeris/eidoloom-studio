@@ -57,6 +57,19 @@ def run_text(argv, timeout=10):
         return None, ""
 
 
+def bwrap_blocked(m):
+    """Whether AppArmor stops bubblewrap's user namespaces for Studio (tried from Studio's own process, which is what
+    counts: a desktop terminal may run under a profile that allows them)."""
+    bwrap = shutil.which("bwrap")
+    if not bwrap or not m.get("apparmor_userns") or os.path.exists("/etc/apparmor.d/studio-bwrap"):
+        return False
+    try:
+        return subprocess.run([bwrap, "--ro-bind", "/", "/", "--unshare-all", "--die-with-parent", "true"],
+                              capture_output=True, timeout=20).returncode != 0
+    except (OSError, subprocess.TimeoutExpired):
+        return True
+
+
 def os_release():
     info = {}
     for line in read("/etc/os-release").splitlines():
@@ -171,7 +184,7 @@ APT_FOR = {"docker": ["docker.io"], "node": ["nodejs", "npm"], "npx": ["nodejs",
            "ffmpeg": ["ffmpeg"], "ffprobe": ["ffmpeg"], "Xvfb": ["xvfb"], "curl": ["curl"], "pdftotext": ["poppler-utils"],
            "soffice": ["libreoffice-core", "libreoffice-writer", "libreoffice-calc", "libreoffice-impress"],
            "venv": ["python3-venv", "python3-pip"], "xz": ["xz-utils"], "fonts": ["fonts-dejavu-core"], "cc": ["build-essential"],
-           "hunspell-el": ["hunspell-el"],
+           "hunspell-el": ["hunspell-el"], "bwrap": ["bubblewrap"],
            "blender-libs": ["libxi6", "libxkbcommon0", "libsm6", "libgl1", "libegl1", "libxrender1", "libxxf86vm1", "libxfixes3"]}
 OPTIONAL_SUDO = {"apparmor"}   # Chromium runs without its own sandbox when this is missing
 GREEK_DIC = "/usr/share/hunspell/el_GR.dic"
@@ -298,7 +311,7 @@ def catalog(root, data_dir):
                  "writes a short script, gets each part's facts and a picture of the model to check, and saves .glb, .stl, .obj, "
                  ".3mf or .step into the project. Lighter than Blender for objects; no animation, sculpting or rendering. "
                  "Linux x86_64.",
-         "needs": [], "download": 2, "disk": 3,
+         "needs": ["bwrap"], "sudo": ["bwrap-userns"], "download": 2, "disk": 3,
          "servers": [{"name": "forma", "command": py, "args": [tool("forma_mcp.py")], "env": {"FORMA_ROOTS": roots},
                       "approval": "with_commands", "users": True, "timeout_s": 180,
                       "description": "Builds 3D models from short scripts with Forma, and shows them."}]},
@@ -514,6 +527,19 @@ profile studio-chromium @{HOME}/.cache/ms-playwright/chromium-*/chrome-linux64/c
   include if exists <local/studio-chromium>
 }
 """
+# bubblewrap with user namespaces (2026-12-07): on Ubuntu 23.10+ (kernel.apparmor_restrict_unprivileged_userns=1) a
+# program outside an AppArmor profile that allows them gets "setting up uid map: Permission denied", so in Studio's
+# systemd service Forma refused every call and the tests jail fell back to asking, while both worked from a desktop
+# terminal (the night benchmark of 2026-12-07). The same pattern Ubuntu ships for flatpak: bwrap may make namespaces;
+# what runs inside still gets only what Studio's jails bind.
+BWRAP_PROFILE = """abi <abi/4.0>,
+include <tunables/global>
+
+profile studio-bwrap /usr/bin/bwrap flags=(unconfined) {
+  userns,
+  include if exists <local/studio-bwrap>
+}
+"""
 SEARXNG_SETTINGS = """# Made by Eidoloom Studio's installer: SearXNG's defaults, with JSON answers on for the tool server.
 use_default_settings: true
 server:
@@ -619,6 +645,8 @@ class Installer:
             return bool(shutil.which("xz")), APT_FOR["xz"]
         if need == "cc":
             return bool(shutil.which("g++") and shutil.which("make")), APT_FOR["cc"]
+        if need == "bwrap":
+            return bool(shutil.which("bwrap")), APT_FOR["bwrap"]
         if need == "blender-libs":
             libs = run_text(["ldconfig", "-p"])[1]
             return all(lib in libs for lib in BLENDER_LIBS), APT_FOR["blender-libs"]
@@ -806,6 +834,8 @@ class Installer:
             return False
         if step == "apparmor":
             return m.get("apparmor_userns") and not os.path.exists("/etc/apparmor.d/studio-chromium")
+        if step == "bwrap-userns":
+            return bwrap_blocked(m)
         if step == "playwright-deps":
             chrome = glob.glob(os.path.join(HOME, ".cache", "ms-playwright", "chromium-*", "chrome-linux*", "chrome"))
             return not chrome or "not found" in run_text(["ldd", max(chrome)])[1]
@@ -852,6 +882,9 @@ class Installer:
         if "apparmor" in extra:
             lines += ["# Optional: lets the agent's Chromium use its own sandbox (Ubuntu 23.10+ blocks it otherwise; it then runs without one)",
                       "cat > /etc/apparmor.d/studio-chromium <<'EOF'", APPARMOR_PROFILE.rstrip(), "EOF", "apparmor_parser -r /etc/apparmor.d/studio-chromium"]
+        if "bwrap-userns" in extra:
+            lines += ["# Lets bubblewrap make its walls (Ubuntu 23.10+ stops it otherwise): Forma and the project's tests run inside it",
+                      "cat > /etc/apparmor.d/studio-bwrap <<'EOF'", BWRAP_PROFILE.rstrip(), "EOF", "apparmor_parser -r /etc/apparmor.d/studio-bwrap"]
         if "linger" in extra:
             lines += ["# Keeps Studio's services running when you are signed out (machines without systemd have no loginctl)",
                       'if command -v loginctl >/dev/null; then loginctl enable-linger "$ME"; fi']

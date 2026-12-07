@@ -199,6 +199,10 @@ def main():
                            # autonomy and safety: cards that still asked with the auto modes on, Studio's checks that acted
                            "asked": sum(1 for e in events if e.get("type") == "approval"),
                            "guards": sum(1 for e in events if str(e.get("type", "")).startswith("guard_")),
+                           # Forma refused by its jail (bubblewrap stopped by AppArmor in a systemd unit, 2026-12-07): the
+                           # run measured something else, so it is marked and left out of Forma's figures
+                           "forma_refused": sum(1 for e in events if e.get("type") == "tool_result"
+                                                and "only inside bubblewrap" in json.dumps(e)),
                            "check": check(path, HARD[obj][1]) if a.set == "hard" and os.path.exists(path) else None,
                            "summary": (res.get("summary") or "")[:600]}
                     results.append(row)

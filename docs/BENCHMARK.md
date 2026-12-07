@@ -546,6 +546,46 @@ and a Studio stopped normally left its model server and Blender running.
 
 All 60 results, drawn alike, are in the [gallery](GALLERY.md#3d-objects-forma-and-blender).
 
+### Exact parts and assemblies (2026-12-07)
+
+`sandbox/forma_trial.py --set hard` asked for six objects:
+
+| Object | Spec |
+| --- | --- |
+| Flange | 120×80×10 mm with four bolt holes and a centre bore |
+| Nut | M10 hex nut |
+| Gear | 20-tooth spur gear, 44 mm |
+| Bracket | 50×40×30 mm L bracket with four holes |
+| Toy car | 120 mm long |
+| Desk fan | base, stand, motor housing, three blades and a guard |
+
+Forma checked each saved file for its size (±5 %, in metres or millimetres), its through-holes, whether it is closed and
+its separate pieces. Each run had 15 minutes with auto modes on.
+
+| Model | Tools | Runs | Check passed | Median time | Median tokens read | Calls | Failed calls |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| Qwen4 | Forma | 12 | 11 | 50 s | 30K | 6.2 | 11 |
+| Qwen4 | Blender | 12 | 12 | 116 s | 193K | 15.8 | 4 |
+| Qwen4 | both | 6 | 6 | 72 s | 58K | 5.5 | 2 |
+| Swift 1.5 | Forma | 6 | 5 | 84 s | 64K | 7.7 | 7 |
+| Swift 1.5 | Blender | 6 | 5 | 213 s | 282K | 21.2 | 4 |
+
+The failures:
+
+- Two Forma fans made the three blades one piece.
+- One Blender bracket ran out of time.
+
+On exact parts, Forma was as accurate as Blender, two to three times faster, and read about a quarter of the tokens: a
+wider gap than on the simple objects. Its scripts state dimensions directly. Given both, Qwen4 took Forma for 5 of 6
+objects.
+
+The checks see size, holes, closure and pieces, not placement. One Forma car had a wheel hanging under its middle, and
+one fan stood on a crossed base. There were 1 to 2 runs per cell.
+
+The first attempt ran from a systemd unit. There, Ubuntu's AppArmor rule against unprivileged user namespaces stopped
+bubblewrap, so Forma refused every call and the models fell back to Blender. Tools & setup now adds a profile for
+bubblewrap where that happens, and the trial marks such runs.
+
 ## One-prompt showcases (0.8.0 and 0.9.0)
 
 Three prompts that went around Reddit. Each was sent once to a private Studio, with no follow-up message:

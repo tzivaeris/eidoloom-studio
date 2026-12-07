@@ -137,10 +137,18 @@ def jail_works():
         bwrap = bwrap_path()
         try:
             with tempfile.TemporaryDirectory(prefix="studio-forma-") as work:
-                JAIL_OK["ok"] = bool(bwrap) and os.path.exists(bwrap) and subprocess.run(
-                    jail_argv(work) + [os.path.realpath(forma_binary()), "version"], capture_output=True, timeout=20).returncode == 0
-        except (OSError, subprocess.TimeoutExpired):
-            JAIL_OK["ok"] = False
+                if not (bwrap and os.path.exists(bwrap)):
+                    JAIL_OK.update(ok=False, why="bubblewrap is not installed here (sudo apt install bubblewrap)")
+                else:
+                    proc = subprocess.run(jail_argv(work) + [os.path.realpath(forma_binary()), "version"],
+                                          capture_output=True, text=True, timeout=20)
+                    JAIL_OK["ok"] = proc.returncode == 0
+                    err = (proc.stderr or "").strip().splitlines()[-1:] or [""]
+                    JAIL_OK["why"] = (f"bubblewrap may not run here ({err[0][:200]})" + (
+                        ": AppArmor stops its user namespaces; Account & settings → Tools & setup → 3D modelling (Forma) "
+                        "makes the root script that allows them" if "uid map" in err[0] or "Permission denied" in err[0] else ""))
+        except (OSError, subprocess.TimeoutExpired) as e:
+            JAIL_OK.update(ok=False, why=f"bubblewrap did not start ({e})")
     return JAIL_OK["ok"]
 
 
@@ -152,8 +160,8 @@ def jail(work, readable=None):
     if not jail_works():
         if os.environ.get("FORMA_ALLOW_UNJAILED") == "1":
             return []
-        raise Failure("Forma runs only inside bubblewrap, which is not installed here or may not run (sudo apt install "
-                      "bubblewrap). To run it without that wall anyway, an admin sets FORMA_ALLOW_UNJAILED=1 in the forma "
+        raise Failure("Forma runs only inside bubblewrap, and " + JAIL_OK.get("why", "bubblewrap may not run here") +
+                      ". To run it without that wall anyway, an admin sets FORMA_ALLOW_UNJAILED=1 in the forma "
                       "server's settings; then Forma still has no file access of its own, but runs with Studio's rights.")
     return jail_argv(work, readable)
 
