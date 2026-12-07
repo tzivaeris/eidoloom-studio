@@ -24,6 +24,18 @@ import time
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
+# Never expandable segments (2026-12-07): with PYTORCH_HIP_ALLOC_CONF=expandable_segments:True on this ROCm and PyTorch,
+# MOSS stops hearing the description after its first sound, and every later one of the same length comes out the same (24 of
+# a 35-file batch were two sounds copied; a bell and a drum gave one file). Taken out here before torch is imported, so an
+# older service file that still sets it cannot bring it back.
+for _name in ("PYTORCH_HIP_ALLOC_CONF", "PYTORCH_CUDA_ALLOC_CONF", "PYTORCH_ALLOC_CONF"):
+    _parts = [p for p in os.environ.get(_name, "").split(",") if p and not p.strip().startswith("expandable_segments")]
+    if _name in os.environ:
+        if _parts:
+            os.environ[_name] = ",".join(_parts)
+        else:
+            del os.environ[_name]
+
 PORT = int(os.environ.get("SOUND_PORT", "8190"))
 MODEL = os.path.expanduser(os.environ.get("SOUND_MODEL", "~/.local/opt/sound/models/MOSS-SoundEffect-v2.0"))
 IDLE_S = int(os.environ.get("SOUND_IDLE_S", "180"))
@@ -222,6 +234,25 @@ def run(job):
             state["last_used"] = time.time()
 
 
+def same_as_before(job, path):
+    """A sound identical, sample for sample, to the one before it made from another description means the model did not
+    hear the description: the job fails and says so rather than leave a copy that looks like a new sound (the safety net
+    for 2026-12-07's copies)."""
+    import hashlib
+    try:
+        with open(path, "rb") as fh:
+            digest = hashlib.sha256(fh.read()).hexdigest()
+    except OSError:
+        return
+    last = state.get("last_sound")
+    state["last_sound"] = (digest, job["prompt"], job["seconds"])
+    if not FAKE and last and last[0] == digest and last[1] != job["prompt"]:
+        os.remove(path)
+        drop_model()            # a fresh model for the next job
+        raise RuntimeError("the sound came out identical to the one before it, made from another description, so the model did "
+                           "not take the description in; nothing was kept. Try again: the engine reloads the model")
+
+
 def make(job):
     """Loads the model if needed, makes the sound and writes the file."""
     load(job)
@@ -230,6 +261,7 @@ def make(job):
     os.makedirs(os.path.dirname(job["out"]), exist_ok=True)
     wav = job["out"] if job["format"] == "wav" else job["out"] + ".tmp.wav"
     write_wav(wav, job)
+    same_as_before(job, wav)
     if job["format"] != "wav":
         done = subprocess.run(["ffmpeg", "-loglevel", "error", "-y", "-i", wav, "-codec:a", "libmp3lame", "-qscale:a", "2", job["out"]],
                               capture_output=True, text=True)

@@ -89,7 +89,11 @@ here, so the engine writes the WAV with soundfile and raises the peak to -1 dB (
 Without `MIOPEN_FIND_MODE=FAST` (in the service file) a new process spent ~100 s finding kernels before its first sound;
 with it, about 23 s for the first and 17-27 s for 5 s of sound at 100 steps (50 steps: 17 s). With everything on the card
 it reserved 19.6 GB; the engine now turns on DiffSynth's per-stage offloading (`SOUND_OFFLOAD`), which brings the peak to
-about 10.6-11.3 GB (expandable segments on), so it asks for 11 GB free (`SOUND_NEED_GB`). That does not fit the 9 GB the
+about 10.6-11.3 GB, so it asks for 11 GB free (`SOUND_NEED_GB`). **No `expandable_segments`** here either (2026-12-07):
+with it, MOSS stopped hearing the description after its first sound, so every later sound of the same length came out
+identical (24 of a 35-file batch for a game were two sounds copied). Without it the peak is the same (11.3 GB) and a sound
+is faster (17 s instead of 25 for 0.5 s at 100 steps). The engine takes the setting out itself before loading, and a sound
+identical to the one before it from another description fails rather than be kept. That does not fit the 9 GB the
 Graphics card setting's Tools ready leaves, so a batch of sounds unloads an idle Strata either way, and an out-of-memory
 error makes room and retries once (a Strata model's first click failed that way, with 6 GB as the old need).
 

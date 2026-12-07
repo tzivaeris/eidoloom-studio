@@ -11,7 +11,9 @@ Environment=HIP_VISIBLE_DEVICES=0 HF_HUB_OFFLINE=1 SOUND_PORT=8190 SOUND_IDLE_S=
 Environment=SOUND_OUT_ROOTS=%h/Projects SOUND_MODEL=%h/.local/opt/sound/models/MOSS-SoundEffect-v2.0
 Environment=MALLOC_MMAP_THRESHOLD_=65536 MALLOC_TRIM_THRESHOLD_=65536
 # A new process otherwise spends ~100 s searching for MIOpen kernels before its first sound (23 s with FAST).
-Environment=MIOPEN_FIND_MODE=FAST PYTORCH_HIP_ALLOC_CONF=expandable_segments:True PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True
+# No expandable_segments here: with it (ROCm 7.2) MOSS ignored the description after its first sound, so sounds of the
+# same length came out identical (2026-12-07); tools/sound_engine.py also takes it out itself.
+Environment=MIOPEN_FIND_MODE=FAST
 ExecStart=%h/.local/opt/sound/.venv/bin/python %h/Projects/Tools/StrataStudio/tools/sound_engine.py
 Restart=on-failure
 RestartSec=10

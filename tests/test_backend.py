@@ -3160,6 +3160,40 @@ def test_session_cache(c, projects, gw_port, cfg_path):
 
 def test_sounds(tmp):
     print("sound effects: tools/sound_engine.py (fake mode) and tools/sound_mcp.py")
+    # 2026-12-07: with expandable_segments MOSS ignored the description after its first sound and wrote copies
+    import importlib.util
+    saved = {k: os.environ.get(k) for k in ("PYTORCH_HIP_ALLOC_CONF", "PYTORCH_CUDA_ALLOC_CONF")}
+    os.environ["PYTORCH_HIP_ALLOC_CONF"] = "expandable_segments:True,garbage_collection_threshold:0.6"
+    os.environ["PYTORCH_CUDA_ALLOC_CONF"] = "expandable_segments:True"
+    try:
+        spec = importlib.util.spec_from_file_location("sound_engine_check", os.path.join(ROOT, "tools", "sound_engine.py"))
+        se = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(se)
+        check("the sound engine takes expandable segments out of PyTorch's settings before loading, keeping the rest",
+              os.environ.get("PYTORCH_HIP_ALLOC_CONF") == "garbage_collection_threshold:0.6" and "PYTORCH_CUDA_ALLOC_CONF" not in os.environ,
+              {k: os.environ.get(k) for k in saved})
+        se.FAKE, se.drop_model = False, lambda: None
+        same = os.path.join(tmp, "same")
+        os.makedirs(same)
+        for name in ("a.wav", "b.wav", "c.wav"):
+            open(os.path.join(same, name), "wb").write(b"RIFF same samples")
+        se.same_as_before({"prompt": "a bell", "seconds": 0.5}, os.path.join(same, "a.wav"))
+        try:
+            se.same_as_before({"prompt": "a drum", "seconds": 0.5}, os.path.join(same, "b.wav"))
+            caught = False
+        except RuntimeError as exc:
+            caught = "identical to the one before" in str(exc)
+        se.state["last_sound"] = None
+        se.same_as_before({"prompt": "a bell", "seconds": 0.5}, os.path.join(same, "c.wav"))
+        se.same_as_before({"prompt": "a bell", "seconds": 0.5}, os.path.join(same, "c.wav"))
+        check("a sound identical to the one before, from another description, fails and is not kept; the same description may repeat",
+              caught and not os.path.exists(os.path.join(same, "b.wav")) and os.path.exists(os.path.join(same, "c.wav")))
+    finally:
+        for k, v in saved.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
     if not shutil.which("ffmpeg"):
         check("ffmpeg is installed for the sound tests", False, "sudo apt install ffmpeg")
         return
