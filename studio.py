@@ -10510,11 +10510,13 @@ def run_in_copy(run, command, script, flag, why=None):
     copy = "/tmp/studio-copy-" + secrets.token_hex(6)
     setup = (f"mkdir -p {copy} && tar --exclude=./node_modules --exclude=./.git --exclude=./.venv --exclude=./venv "
              f"--exclude=./.strata-studio -cf - . | tar -xf - -C {copy} && touch {copy}/.studio-stamp && cd {copy} || exit 97\n")
+    if os.environ.get("STUDIO_FAULT") == "copy_fail":
+        setup = "exit 97\n"            # tests of `executed`: the copy could not be made, so the command never started
     place = tests_place(run) if why else None
     if place == "jail":
         project = os.path.realpath(run.ws["path"])
         inner = (" ".join(shlex.quote(a) for a in tests_jail(project, copy)) + ' --setenv STUDIO_RUN "$STUDIO_RUN"'
-                 ' --setenv STUDIO_OP_ID "${STUDIO_OP_ID:-}" bash -c ' + shlex.quote(command))
+                 ' --setenv STUDIO_OP_ID "${STUDIO_OP_ID:-}" --setenv STUDIO_START_MARK "${STUDIO_START_MARK:-}" bash -c ' + shlex.quote(command))
         ok, summary, text = run_command(run, setup + inner)
     else:
         ok, summary, text = run_command(run, setup + into_copy(run, command, copy))
@@ -10534,9 +10536,38 @@ def executed_fields(run, name):
     of the full benchmark, 2026-12-07: "exit …" in a summary was the only sign). Other tools carry nothing."""
     if name != "run":
         return {}
-    where = getattr(run, "cmd_executed", None)
-    run.cmd_executed = None
+    where = getattr(run, "cmd_executed", None) if getattr(run, "cmd_started", False) else None
+    run.cmd_executed, run.cmd_started = None, False
     return {"executed": bool(where), "executed_where": where}
+
+
+def start_prefix(run):
+    """What a model's command starts with, so its process proves it started (the user's review of 2026-12-07: `executed`
+    must not read true when no process was made). It prints a random mark the shell reaches only once it runs the command:
+    not when the process cannot be made, `docker exec` finds no container, the computer's helper is gone, or the dry-run
+    copy could not be made. take_start removes the mark from the output."""
+    run.start_mark = "__studio_start_" + secrets.token_hex(6)
+    run.cmd_started = False
+    h = HELPERS.get(run.ws["helper"]) if run.ws.get("helper") else None
+    return START_PREFIXES[1] if h and h.get("shell") != "bash" else START_PREFIXES[0]
+
+
+START_PREFIXES = ('printf "%s\\n" "$STUDIO_START_MARK"; ', "Write-Output $env:STUDIO_START_MARK; ")
+
+
+def unstarted(command):
+    """The command as the model wrote it, without start_prefix: what a hidden pipe failure is named from."""
+    return next((command[len(p):] for p in START_PREFIXES if command.startswith(p)), command)
+
+
+def take_start(run, text):
+    mark = getattr(run, "start_mark", None)
+    if mark and mark in text:
+        run.cmd_started = True
+        at = text.find(mark)
+        end = text.find("\n", at)
+        text = text[:at] + (text[end + 1:] if end >= 0 else "")
+    return text
 
 
 def tool_run(run, args):
@@ -10561,7 +10592,10 @@ def tool_run(run, args):
                 if decision != "accept":
                     return False, "Command skipped", "The user did not allow running the tests." + (f" Note: {note}" if note else "")
             run.cmd_executed = "copy"
-            return run_in_copy(run, command, "the tests", "", why=TESTS_COPY_STATUS)
+            try:
+                return run_in_copy(run, start_prefix(run) + command, "the tests", "", why=TESTS_COPY_STATUS)
+            finally:
+                run.start_mark = None
     if run.plan_mode and not looking(run, command, tests=not run.ws.get("helper")):
         decision, note = run.ask(kind="command", command=command, plan=True)
         if decision != "accept":
@@ -10619,7 +10653,11 @@ def tool_run(run, args):
     edits_before = None if real else command_edits_before(run, command)
     # the command starts here, and only here: every way it can be held or refused returned above (the result's `executed`)
     run.cmd_executed = "copy" if real else "here"
-    result = run_in_copy(run, command, *real) if real else run_online_if_allowed(run, command)
+    started = start_prefix(run) + command
+    try:
+        result = run_in_copy(run, started, *real) if real else run_online_if_allowed(run, started)
+    finally:
+        run.start_mark = None
     if watched and (notes := check_rejected_after(run, watched)):
         ok, summary, text = result
         result = ok, summary, text + "\n" + "\n".join(notes)
@@ -10929,9 +10967,13 @@ def hidden_failure(command, statuses):
 
 def run_command(run, command, extra_env=None):
     if run.ws.get("helper"):
-        return helper_run(run, command, {**({"STUDIO_OP_ID": run.op_now} if getattr(run, "op_now", "") else {}), **(extra_env or {})})
+        return helper_run(run, command, {**({"STUDIO_OP_ID": run.op_now} if getattr(run, "op_now", "") else {}),
+                                         **({"STUDIO_START_MARK": run.start_mark} if getattr(run, "start_mark", None) else {}), **(extra_env or {})})
     timeout = APP.cfg["command_timeout_s"]
-    extra_env = {**({"STUDIO_OP_ID": run.op_now} if getattr(run, "op_now", "") else {}), **(extra_env or {})}
+    extra_env = {**({"STUDIO_OP_ID": run.op_now} if getattr(run, "op_now", "") else {}),
+                 **({"STUDIO_START_MARK": run.start_mark} if getattr(run, "start_mark", None) else {}), **(extra_env or {})}
+    if os.environ.get("STUDIO_FAULT") == "spawn_fail" and getattr(run, "start_mark", None):
+        raise OSError("fault injection: the command's process could not be made")      # tests of `executed`
     mark = "__studio_pipe_" + secrets.token_hex(6)
     # The command travels in a variable, not on bash's command line, so `pkill -f <part of the command>` cannot kill
     # the shell running it, which every model tried at least once.
@@ -10957,7 +10999,7 @@ def run_command(run, command, extra_env=None):
                     docker("restart", "-t", "0", sandbox_name(run.ws))
                 output, _ = proc.communicate()
                 break
-    return command_result(command, proc.returncode, output.decode("utf-8", errors="replace"), mark, note)
+    return command_result(unstarted(command), proc.returncode, take_start(run, output.decode("utf-8", errors="replace")), mark, note)
 
 
 def command_result(command, code, text, mark, note=""):
@@ -19073,7 +19115,7 @@ def helper_run(run, command, extra_env):
         return False, "stopped" if stopped else "no answer", ("exit code -1\n[stopped by the user]" if stopped else
                                                               f"exit code -1\n[the computer \"{h['machine']}\" did not answer in time]")
     note = "\n[timed out after %ss and killed]" % timeout if result.get("timed_out") else ""
-    return command_result(command, to_int(result.get("code"), -1), str(result.get("output") or ""), mark, note)
+    return command_result(unstarted(command), to_int(result.get("code"), -1), take_start(run, str(result.get("output") or "")), mark, note)
 
 
 class HelperTerminal:

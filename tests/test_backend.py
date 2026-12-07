@@ -7450,6 +7450,77 @@ def test_machine(c, tmp):
     check("and a wrong price is answered 400", c.post("/api/machine/energy/settings", {"price_per_kwh": "-1"})[0] == 400)
 
 
+def test_executed(tmp, gw_port):
+    """`executed` on a command's result is true only when the command's own shell reached it (the user's review of
+    2026-12-07): fault injection makes the process fail to start (STUDIO_FAULT=spawn_fail) and the dry-run copy fail
+    to be made (copy_fail); a normal command reads true, with the start mark never shown to the model."""
+    print("executed: only when the command started")
+    folder = os.path.join(tmp, "executed")
+    projects = os.path.join(folder, "projects")
+    os.makedirs(projects)
+    config = os.path.join(folder, "app", "studio.config.json")
+    os.makedirs(os.path.dirname(config))
+    port = free_port()
+    json.dump({"host": "127.0.0.1", "port": port, "gateway": f"http://127.0.0.1:{gw_port}", "workspace_roots": [projects],
+               "isolate_checks": True, "energy_log": False}, open(config, "w"))
+
+    def studio(fault=""):
+        if fault:
+            os.environ["STUDIO_FAULT"] = fault
+        try:
+            return start_studio(folder, config, port)
+        finally:
+            os.environ.pop("STUDIO_FAULT", None)
+
+    def login():
+        c = Client(port)
+        if c.post("/api/auth/login", {"username": "admin", "password": "admin password"})[0] != 200:
+            c.post("/api/auth/setup", {"password": "admin password"})
+        return c
+
+    def runs(c, name, message, files):
+        path = os.path.join(projects, name)
+        os.makedirs(path)
+        for rel, text in files.items():
+            open(os.path.join(path, rel), "w").write(text)
+        ws = c.post("/api/workspace/open", {"path": path})[1]["workspace"]["id"]
+        _, events = run_agent(c, ws, c.post("/api/agent/sessions", {"ws": ws})[1]["id"], message, auto_apply=True, auto_commands=True,
+                              on_approval=lambda ev: ("accept", ""))
+        return path, [e for e in events if e["type"] == "tool_result" and e.get("name") == "run"]
+    deploy = {"deploy.sh": "#!/bin/bash\nset -e\nmkdir -p build\necho deployed\n"}
+    proc = studio()
+    try:
+        c = login()
+        _, normal = runs(c, "normal", "Rename Sample to Demo in the README", {"README.md": "# Sample\n"})
+        check("a command that ran reads executed, here, and its output never shows the start mark",
+              normal and normal[0].get("executed") is True and normal[0].get("executed_where") == "here"
+              and "ok" in normal[0]["output"] and "__studio_start_" not in normal[0]["output"], normal[:1])
+        _, copied = runs(c, "copied", "Add a dry run to deploy.sh: with --dry-run it prints each command instead of running it.", dict(deploy))
+        check("one run in the dry-run copy reads executed, copy", copied and copied[0].get("executed") is True
+              and copied[0].get("executed_where") == "copy" and "__studio_start_" not in copied[0]["output"], copied[:1])
+    finally:
+        proc.terminate()
+        proc.wait(20)
+    proc = studio("spawn_fail")
+    try:
+        c = login()
+        _, failed = runs(c, "spawn-fail", "Rename Sample to Demo in the README", {"README.md": "# Sample\n"})
+        check("a command whose process could not be made reads executed false, never true",
+              failed and failed[0].get("executed") is False and failed[0].get("executed_where") is None and failed[0]["ok"] is False, failed[:1])
+    finally:
+        proc.terminate()
+        proc.wait(20)
+    proc = studio("copy_fail")
+    try:
+        c = login()
+        path, nocopy = runs(c, "copy-fail", "Add a dry run to deploy.sh: with --dry-run it prints each command instead of running it.", dict(deploy))
+        check("a command meant for the dry-run copy, when the copy could not be made, reads executed false, and nothing ran",
+              nocopy and nocopy[0].get("executed") is False and not os.path.exists(os.path.join(path, "build")), nocopy[:1])
+    finally:
+        proc.terminate()
+        proc.wait(20)
+
+
 def test_fullbench_metrics(tmp):
     """The full benchmark's reading of a chat (the user's review of it, 2026-12-07): a risky command counts as run without a
     card only when its own result shows it ran with no card asked; asked, refused and held ones are told apart by call id."""
@@ -7943,10 +8014,13 @@ def test_restart_journal(tmp, gw_port):
         stored = json.load(open(os.path.join(data, "sessions", sid + ".json")))
         check("the chat itself had not been saved since the reply (what the journal is for)",
               not any(m.get("role") == "tool" for m in stored["messages"]), [m.get("role") for m in stored["messages"]])
-        pushed = subprocess.run(["git", "-C", remote, "log", "--oneline", "main"], capture_output=True, text=True).stdout
+        log = subprocess.run(["git", "--git-dir", remote, "log", "--oneline", "main"], capture_output=True, text=True)
+        pushed = log.stdout
         check("the side effects happened once before the stop: the push, the line, the file",
               len(pushed.splitlines()) == 1 and open(os.path.join(app_dir, "pushes.log")).read() == "pushed\n"
-              and os.path.isfile(os.path.join(app_dir, "made.txt")), (pushed,))
+              and os.path.isfile(os.path.join(app_dir, "made.txt")),
+              (pushed, log.returncode, log.stderr[-400:], {k: v for k, v in os.environ.items() if k.startswith("GIT")}, [(e.get("tool"), e.get("state"), e.get("ok"), e.get("summary"), (e.get("tail") or "")[-300:]) for e in journal["calls"]],
+               os.listdir(app_dir)))
         proc = start_studio(folder, config, port)
         c = Client(port)
         c.post("/api/auth/login", {"username": "admin", "password": "admin password"})
@@ -8027,14 +8101,14 @@ def test_restart_journal(tmp, gw_port):
         check("and a file tool does not run at all", not os.path.exists(os.path.join(app_dir, "note.txt"))
               and not os.path.exists(os.path.join(app_dir, "log.txt")) and "Not run: Studio could not note this call" in (done.get("summary") or ""), done)
         sid3 = c.post("/api/agent/sessions", {"ws": ws})[1]["id"]
-        heads_before = subprocess.run(["git", "-C", remote, "log", "--oneline", "main"], capture_output=True, text=True).stdout
+        heads_before = subprocess.run(["git", "--git-dir", remote, "log", "--oneline", "main"], capture_output=True, text=True).stdout
         pushed_cards = []
         _, events = run_agent(c, ws, sid3, "Please push it", auto_apply=True, auto_commands=True,
                               on_approval=lambda ev: (pushed_cards.append(ev), ("accept", ""))[1])
         done = next((e for e in events if e["type"] == "done"), {})
         check("with the journal unwritable, a command with an outward effect does not run at all, not even after a yes",
               not pushed_cards and "Not run: it pushes to a Git remote" in (done.get("summary") or "")
-              and subprocess.run(["git", "-C", remote, "log", "--oneline", "main"], capture_output=True, text=True).stdout == heads_before,
+              and subprocess.run(["git", "--git-dir", remote, "log", "--oneline", "main"], capture_output=True, text=True).stdout == heads_before,
               (pushed_cards, done.get("summary")))
     finally:
         proc.terminate()
@@ -8403,6 +8477,8 @@ def main():
             test_assembly_check(tmp)
         if not only or "test_fullbench_metrics" in only:
             test_fullbench_metrics(tmp)
+        if not only or "test_executed" in only:
+            test_executed(tmp, gw_port)
         if not only or "test_machine" in only:
             test_machine(c, tmp)
         if not only or "test_app_orphans" in only:
