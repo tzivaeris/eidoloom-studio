@@ -4,7 +4,7 @@ brief's style line and its "Create" text, the result is cut to the brief's lengt
 as mono 44.1 kHz 16-bit WAV. Every checkpoint is loaded with weights_only=True (pickled files: never run their code).
 Run with AudioFly's own Python (its venv borrows ComfyUI's ROCm PyTorch; xformers is a stand-in on PyTorch's attention):
 
-    ~/.local/opt/audiofly/.venv/bin/python -I sandbox/audiofly_trial.py TRIAL_DIR [--steps 100]
+    ~/.local/opt/audiofly/.venv/bin/python -I sandbox/audiofly_trial.py TRIAL_DIR [--steps 100] [--oneshot]
 """
 import argparse
 import functools
@@ -31,6 +31,9 @@ def main():
     p.add_argument("trial")
     p.add_argument("--steps", type=int, default=100)
     p.add_argument("--cfg", type=float, default=3.5)
+    p.add_argument("--oneshot", action="store_true",
+                   help="prompt each sound as one sound followed by silence, without the style line, and cut around its loudest "
+                        "event (AudioFly always makes 10 s; with the style line it made a scene that filled them)")
     a = p.parse_args()
     trial = os.path.abspath(a.trial)
     out = os.path.join(trial, "work", "sfx", "out")
@@ -56,7 +59,7 @@ def main():
     rate = 44100
     made = []
     for name, target, create in rows:
-        prompt = f"{create} {style}".strip()
+        prompt = f"{create} Only this one sound, then silence." if a.oneshot else f"{create} {style}".strip()
         torch.manual_seed(7)
         t = time.time()
         tmp = os.path.join(trial, "work", "af_raw")
@@ -68,7 +71,18 @@ def main():
         if sr != rate:
             idx = np.arange(0, len(wav) * rate / sr) * sr / rate
             wav = np.interp(idx, np.arange(len(wav)), wav)
-        start = int(np.argmax(np.abs(wav) > 10 ** (-40 / 20) * max(np.abs(wav).max(), 1e-9)))   # from its first sound
+        if a.oneshot:      # the loudest event: back from its peak to where it rises out of the quiet before it
+            hop = int(0.01 * rate)
+            env = np.array([np.sqrt(np.mean(wav[i:i + hop] ** 2)) for i in range(0, len(wav) - hop, hop)])
+            top = int(np.argmax(env))
+            floor = env[top] * 10 ** (-30 / 20)
+            onset = top
+            while onset > 0 and env[onset - 1] > floor:
+                onset -= 1
+            seg = wav[onset * hop:(top + 1) * hop]
+            start = onset * hop + int(np.argmax(np.abs(seg) > 10 ** (-40 / 20) * max(np.abs(wav).max(), 1e-9)))
+        else:
+            start = int(np.argmax(np.abs(wav) > 10 ** (-40 / 20) * max(np.abs(wav).max(), 1e-9)))   # from its first sound
         n = int(round(target * rate))
         cut = wav[start:start + n]
         cut = np.pad(cut, (0, max(0, n - len(cut))))
@@ -82,7 +96,7 @@ def main():
         soundfile.write(os.path.join(out, name + ".wav"), cut, rate, subtype="PCM_16")
         made.append({"name": name, "seconds": round(time.time() - t, 1)})
         print(f"{name}: {made[-1]['seconds']} s", flush=True)
-    json.dump({"model": "AudioFly (direct, no agent)", "reason": "made", "minutes": round((time.time() - t0) / 60, 1),
+    json.dump({"model": "AudioFly (direct, no agent" + (", one sound then silence" if a.oneshot else "") + ")", "reason": "made", "minutes": round((time.time() - t0) / 60, 1),
                "load_s": round(load_s), "steps": a.steps, "per_sound": made, "tools": {"audiofly": len(made)}},
               open(os.path.join(trial, "result.json"), "w"), indent=1)
 
