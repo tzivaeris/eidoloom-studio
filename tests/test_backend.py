@@ -3188,6 +3188,14 @@ def test_sounds(tmp):
         se.same_as_before({"prompt": "a bell", "seconds": 0.5}, os.path.join(same, "c.wav"))
         check("a sound identical to the one before, from another description, fails and is not kept; the same description may repeat",
               caught and not os.path.exists(os.path.join(same, "b.wav")) and os.path.exists(os.path.join(same, "c.wav")))
+        # the same day: Swift 1.5 sent 15 and 13 sounds a call, and "sounds must be a list of 1 to 12" made it guess each time
+        spec2 = importlib.util.spec_from_file_location("sound_mcp_check", os.path.join(ROOT, "tools", "sound_mcp.py"))
+        sm2 = importlib.util.module_from_spec(spec2)
+        spec2.loader.exec_module(sm2)
+        said, is_error = sm2.make_sounds({"sounds": [{"description": f"tick {n}", "path": f"/tmp/x{n}.wav"} for n in range(15)]})
+        check("too many sounds in one call: nothing is made, and the answer says how many and how to split them",
+              is_error and "you sent 15" in said and "first 12" in said and "other 3" in said
+              and "at most 12" in sm2.TOOLS[0]["description"] and sm2.TOOLS[0]["inputSchema"]["properties"]["sounds"]["maxItems"] == 12, said)
     finally:
         for k, v in saved.items():
             if v is None:

@@ -21,15 +21,16 @@ TOOLS = [
                     "stings, up to 30 seconds. Describe the sound in English, concretely, e.g. \"small waves lapping on a pebble "
                     "beach, gulls far away\" or \"a soft wooden click, like a toy block\". For songs or background music use "
                     "generate_music instead. Each sound takes about 30 s, and a call may first unload the chat model to make room on "
-                    "the graphics card, which then has to load again: so when you need several sounds, make them in ONE call "
-                    "with `sounds` (a list), never one call per sound.",
+                    "the graphics card, which then has to load again: so when you need several sounds, make them with `sounds` "
+                    "(a list) in as few calls as you can, never one call per sound: at most 12 sounds a call, so 15 sounds are "
+                    "two calls (12, then 3).",
      "inputSchema": {"type": "object", "properties": {
          "description": {"type": "string", "description": "The sound, in English, concretely"},
          "seconds": {"type": "number", "description": "0.5 to 30; default 5"},
          "path": {"type": "string", "description": "Full path of the file to write, ending in .mp3 or .wav, inside the project"},
          "steps": {"type": "integer", "description": "10-200 solver steps; default 100 (fewer is faster and rougher)"},
-         "sounds": {"type": "array", "description": "Several sounds in one call, made one after another without unloading: each "
-                    "{description, path, seconds?, steps?}. Use instead of description and path.",
+         "sounds": {"type": "array", "maxItems": 12, "description": "Several sounds in one call (at most 12), made one after another without "
+                    "unloading: each {description, path, seconds?, steps?}. Use instead of description and path.",
                     "items": {"type": "object", "properties": {"description": {"type": "string"}, "path": {"type": "string"},
                                                                  "seconds": {"type": "number"}, "steps": {"type": "integer"}},
                               "required": ["description", "path"]}}}}},
@@ -62,7 +63,12 @@ def make_sounds(args, token=None):
     batch = args.get("sounds")
     if batch is None:
         return make_sound(args, token)
-    if not isinstance(batch, list) or not batch or len(batch) > MAX_BATCH or not all(isinstance(b, dict) for b in batch):
+    if isinstance(batch, list) and len(batch) > MAX_BATCH and all(isinstance(b, dict) for b in batch):
+        # say how many and what to do (2026-12-07: Swift 1.5 sent 15 and 13, and the bare rule made it guess every time)
+        rest = len(batch) - MAX_BATCH
+        return (f"Error: nothing was made: you sent {len(batch)} sounds, and one call takes at most {MAX_BATCH}. Send the first "
+                f"{MAX_BATCH} now and the other {rest} in a second call" + (" (and so on)" if rest > MAX_BATCH else "") + "."), True
+    if not isinstance(batch, list) or not batch or not all(isinstance(b, dict) for b in batch):
         return f"Error: sounds must be a list of 1 to {MAX_BATCH} objects with description and path.", True
     jobs = []
     for n, item in enumerate(batch, 1):
