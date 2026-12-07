@@ -3772,6 +3772,15 @@ def test_attachments_and_scripts(c, projects, st_port, gw_port, cfg_path):
     check("the text file goes in as text, the picture beside the chat", isinstance(message["content"], str) and "remember the pelican" in message["content"]
           and "Attached file notes.md" in message["content"] and "base64" not in json.dumps(saved), message)
     check("the language is still read from the typed words", sm.typed_part(message["content"]) == "hello, what is in this picture?")
+    status, att = c.get(f"/api/agent/attached?id={session}&n=0&name=notes.md")[:2]
+    check("the attached file's name opens its text, read back from the chat", status == 200 and att.get("text") == "# Notes\nremember the pelican", att)
+    check("only for a file that message had", c.get(f"/api/agent/attached?id={session}&n=0&name=other.md")[0] == 404
+          and c.get(f"/api/agent/attached?id={session}&n=5&name=notes.md")[0] == 404)
+    check("and only to the chat's owner", Client(st_port).get(f"/api/agent/attached?id={session}&n=0&name=notes.md")[0] == 401)
+    two = {"role": "user", "content": "Attached file a.md:\n```\nfirst\n```\n\nAttached file b.py:\n```\nx = '```'\n```\n\n" + sm.USER_EXTRAS_END + "look"}
+    fake = {"events": [{"type": "user"}], "messages": [two]}
+    check("several files in one message come apart, fences inside kept", sm.attached_text(fake, 0, "a.md") == "first" and sm.attached_text(fake, 0, "b.py") == "x = '```'",
+          [sm.attached_text(fake, 0, "a.md"), sm.attached_text(fake, 0, "b.py")])
     pic = user["images"][0]["id"]
     status, image, resp = c.get(f"/api/agent/attachment?session={session}&id={pic}")
     check("the picture can be shown again", status == 200 and resp.getheader("Content-Type") == "image/png" and image[:4] == b"\x89PNG")

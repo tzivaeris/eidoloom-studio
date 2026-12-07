@@ -2480,3 +2480,8 @@ html.phone .msrv-form { grid-template-columns: 1fr; }
   .mc-body { padding: 10px; }
 }
 .phone .dialog.mc { width: calc(100vw - 16px); max-height: 92dvh; }
+/* A file attached to a message, opened from its name (showAttached) */
+.att-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; padding: 8px 14px; border-bottom: 1px solid var(--border); font-size: 13px; }
+.att-bar .btn { margin-left: auto; }
+.att-wrap { overflow: auto; flex: 1; min-height: 0; box-sizing: border-box; }
+.att-pre { margin: 0; padding: 14px 16px 40px; font: 13px/1.55 var(--mono, ui-monospace, monospace); white-space: pre-wrap; overflow-wrap: anywhere; }

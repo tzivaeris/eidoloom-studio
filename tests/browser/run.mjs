@@ -1234,6 +1234,10 @@ z.close()`, docx]);
     await page.waitForFunction(() => document.querySelector('#attach-row').classList.contains('hidden'), null, { timeout: 10000 });
     check('it is sent with the message and named in it', (await page.locator('.m-user').last().innerText()).includes('letter.docx'), await page.locator('.m-user').last().innerText());
     await page.waitForSelector('.m-done', { timeout: 15000 });
+    await page.locator('.m-user').last().locator('.ctx-note .saved-link:has-text("letter.docx")').click();
+    const attTab = await page.waitForSelector('#pane-preview .att-wrap:has-text("Αγαπητοί γονείς")', { timeout: 5000 }).then(() => true).catch(() => false);
+    check('the attached file\'s name opens it as it was attached, read only', attTab && await page.locator('.tab:has-text("letter.docx")').count() === 1, await page.locator('#pane-preview').innerText().catch(() => ''));
+    await page.locator('.tab:has-text("letter.docx") .t-close, .tab:has-text("letter.docx") .close').first().click().catch(() => {});
     const bigXlsx = path.join(os.tmpdir(), `contacts-${Date.now()}.xlsx`);
     execFileSync('python3', ['-c', `import zipfile,sys
 ns='xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"'

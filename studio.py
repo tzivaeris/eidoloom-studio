@@ -7812,6 +7812,40 @@ def agent_session_trajectory(req):
     return session_trajectory(load_session(req, req.arg("id")))
 
 
+def attached_text(session, n, name):
+    """The text of a file attached to the user's n-th message (0-based), as it went to the model ("Attached file NAME:"
+    and a fenced block, before USER_EXTRAS_END), or None when the chat no longer has it (summarized, or an older chat)."""
+    points = user_points(session) or []
+    if type(n) is not int or not 0 <= n < len(points):
+        return None
+    content = (session.get("messages") or [])[points[n][1]].get("content")
+    if not isinstance(content, str) or USER_EXTRAS_END not in content:
+        return None
+    extras = content.split(USER_EXTRAS_END, 1)[0]
+    head = f"Attached file {name}:\n```\n"
+    at = extras.find(head)
+    if at < 0:
+        return None
+    body = extras[at + len(head):]
+    end = body.find("\n```\n\nAttached file ")      # the next attached file, else the end of the attached part
+    body = body[:end] if end >= 0 else body.rstrip("\n")
+    return body[:-3].rstrip("\n") if body.endswith("```") else body
+
+
+@route("GET", "/api/agent/attached")
+def agent_attached(req):
+    """A file the user attached to a message, read back from the chat (it may not be in the project)."""
+    session = load_session(req, req.arg("id"))
+    try:
+        n = int(req.arg("n"))
+    except (TypeError, ValueError):
+        raise ApiError(400, "n must be the message's number")
+    text = attached_text(session, n, req.arg("name") or "")
+    if text is None:
+        raise ApiError(404, "The chat no longer has this file's text (it was summarized, or the chat is older).")
+    return {"name": req.arg("name"), "text": text}
+
+
 @route("POST", "/api/agent/session/settings")
 def agent_session_settings(req):
     """A chat's own settings: reasoning effort (none to xhigh, or "" for the gateway's default)."""

@@ -5484,6 +5484,7 @@ async function activateTab(t) {
   else if (t.kind === 'image') showImage(t);
   else if (t.kind === 'comfy') showComfy(t);
   else if (t.kind === 'trace') showTrace(t);
+  else if (t.kind === 'attached') showAttached(t);
   updateStatusPos(); updateCtxLabel(); saveTabs();
 }
 
@@ -5851,7 +5852,7 @@ function imageViewer(t, src, name, label, extra = []) {
 
 function diffTabFor(approvalId) { return S.tabs.find(x => x.kind === 'diff' && x.approvalId === approvalId); }
 
-function tabLabel(t) { return t.kind === 'diff' ? 'Proposed: ' + basename(t.path) : t.kind === 'browser' ? 'Browser' : t.kind === 'live' ? `Live :${t.port}` : t.kind === 'image' || t.kind === 'comfy' || t.kind === 'trace' ? t.name : basename(t.path); }
+function tabLabel(t) { return t.kind === 'diff' ? 'Proposed: ' + basename(t.path) : t.kind === 'browser' ? 'Browser' : t.kind === 'live' ? `Live :${t.port}` : t.kind === 'image' || t.kind === 'comfy' || t.kind === 'trace' || t.kind === 'attached' ? t.name : basename(t.path); }
 function renderTabs() {
   const box = $('#tabs'); box.replaceChildren();
   const counts = {}; for (const t of S.tabs) counts[tabLabel(t)] = (counts[tabLabel(t)] || 0) + 1;
@@ -5864,7 +5865,7 @@ function renderTabs() {
       class: 'tab' + (t === S.active ? ' active' : '') + (t.dirty ? ' dirty' : '') + (t.kind === 'diff' ? ' diff' : ''), role: 'tab', title: t.kind === 'diff' ? 'Proposed change: ' + t.path : t.kind === 'live' ? `Server on port ${t.port}, inside Studio` : t.path,
       onclick: () => { if (n._dragged) return; if (S.active !== t) activateTab(t); else if (t.model && E.ed) E.ed.focus(); },
       onauxclick: e => { if (e.button === 1) { e.preventDefault(); closeTab(t); } },
-    }, el('span', { class: 't-ico', html: t.kind === 'diff' ? ico('diff', 14, 'style="color:#e2b04a"') : t.kind === 'live' ? ico('globe', 14, 'style="color:var(--plan)"') : t.kind === 'browser' ? ico('globe', 14, 'style="color:var(--srv-browser)"') : t.kind === 'image' ? ico('image', 14, 'style="color:var(--plan)"') : t.kind === 'comfy' ? ico('layers', 14, 'style="color:var(--plan)"') : t.kind === 'trace' ? ico('gauge', 14, 'style="color:var(--plan)"') : fileIco(t.path, 14) }), lab, close);
+    }, el('span', { class: 't-ico', html: t.kind === 'diff' ? ico('diff', 14, 'style="color:#e2b04a"') : t.kind === 'live' ? ico('globe', 14, 'style="color:var(--plan)"') : t.kind === 'browser' ? ico('globe', 14, 'style="color:var(--srv-browser)"') : t.kind === 'image' ? ico('image', 14, 'style="color:var(--plan)"') : t.kind === 'comfy' ? ico('layers', 14, 'style="color:var(--plan)"') : t.kind === 'trace' ? ico('gauge', 14, 'style="color:var(--plan)"') : t.kind === 'attached' ? ico('paperclip', 14, 'style="color:var(--plan)"') : fileIco(t.path, 14) }), lab, close);
     t.tabEl = n; box.append(n); tabDrag(n, t);
     if (t === S.active) setTimeout(() => n.scrollIntoView({ block: 'nearest', inline: 'nearest' }), 0);
   }
@@ -5986,7 +5987,7 @@ async function closeTab(t, { force = false } = {}) {
   const i = S.tabs.indexOf(t); if (i < 0) return true;
   S.tabs.splice(i, 1);
   if (t.origModel && E.diffEd) { try { E.diffEd.setModel(null); } catch { /* ignore */ } }
-  if (t.kind === 'live' || t.kind === 'image' || t.kind === 'comfy' || t.kind === 'browser' || t.kind === 'trace') $('#pane-preview').replaceChildren();      // the page stops running with its tab
+  if (t.kind === 'live' || t.kind === 'image' || t.kind === 'comfy' || t.kind === 'browser' || t.kind === 'trace' || t.kind === 'attached') $('#pane-preview').replaceChildren();      // the page stops running with its tab
   if (t.kind === 'browser') { t.closed = true; if (t.held) POST('/api/browser/hold', { hold: false }).catch(() => {}); }
   if (t.kind === 'comfy') clearTimeout(t.timer);
   if (t.tl) clearTimeout(t.tl.timer);
@@ -6748,11 +6749,39 @@ function savedGroups(paths) {
 function savedLink(path, text) {
   return el('button', { class: 'saved-link', text, title: 'Open ' + path, onclick: e => { e.stopPropagation(); openFile(path); } });
 }
+function openAttached(node, name) {
+  const n = userIndex(node);
+  if (n < 0 || !A.session) return;
+  showSection('editor');
+  let t = S.tabs.find(x => x.kind === 'attached' && x.session === A.session && x.n === n && x.name === name);
+  if (!t) { t = { id: E.nextId++, kind: 'attached', session: A.session, n, name, path: `attached:${A.session}:${n}:${name}` }; S.tabs.push(t); }
+  activateTab(t);
+}
+// A file attached to a message (GET /api/agent/attached): Markdown as a document, other text as it is. Read only.
+async function showAttached(t) {
+  const pane = $('#pane-preview'); showPane('preview');
+  if (t.text == null) {
+    pane.replaceChildren(el('div', { class: 'att-wrap' }, skeleton(4)));
+    try { t.text = (await GET('/api/agent/attached' + qs({ id: t.session, n: t.n, name: t.name }))).text; }
+    catch (e) { pane.replaceChildren(el('div', { class: 'att-wrap' }, el('p', { class: 'err-text', text: e.message }))); return; }
+    if (S.active !== t) return;
+  }
+  const md = /\.(md|markdown|mdx)$/i.test(t.name);
+  let body;
+  if (md) body = el('article', { class: 'm-asst md-doc', html: mdToHtml(t.text) });
+  else body = el('pre', { class: 'att-pre', text: t.text });
+  const copy = el('button', { class: 'btn sm', text: 'Copy', onclick: async () => { await Promise.race([copyText(t.text), sleep(800)]); toast('Copied', 'ok'); } });
+  pane.replaceChildren(el('div', { class: 'att-bar' }, el('b', { text: t.name }), el('span', { class: 'muted', text: ' · attached to a message, not in the project' }), copy),
+    el('div', { class: 'att-wrap' }, body));
+  if (md) renderMath(body);
+}
 function addUser(text, ctx, att = {}, guided = false) {
   const b = el('div', { class: 'm-user' }, text);
   if (ctx && ctx.path) b.append(el('span', { class: 'ctx-note', text: '📎 ' + ctx.path + (ctx.selection ? ` (lines ${ctx.selection.start_line}–${ctx.selection.end_line})` : '') }));
   if (att.images?.length) b.append(el('div', { class: 'user-pics' }, ...att.images.map(p => el('img', { src: p.src, alt: p.name, title: p.name, 'data-name': p.name, loading: 'lazy' }))));
-  if (att.files?.length) b.append(el('span', { class: 'ctx-note', text: '📄 ' + att.files.join(', ') }));
+  // A file attached from this computer is not in the project: its name opens the text the model got, kept in the chat.
+  if (att.files?.length) b.append(el('span', { class: 'ctx-note' }, '📄 ', ...att.files.flatMap((name, i) => [i ? ', ' : '',
+    el('button', { class: 'saved-link', text: name, title: 'Open ' + name + ' as it was attached', onclick: e => { e.stopPropagation(); openAttached(b, name); } })])));
   if (guided) { b.classList.add('guided'); b.prepend(el('span', { class: 'guide-tag', text: 'Steer' })); }
   if (att.saved) b.append(el('span', { class: 'ctx-note', text: '📄 Saved as a file for the agent to read in parts' }));
   if (att.savedFiles?.length) b.append(el('div', { class: 'ctx-note saved-files', title: 'Too large for the chat, so Studio saved it in the folder; the agent read the start and reads the rest from there' },
