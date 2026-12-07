@@ -3200,6 +3200,10 @@ def test_synth(tmp):
         text = r["content"][0]["text"]
         check("struck notes in a scale: the notes are listed and the one outside it named", "G5 B5 C6 D6" in text
               and "Notes outside G major pentatonic: C6" in text, text)
+        check("a sound that starts at once says nothing about silence", "Silence before" not in text, text)
+        late = call(11, "tools/call", {"name": "synth_sound", "arguments": {"path": os.path.join(root, "game", "late.wav"), "seconds": 0.5,
+            "layers": [{"kind": "notes", "notes": ["G5"], "timbre": "wood", "start": 0.15}]}})["result"]["content"][0]["text"]
+        check("a first layer that starts late is named: silence before the sound, start it at 0", "Silence before the sound: 150" in late and "at 0" in late, late)
         call(6, "tools/call", {"name": "synth_sound", "arguments": {"path": chime, "seconds": 0.5, "layers": [{"kind": "notes", "notes": ["G5"], "timbre": "glass"}]}})
         trashed = glob.glob(os.path.join(root, "game", ".strata-studio", "trash", "*", "chime.wav"))
         check("a file made again replaces the old one, which goes to the project's trash", len(trashed) == 1, trashed)

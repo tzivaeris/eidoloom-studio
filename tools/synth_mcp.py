@@ -348,7 +348,10 @@ def render(recipe):
     mix = [v * target / peak for v in mix]
     rms = math.sqrt(sum(v * v for v in mix) / total)
     notes = {"rate": rate, "seconds": total / rate, "peak_db": round(20 * math.log10(target), 1),
-             "rms_db": round(20 * math.log10(max(rms, 1e-9)), 1), "notes": notes_played}
+             "rms_db": round(20 * math.log10(max(rms, 1e-9)), 1), "notes": notes_played,
+             # silence before the first sound, 40 dB under the peak (2026-12-07: a model started its first layer at 0.15 s in
+             # 23 of 285 files of a brief asking for a clean start, and said the starts were clean)
+             "lead_ms": round(1000 * next((i for i, v in enumerate(mix) if abs(v) > target * 0.01), total) / rate, 1)}
     if scale:
         notes["scale"] = scale[2]
         notes["off_scale"] = off_scale
@@ -476,6 +479,8 @@ def synth_sound(args):
     lines = [f"Made {real}: {notes['seconds']:.3f} s, mono 16-bit {rate} Hz, peak {notes['peak_db']} dB, RMS {notes['rms_db']} dB."]
     if notes["notes"]:
         lines.append("Notes: " + " ".join(notes["notes"][:40]) + ("…" if len(notes["notes"]) > 40 else ""))
+    if notes["lead_ms"] > 10:
+        lines.append(f"Silence before the sound: {notes['lead_ms']} ms (a layer starts late); for a clean start, start the first layer at 0.")
     if notes.get("scale"):
         lines.append(f"Notes outside {notes['scale']}: " + (", ".join(sorted(set(notes["off_scale"]))) if notes["off_scale"] else "none"))
     content = [{"type": "text", "text": "\n".join(lines)}]
