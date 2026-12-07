@@ -58,7 +58,7 @@ The results:
 - **Offered both:** Qwen4 took Forma for 5 of 6 objects.
 
 On exact parts, Forma was as accurate as Blender, 2 to 3 times faster, and read about a quarter of the tokens. Blender
-still gave more detail. [BENCHMARK.md](BENCHMARK.md) has the table.
+still gave more detail. [BENCHMARK.md](https://github.com/tzivaeris/eidoloom-studio/blob/main/docs/BENCHMARK.md#exact-parts-and-assemblies-2026-12-07) has the table.
 
 ## Tests
 
