@@ -2568,7 +2568,8 @@ def test_plan_mode(c, projects):
         jproject, jcopy = os.path.join(projects, "jailed2"), os.path.join(projects, "jailed2-copy")
         os.makedirs(jproject)
         os.makedirs(jcopy)
-        others = [p for p in ("/mnt", "/media", "/srv", "/opt", "/var/log", "/root", "/etc/hostname", "/etc/fstab", "/etc/environment.d")
+        others = [p for p in ("/mnt", "/media", "/srv", "/opt", "/var/log", "/root", "/etc/hostname", "/etc/fstab", "/etc/environment.d",
+                              "/etc/environment", "/etc/machine-id")
                   if os.path.exists(p)]
         probe = ("for f in .cargo/credentials.toml .npmrc .local/share/keyrings/login.keyring .ssh/id_ed25519 .m2/settings.xml .npm/_cacache/x; do "
                  "cat \"$HOME/$f\" 2>/dev/null && echo \"LEAK $f\"; done; "
@@ -7296,6 +7297,115 @@ def test_forma(tmp):
           got[5].get("isError") and "overwrite" in text(5) and not got[6].get("isError")
           and glob.glob(os.path.join(folder, ".strata-studio", "trash", "*", "mug.glb")), (text(5), text(6)[-300:]))
     check("a script cannot read files of this machine", got[7].get("isError") and "root:" not in text(7), text(7))
+    # without a working bubblewrap Forma does not run, unless an admin allows it (the user's review of 0.10.0)
+    one = [{"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "forma_build", "arguments": {"script": "x = box(1,1,1)"}}}]
+    def run_without(extra):
+        r = subprocess.run([sys.executable, os.path.join(ROOT, "tools", "forma_mcp.py")], input=json.dumps(one[0]) + "\n",
+                           capture_output=True, text=True, timeout=60,
+                           env={**os.environ, "FORMA_ROOTS": os.path.dirname(folder), "FORMA_BWRAP": "/nonexistent/bwrap", **extra})
+        res = json.loads(r.stdout.splitlines()[-1])["result"]
+        return res.get("isError"), " ".join(c.get("text", "") for c in res["content"] if c["type"] == "text")
+    refused, why = run_without({})
+    allowed, said = run_without({"FORMA_ALLOW_UNJAILED": "1"})
+    check("without a working bubblewrap Forma refuses to run, and says how to allow it",
+          refused and "only inside bubblewrap" in why and "FORMA_ALLOW_UNJAILED" in why, why)
+    check("allowed by FORMA_ALLOW_UNJAILED=1 it runs, and its result says it ran without the jail",
+          not allowed and "WT=ok" in said and "without bubblewrap" in said, said)
+
+
+def test_app_orphans(tmp, gw_port):
+    """Programs a tool server needs (Blender) left by a Studio killed with SIGKILL (the user's review of 0.10.0,
+    2026-12-07: fault injection, no orphans): the next Studio takes one back, so Stop still ends it; a private Studio of
+    the SDK (stop_apps_on_exit) stops it at once; and the forma jail dies with the process that started it."""
+    print("programs left by a killed Studio")
+    folder = os.path.join(tmp, "app-orphans")
+    projects = os.path.join(folder, "projects")
+    os.makedirs(projects)
+    app_port = free_port()
+    fake_app = os.path.join(folder, "fake_app.py")
+    open(fake_app, "w").write("import socket, sys, time\nsrv = socket.create_server(('127.0.0.1', int(sys.argv[1])))\nwhile True:\n    time.sleep(0.2)\n")
+    data = os.path.join(folder, "app", "data")
+    os.makedirs(data)
+    json.dump({"servers": [{"name": "mock", "transport": "stdio", "enabled": True, "approval": "always", "users": True,
+                            "command": sys.executable, "args": [os.path.join(ROOT, "tests", "mock_mcp.py")],
+                            "app_command": f"{sys.executable} {fake_app} {app_port}", "app_port": app_port}]}, open(os.path.join(data, "mcp.json"), "w"))
+    config = os.path.join(folder, "app", "studio.config.json")
+    port = free_port()
+    base = {"host": "127.0.0.1", "port": port, "gateway": f"http://127.0.0.1:{gw_port}", "workspace_roots": [projects], "mcp": True}
+    json.dump(base, open(config, "w"))
+
+    def app_pid():
+        out = subprocess.run(["pgrep", "-f", f"fake_app.py {app_port}"], capture_output=True, text=True).stdout.split()
+        return int(out[0]) if out else None
+
+    def login():
+        c = Client(port)
+        if c.post("/api/auth/login", {"username": "admin", "password": "admin password"})[0] != 200:
+            c.post("/api/auth/setup", {"password": "admin password"})
+        return c
+
+    def status(c):
+        return next((sv for sv in c.get("/api/admin/mcp")[1]["servers"] if sv["name"] == "mock"), {}).get("app") or {}
+    proc = start_studio(folder, config, port)
+    try:
+        c = login()
+        started = c.post("/api/admin/mcp/app", {"name": "mock", "action": "start"})[0] == 200
+        first = app_pid()
+        proc.kill()
+        proc.wait(10)
+        check("a program Studio started outlives a Studio killed with SIGKILL", started and first and app_pid() == first, (started, first))
+        proc = start_studio(folder, config, port)
+        c = login()
+        st = status(c)
+        check("the next Studio takes it back: running, started by Studio, the same process", st.get("running") and st.get("started_by_studio") and app_pid() == first, st)
+        stopped = c.post("/api/admin/mcp/app", {"name": "mock", "action": "stop"})[0] == 200
+        for _ in range(40):
+            if not app_pid():
+                break
+            time.sleep(0.25)
+        check("and its Stop ends it, so nothing is left behind", stopped and not app_pid())
+        c.post("/api/admin/mcp/app", {"name": "mock", "action": "start"})
+        second = app_pid()
+        proc.kill()
+        proc.wait(10)
+        json.dump({**base, "stop_apps_on_exit": True}, open(config, "w"))
+        proc = start_studio(folder, config, port)
+        for _ in range(40):
+            if not app_pid():
+                break
+            time.sleep(0.25)
+        check("a private Studio (stop_apps_on_exit) stops at start-up a program its killed predecessor left", second and not app_pid(), second)
+    finally:
+        proc.terminate()
+        proc.wait(20)
+        pid = app_pid()
+        if pid:
+            os.kill(pid, signal.SIGKILL)
+    # the forma jail dies with the process that started it (--die-with-parent): a long child of a killed parent is gone
+    busybox = shutil.which("busybox")
+    sys.path.insert(0, os.path.join(ROOT, "tools"))
+    import forma_mcp
+    if not (busybox and shutil.which("bwrap")):
+        skip("the forma jail dying with its parent", "busybox or bubblewrap is not here")
+        return
+    work = os.path.join(folder, "forma-work")
+    os.makedirs(work)
+    os.environ["FORMA_BIN"] = busybox
+    try:
+        argv = forma_mcp.jail_argv(work) + [os.path.realpath(busybox), "sleep", "300"]
+    finally:
+        os.environ.pop("FORMA_BIN", None)
+    parent = subprocess.Popen([sys.executable, "-c", "import subprocess, sys, time; subprocess.Popen(sys.argv[1:]); time.sleep(300)", *argv])
+    time.sleep(1.5)
+    inside = subprocess.run(["pgrep", "-f", f"{os.path.realpath(busybox)} sleep 300"], capture_output=True, text=True).stdout.split()
+    parent.kill()
+    parent.wait(10)
+    for _ in range(40):
+        left = subprocess.run(["pgrep", "-f", f"{os.path.realpath(busybox)} sleep 300"], capture_output=True, text=True).stdout.split()
+        if not left:
+            break
+        time.sleep(0.25)
+    check("a program in the forma jail ends when the process that started it is killed", inside and not left, (inside, left))
 
 
 def test_restart_journal(tmp, gw_port):
@@ -7871,6 +7981,8 @@ def main():
             test_goal_resume_stress(tmp, gw_port)
         if not only or "test_forma" in only:
             test_forma(tmp)
+        if not only or "test_app_orphans" in only:
+            test_app_orphans(tmp, gw_port)
         if not only or "test_restart_journal" in only:
             test_restart_journal(tmp, gw_port)
         if not only or "test_local_models" in only:

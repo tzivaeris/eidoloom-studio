@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- **Less of /etc in the tests jail.** `/etc/environment` (system-wide variables, where some machines keep tokens or proxy passwords) and `/etc/machine-id` (a stable id of the machine) are no longer shown to the tests; a test checks both.
+- **Forma only in its jail.** Without a bubblewrap that may run, Forma refuses to run and says how to allow it; an admin can set `FORMA_ALLOW_UNJAILED=1` in the forma server's settings, and each result then says it ran without the jail.
+- **Programs left by a killed Studio.** Studio records the programs tool servers need (Blender and its invisible screen) by pid and start time. After a SIGKILL or a power cut, the next Studio takes them back, so Blender keeps its scene and Stop and a normal stop still end it; a private Studio of the SDK stops them at once. Tested by killing Studio with a program running, and a program in the Forma jail is shown to end with the process that started it.
+- **Harder Forma trial.** `sandbox/forma_trial.py --set hard`: exact parts (a flange, an M10 nut, a spur gear, an L bracket) and assemblies (a toy car, a desk fan), each saved file checked by Forma for its size in metres or millimetres, its holes, whether it is closed and its separate pieces; each run also records the cards that still asked and the checks that acted.
+
 ## 0.10.0 (2026-12-07)
 
 - **The tests' copy, walled off.** For helper agents and Plan first, the project's tests already ran in a temporary copy of the project; with bubblewrap installed that copy now runs with no network, an empty environment (Studio's own may hold keys), and only what is allowed of this computer: the system's programs and libraries, the few files of `/etc` programs need, and the program folders of the home folder (`~/.local/bin`, `~/.cargo/bin`, `~/.rustup/toolchains`, `~/.nvm/versions`…), read-only, never other files, settings or caches, where credentials live; the home folder is empty and writable for caches, the project's own `node_modules` or virtualenv is read-only, and the copy sits at the project's own path. Tests try to read cargo, npm, ssh, Maven and keyring credentials and `/mnt`, `/srv`, `/opt`, `/var/log` and `/etc/hostname` from inside. In a sandboxed folder the copy runs in the folder's container; without bubblewrap it asks first even with auto-run.

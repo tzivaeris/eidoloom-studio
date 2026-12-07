@@ -10314,7 +10314,9 @@ JAIL_SYSTEM = ("/usr", "/bin", "/sbin", "/lib", "/lib32", "/lib64", "/libx32")
 JAIL_ETC = ("ld.so.cache", "ld.so.conf", "ld.so.conf.d", "alternatives", "ssl", "ca-certificates", "passwd", "group", "nsswitch.conf",
             "localtime", "timezone", "hosts", "host.conf", "fonts", "mime.types", "locale.alias", "locale.conf", "default/locale",
             "python3", "python3.*", "java-*", "ImageMagick-*", "gitconfig", "inputrc", "bash.bashrc", "profile", "profile.d",
-            "environment", "magic", "magic.mime", "protocols", "services", "lsb-release", "os-release", "debian_version", "machine-id")
+            "magic", "magic.mime", "protocols", "services", "lsb-release", "os-release", "debian_version")
+# Not /etc/environment (system-wide variables, which some machines use for tokens and proxies with passwords) nor
+# /etc/machine-id (a stable id of this machine): the user's review of 0.10.0, 2026-12-07
 HOME_TOOLS = (".local/bin", ".local/lib", ".cargo/bin", ".rustup/toolchains", ".rustup/settings.toml", ".nvm/versions", ".nvm/nvm.sh",
               ".pyenv/versions", ".pyenv/shims", ".bun/bin", ".deno/bin", ".sdkman/candidates", "go/bin", "go/pkg/mod")
 DEP_DIRS = ("node_modules", ".venv", "venv")
@@ -11416,12 +11418,43 @@ def mcp_launch(spec):
     return None if not spec else {key: spec.get(key) for key in ("transport", "command", "args", "env", "url", "headers")}
 
 
+class AdoptedProc:
+    """A program an earlier Studio started and left running when it was killed (SIGKILL, a power cut without a clean stop):
+    the same process, known by its pid and start time, so it can be stopped like one this Studio started."""
+
+    def __init__(self, pid, start):
+        self.pid, self.start = pid, start
+
+    def poll(self):
+        return None if pid_alive(self.pid) and process_start(self.pid) == self.start else 0
+
+    def wait(self, timeout=None):
+        deadline = time.time() + (timeout if timeout is not None else 1e9)
+        while self.poll() is None:
+            if time.time() > deadline:
+                raise subprocess.TimeoutExpired("adopted", timeout)
+            time.sleep(0.1)
+        return 0
+
+    def terminate(self):
+        try:
+            os.killpg(self.pid, signal.SIGTERM)
+        except OSError:
+            pass
+
+    def kill(self):
+        try:
+            os.killpg(self.pid, signal.SIGKILL)
+        except OSError:
+            pass
+
+
 class McpManager:
     """The servers from data/mcp.json, each started in the background when enabled."""
 
     def __init__(self, data_dir):
         self.path = os.path.join(data_dir, "mcp.json")
-        self.lock = threading.Lock()
+        self.lock = threading.RLock()       # re-entrant: note_apps runs inside start_app_as's lock
         self.servers = read_json(self.path, {}).get("servers", [])
         self.clients = {}
         self.apps = {}          # programs Studio started for servers (app_command)
@@ -11515,6 +11548,7 @@ class McpManager:
             proc.kill()
             raise RuntimeError("Xvfb did not start; see the log")
         self.screens[name] = (proc, ":" + number.decode())
+        self.note_apps()
         return ":" + number.decode()
 
     @staticmethod
@@ -11586,6 +11620,7 @@ class McpManager:
                                             stdout=log, stderr=subprocess.STDOUT, start_new_session=True, cwd=os.path.expanduser("~"))
                 self.apps[spec["name"]] = proc
                 self.crash_told.discard(spec["name"])
+                self.note_apps()
         deadline = time.time() + wait
         while time.time() < deadline and not stop():
             if self.app_running(spec):
@@ -11630,6 +11665,48 @@ class McpManager:
                      "each mesh's validate(verbose=True), which repairs faces that name vertices the mesh does not have")
         return note + "."
 
+    def apps_path(self):
+        return os.path.join(os.path.dirname(self.path), "mcp-apps", "running.json")
+
+    def note_apps(self):
+        """data/mcp-apps/running.json: the programs and invisible screens Studio started, by pid and start time, so a Studio
+        started after this one was killed knows them (the user's review of 0.10.0, 2026-12-07: no orphans)."""
+        with self.lock:
+            items = {name: proc for name, proc in self.apps.items() if proc.poll() is None}
+            items.update({name + "@screen": scr[0] for name, scr in self.screens.items() if scr[0].poll() is None})
+            screens = {name + "@screen": scr[1] for name, scr in self.screens.items()}
+        data = {key: {"pid": proc.pid, "start": process_start(proc.pid), **({"display": screens[key]} if key in screens else {})}
+                for key, proc in items.items()}
+        try:
+            os.makedirs(os.path.dirname(self.apps_path()), exist_ok=True)
+            write_json_atomic(self.apps_path(), data)
+        except OSError:
+            pass
+
+    def recover_apps(self, stop=False):
+        """At start-up: programs an earlier Studio started and left running. With stop (private Studios of the SDK) they
+        are stopped; otherwise they are taken back, so Blender keeps its scene and Stop, idle clean-up and a normal stop
+        still end it."""
+        data = read_json(self.apps_path(), {}) or {}
+        for key, item in data.items():
+            pid = item.get("pid") if isinstance(item, dict) else None
+            if not pid or item.get("start") is None or not pid_alive(pid) or process_start(pid) != item["start"]:
+                continue
+            proc = AdoptedProc(pid, item["start"])
+            if stop:
+                proc.terminate()
+                try:
+                    proc.wait(10)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                print(f"{key} (pid {pid}) left by an earlier Studio was stopped", flush=True)
+            elif key.endswith("@screen"):
+                self.screens[key[:-7]] = (proc, item.get("display") or "")
+            else:
+                self.apps[key] = proc
+                print(f"{key} (pid {pid}) left running by an earlier Studio was taken back", flush=True)
+        self.note_apps()
+
     def stop_app(self, name):
         """Ends the program only if Studio started it; one someone opened by hand is left alone. Its invisible screen goes too."""
         with self.lock:
@@ -11637,6 +11714,7 @@ class McpManager:
             screen = self.screens.pop(name, None)
         if screen and screen[0].poll() is None:
             screen[0].terminate()
+        self.note_apps()
         if not proc or proc.poll() is not None:
             return False
         try:
@@ -20664,6 +20742,7 @@ def main():
         threading.Thread(target=APP.updates.loop, daemon=True).start()
     timeskip_recover()
     if cfg["mcp"]:
+        APP.mcp.recover_apps(stop=bool(cfg.get("stop_apps_on_exit")))
         APP.mcp.start_all()
     shown = "localhost" if cfg["host"] in ("0.0.0.0", "") else cfg["host"]
     state = "setup needed: open the page and create a password" if APP.auth.setup_needed() else "password set, login required"

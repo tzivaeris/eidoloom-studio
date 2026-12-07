@@ -8,8 +8,8 @@ picture of the result, so a model that can see checks its own work. It can save 
 .step and the script itself as .forma into the project.
 
 Forma runs in a temporary folder with no file access of its own (--no-fs; with `path`, it may read the script's folder
-for load()), and with bubblewrap installed in a jail that holds only its own program and those folders, with no network
-and an empty environment. Files are written only inside FORMA_ROOTS
+for load()), in a bubblewrap jail that holds only its own program and those folders, with no network and an empty
+environment. Without a working bubblewrap it does not run, unless FORMA_ALLOW_UNJAILED=1. Files are written only inside FORMA_ROOTS
 (default: ~/Projects), and a file that is replaced goes to its project's trash (.strata-studio/trash).
 """
 import base64
@@ -114,18 +114,48 @@ def to_trash(path):
     return dest
 
 
-def jail(work, readable=None):
-    """bubblewrap around Forma, an allowlist: its own static program, the work folder writable, the script's folder
-    readable, /dev and /proc, nothing else of this machine, no network and an empty environment; [] without bwrap."""
-    bwrap = shutil.which("bwrap")
-    if not bwrap or os.environ.get("FORMA_NO_JAIL"):
-        return []
+JAIL_OK = {}
+
+
+def bwrap_path():
+    return os.environ.get("FORMA_BWRAP") or shutil.which("bwrap") or ""
+
+
+def jail_argv(work, readable=None):
     binary = os.path.realpath(forma_binary())
-    argv = [bwrap, "--dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp", "--ro-bind", binary, binary]
+    argv = [bwrap_path(), "--dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp", "--ro-bind", binary, binary]
     if readable:
         argv += ["--ro-bind", readable, readable]
     return argv + ["--bind", work, work, "--chdir", work, "--unshare-all", "--die-with-parent", "--new-session", "--clearenv",
                    "--setenv", "HOME", work, "--setenv", "PATH", "/nonexistent"]
+
+
+def jail_works():
+    """Whether Forma starts inside its bubblewrap jail here (bubblewrap installed and allowed: AppArmor can stop it);
+    tried once with `forma version`."""
+    if "ok" not in JAIL_OK:
+        bwrap = bwrap_path()
+        try:
+            with tempfile.TemporaryDirectory(prefix="studio-forma-") as work:
+                JAIL_OK["ok"] = bool(bwrap) and os.path.exists(bwrap) and subprocess.run(
+                    jail_argv(work) + [os.path.realpath(forma_binary()), "version"], capture_output=True, timeout=20).returncode == 0
+        except (OSError, subprocess.TimeoutExpired):
+            JAIL_OK["ok"] = False
+    return JAIL_OK["ok"]
+
+
+def jail(work, readable=None):
+    """bubblewrap around Forma, an allowlist: its own static program, the work folder writable, the script's folder
+    readable, /dev and /proc, nothing else of this machine, no network and an empty environment; [] when it may run
+    without one (FORMA_ALLOW_UNJAILED=1). Without a working bubblewrap and that setting, Forma does not run at all
+    (the user's review of 0.10.0, 2026-12-07: a script from a model is not to be trusted)."""
+    if not jail_works():
+        if os.environ.get("FORMA_ALLOW_UNJAILED") == "1":
+            return []
+        raise Failure("Forma runs only inside bubblewrap, which is not installed here or may not run (sudo apt install "
+                      "bubblewrap). To run it without that wall anyway, an admin sets FORMA_ALLOW_UNJAILED=1 in the forma "
+                      "server's settings; then Forma still has no file access of its own, but runs with Studio's rights.")
+    return jail_argv(work, readable)
 
 
 def forma(work, args, script, readable=None):
@@ -223,6 +253,8 @@ def build(args):
                 fh.write(script if script.endswith("\n") else script + "\n")
             saved.append(f"{keep} (the script)")
     text = summary(data)
+    if not jail_works():
+        text += "\nNote: Forma ran without bubblewrap here (FORMA_ALLOW_UNJAILED=1)."
     notes = [line for line in err.splitlines() if line.startswith("NOTE:")][:3]
     if notes:
         text += "\n" + "\n".join(notes)
