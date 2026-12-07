@@ -6582,7 +6582,7 @@ function mdToHtml(src) {
 const A = {
   session: null, sessions: [], run: null, es: null, lastSeq: 0, running: false, t0: 0, timer: null,
   turn: 0, maxTurns: 0, pTok: 0, cTok: 0, statusText: '', cur: null, plan: null, step: null, tools: new Map(), helpers: new Map(), approvals: new Map(), pending: 0,
-  stick: true, doneSeen: false, retry: 0, stopping: false, lastReason: '', raf: 0, sendBusy: false,
+  stick: true, doneSeen: false, retry: 0, stopping: false, queueHeld: false, lastReason: '', raf: 0, sendBusy: false,
 };
 const msgsEl = $('#msgs');
 const SSE_TYPES = ['user', 'words_left', 'text_fixed', 'status', 'token', 'thinking', 'tool_call', 'tool_result', 'approval', 'approval_resolved', 'rejection_allowed', 'file_changed', 'skill_saved', 'plan', 'page_view', 'open_live', 'open_browser', 'tool_picture', 'tool_progress', 'sent_back', 'usage', 'check', 'git_branch', 'compacted', 'files', 'goal', 'timeskip', 'error', 'done', 'codex_usage', 'subagent', 'notice'];
@@ -6613,7 +6613,7 @@ function agentEmpty() {
     el('div', { class: 'suggest' }, sug.map(s => el('button', { onclick: () => { const i = $('#agent-input'); i.value = s; i.focus(); autosize(); } }, s)))));
 }
 function clearMsgState() {
-  A.cur = null; A.plan = null; A.step = null; A.load = null; planDock(); A.goal = null; renderGoal(); A.effort = ''; A.tools = new Map(); A.helpers = new Map(); A.approvals = new Map(); A.pending = 0; A.turn = 0; A.maxTurns = 0; A.pTok = 0; A.cTok = 0; A.statusText = ''; A.lastReason = ''; A.ctxUsed = 0; A.ctxCap = 0; A.ctxWarned = false; A.undos = []; effortChip();
+  A.cur = null; A.plan = null; A.step = null; A.load = null; planDock(); A.goal = null; renderGoal(); A.effort = ''; A.tools = new Map(); A.helpers = new Map(); A.approvals = new Map(); A.pending = 0; A.turn = 0; A.maxTurns = 0; A.pTok = 0; A.cTok = 0; A.statusText = ''; A.lastReason = ''; A.queueHeld = false; A.ctxUsed = 0; A.ctxCap = 0; A.ctxWarned = false; A.undos = []; effortChip();
 }
 function agentDetach() {
   if (A.es) { A.es.close(); A.es = null; }
@@ -6929,7 +6929,7 @@ function userToolLabel(name) { const m = /^user__(.+)$/.exec(name || ''); return
 const SERVER_LOOKS = {
   comfyui: ['create', 'pictures'], video: ['film', 'video'], voices: ['mic', 'voice'], sounds: ['music', 'sound'], audio: ['volume', 'sound'], blender: ['cube', '3d'], forma: ['cube', '3d'],
   'greek-check': ['spell', 'language'], 'web-search': ['search', 'web'], fetch: ['download', 'fetch'], context7: ['book', 'docs'],
-  'tutoring-db': ['database', 'db'], listmonk: ['mail', 'mail'], 'listmonk-send': ['send', 'send'], browser: ['globe', 'browser'],
+  'tutoring-db': ['database', 'db'], mailsender: ['mail', 'mail'], 'mailsender-send': ['send', 'send'], browser: ['globe', 'browser'],
 };
 const SERVER_WORDS = [[/mail|listmonk|smtp/, 'mail', 'mail'], [/db|sql|postgres|mongo|redis|database/, 'database', 'db'], [/search|searx|brave|google/, 'search', 'web'],
   [/fetch|http|browser|web/, 'download', 'fetch'], [/doc|context|wiki|book/, 'book', 'docs'], [/comfy|image|picture|photo|diffusion/, 'create', 'pictures'],
@@ -7002,26 +7002,23 @@ const MCP_WORDS = {
       const saves = (Array.isArray(a.save) ? a.save : a.save ? [a.save] : []).map(p => String(p).split('/').pop());
       return ['Forma: build a 3D model', [a.path ? String(a.path).split('/').pop() : `${lines.length} line${lines.length === 1 ? '' : 's'}`,
         saves.length ? '→ ' + saves.join(', ') : ''].filter(Boolean).join(' · ')]; } },
-  listmonk: {
-    overview: () => ['listmonk', 'look at lists and campaigns'],
-    create_list: a => ['listmonk: new list', a.name],
-    find_contacts: a => ['listmonk: find contacts', [a.search && `«${clip(a.search, 40)}»`, a.list && `in ${[].concat(a.list).join(', ')}`].filter(Boolean).join(' ') || 'all'],
-    add_contact: a => ['listmonk: add a contact', `${a.name ? a.name + ' ' : ''}<${a.email}>` + (a.lists ? ` → ${[].concat(a.lists).join(', ')}` : '')],
-    update_contact: a => ['listmonk: change a contact', a.email],
-    change_lists: a => [`listmonk: ${a.action || 'change'} ${(a.emails || []).length} contact${(a.emails || []).length === 1 ? '' : 's'}`, `${a.action === 'add' ? 'to' : 'from'} ${[].concat(a.lists || []).join(', ')}`],
-    import_contacts: a => ['listmonk: import contacts', (a.path ? fileOf(a.path) : `${(a.rows || []).length} rows`) + ` → ${[].concat(a.lists || []).join(', ')}` + (/^(true|yes|1|on)$/i.test(String(a.overwrite ?? '')) ? ' · overwrite' : '')],
-    import_status: () => ['listmonk: import status', ''],
-    stop_import: () => ['listmonk: stop the import', ''],
-    list_templates: () => ['listmonk', 'list the templates'],
-    list_campaigns: () => ['listmonk', 'list the campaigns'],
-    get_campaign: a => ['listmonk: read a campaign', String(a.campaign)],
-    create_campaign: a => ['listmonk: draft a campaign', `«${clip(a.subject, 50)}» to ${[].concat(a.lists || []).join(', ')}`],
-    update_campaign: a => ['listmonk: change a campaign', String(a.campaign)],
-    copy_campaign: a => ['listmonk: copy a campaign', `${a.campaign} → ${[].concat(a.lists || []).join(', ')}`],
-    list_tags: () => ['listmonk: list the tags', ''],
-    tag_contacts: a => [`listmonk: ${a.action === 'remove' ? 'remove' : 'add'} a tag`, String(a.tag || [a.region, a.city].filter(Boolean).join(', '))],
-    fill_tag_list: a => ['listmonk: fill a list from a tag', String(a.tag || [a.region, a.city].filter(Boolean).join(', '))],
-    preview_campaign: a => ['listmonk: preview', String(a.campaign) + (a.save_to ? ` → ${fileOf(a.save_to)}` : '')] },
+  mailsender: {
+    overview: () => ['MailSender', 'look at lists and campaigns'],
+    create_list: a => ['MailSender: new list', a.name],
+    find_contacts: a => ['MailSender: find contacts', [a.search && `«${clip(a.search, 40)}»`, a.list && `in ${[].concat(a.list).join(', ')}`].filter(Boolean).join(' ') || 'all'],
+    add_contact: a => ['MailSender: add a contact', `${a.name ? a.name + ' ' : ''}<${a.email}>` + (a.lists ? ` → ${[].concat(a.lists).join(', ')}` : '')],
+    update_contact: a => ['MailSender: change a contact', a.email],
+    change_lists: a => [`MailSender: ${a.action || 'change'} ${(a.emails || []).length} contact${(a.emails || []).length === 1 ? '' : 's'}`, `${a.action === 'add' ? 'to' : 'from'} ${[].concat(a.lists || []).join(', ')}`],
+    import_contacts: a => ['MailSender: import contacts', (a.path ? fileOf(a.path) : `${(a.rows || []).length} rows`) + ` → ${[].concat(a.lists || []).join(', ')}` + (/^(true|yes|1|on)$/i.test(String(a.overwrite ?? '')) ? ' · overwrite' : '')],
+    import_status: () => ['MailSender: import status', ''],
+    set_list_group: a => ['MailSender: move lists', `${[].concat(a.lists || []).join(', ')} → ${[a.category, a.subcategory].filter(Boolean).join(' › ') || 'no group'}`],
+    stop_import: () => ['MailSender: stop the import', ''],
+    list_templates: () => ['MailSender', 'list the templates'],
+    list_campaigns: () => ['MailSender', 'list the campaigns'],
+    get_campaign: a => ['MailSender: read a campaign', String(a.campaign)],
+    create_campaign: a => ['MailSender: draft a campaign', `«${clip(a.subject, 50)}» to ${[].concat(a.lists || []).join(', ')}`],
+    update_campaign: a => ['MailSender: change a campaign', String(a.campaign)],
+    preview_campaign: a => ['MailSender: preview', String(a.campaign) + (a.save_to ? ` → ${fileOf(a.save_to)}` : '')] },
   browser: {
     browser_navigate: a => ['Browser: open', clip(a.url, 90)],
     browser_navigate_back: () => ['Browser: back', ''],
@@ -7038,7 +7035,7 @@ const MCP_WORDS = {
     browser_evaluate: () => ['Browser: run a script in the page', ''],
     browser_file_upload: a => ['Browser: upload', [].concat(a.paths || []).map(fileOf).join(', ')],
     browser_close: () => ['Browser: close the page', ''] },
-  'listmonk-send': {
+  'mailsender-send': {
     send_test: a => ['Send a test email', `campaign ${a.campaign} to ${(a.emails || []).join(', ')}`],
     start_campaign: a => ['Send a campaign now', `campaign ${a.campaign} to ${a.recipients} contacts`],
     schedule_campaign: a => ['Schedule a campaign', `campaign ${a.campaign} at ${a.send_at} to ${a.recipients} contacts`],
@@ -7046,7 +7043,7 @@ const MCP_WORDS = {
     cancel_campaign: a => ['Cancel a campaign', String(a.campaign)],
     send_email: a => ['Send an email', `«${clip(a.subject, 50)}» to ${a.to}`],
     delete_contacts: a => ['DELETE contacts', `${a.count} contacts in ${[].concat(a.lists || []).join(', ')}` + (a.keep?.length ? `, keeping ${[].concat(a.keep).join(', ')}` : '')],
-    restart_listmonk: a => ['Restart listmonk', clip(a.reason, 90)] },
+    restart_listmonk: a => ['Restart MailSender (listmonk)', clip(a.reason, 90)] },
 };
 function mcpWords(server, tool, args) {
   const a = parseArgs(args) || {}, known = MCP_WORDS[server] && MCP_WORDS[server][tool];
@@ -7897,7 +7894,8 @@ function runEnded() {
   A.tEnd = Date.now(); if (A.es) { A.es.close(); A.es = null; }
   setRunning(false); A.statusText = ''; A.load = null; A.toolNow = null; A.pending = 0; pendingGhost(false); renderStatus();
   for (const [id, a] of A.approvals) if (!a.resolved) resolveApprovalUI(id, null);
-  renderQueue(); if (!stopped) setTimeout(sendQueued, 400);   // after Stop, queued messages wait for the user
+  if (stopped) A.queueHeld = true;
+  renderQueue(); if (!stopped && !A.queueHeld) setTimeout(sendQueued, 400);   // after Stop, queued messages wait for the user
   loadSessions(); refreshTreeSoon(); gitRefresh();
 }
 function attachRun(run, after) {
@@ -7961,6 +7959,7 @@ async function runShell(command) {
   finally { A.shellBusy = false; }
 }
 const COMMANDS = [
+  { name: 'machine', desc: 'This machine: graphics cards, processor, memory, pressure and energy', run: () => { if (mayCard()) openMachine(); else note('This needs the graphics card right, which an admin gives.'); } },
   { name: 'new', desc: 'Start a new chat', run: () => { if (A.running) note('Use /stop first: the agent is working.'); else newChat(); } },
   { name: 'continue', desc: 'Carry on from where the agent stopped', run: () => { if (!A.session) note('There is no chat to continue yet.'); else sendText('Continue from where you stopped.'); } },
   { name: 'plan', args: 'task', desc: 'Plan first: look and propose a plan, changing nothing (alone: switch plan first on or off)', run: arg => {
@@ -8195,6 +8194,7 @@ $('#composer').addEventListener('drop', e => { $('#composer').classList.remove('
 
 // `queue`: wait for the run to end instead of telling the agent now. `item`: a queued message being sent.
 async function agentSend({ queue = false, item = null } = {}) {
+  if (!item && !queue && !A.running && $('#agent-input').value.trim()) A.queueHeld = false;     // the user carries on: the queue may follow again
   const inp = $('#agent-input'); let text = item ? item.text : inp.value.trim();
   const attach = item ? item.attach || [] : A.attach;
   if (!item) closeCommandMenu();
@@ -8264,6 +8264,9 @@ async function agentSend({ queue = false, item = null } = {}) {
 async function agentStop() {
   if (!A.run || A.stopping) return;
   A.stopping = true; $('#agent-stop').disabled = true; A.statusText = 'Stopping…'; renderStatus();
+  // the queue waits for the user after a Stop, until they send something or press Send now on it: a flag of its own, since
+  // A.stopping is cleared whenever the run's state changes, and under load the run's end could arrive after that (2026-12-07)
+  A.queueHeld = true; renderQueue();
   try { await POST('/api/agent/stop', { run: A.run }); } catch (e) { errToast(e, 'Stop failed'); A.stopping = false; $('#agent-stop').disabled = false; }
 }
 $('#agent-send').onclick = () => agentSend();
@@ -8294,10 +8297,10 @@ function queueMessage(text) {
   A.queue.push({ id: ++A.queueSeq, session: A.session, text, attach: A.attach.slice() });
   $('#agent-input').value = ''; autosize(); M.chosen.clear(); A.attach = []; renderAttachments();
   saveQueue(); renderQueue();
-  if (!A.running) sendQueued();
+  if (!A.running && !A.queueHeld) sendQueued();
 }
 function sendQueued() {
-  if (A.running || A.sendBusy) return;
+  if (A.running || A.sendBusy || A.queueHeld) return;
   const i = A.queue.findIndex(q => q.session === A.session); if (i < 0) return;
   const [item] = A.queue.splice(i, 1); saveQueue(); renderQueue();
   agentSend({ item });
@@ -8306,11 +8309,12 @@ function renderQueue() {
   const row = $('#queue-row'), mine = A.queue.filter(q => q.session === A.session);
   row.classList.toggle('hidden', !mine.length);
   const drop = q => { A.queue = A.queue.filter(x => x !== q); saveQueue(); renderQueue(); };
-  row.replaceChildren(el('div', { class: 'queue-head', text: A.running ? 'Queued for when the agent finishes' : 'Queued messages' }), ...mine.map((q, i) => el('div', { class: 'queue-item' },
+  row.replaceChildren(el('div', { class: 'queue-head', text: A.running ? (A.queueHeld ? 'Queued: they wait for you after the Stop' : 'Queued for when the agent finishes')
+    : A.queueHeld ? 'Queued messages wait after the Stop: send them when you are ready' : 'Queued messages' }), ...mine.map((q, i) => el('div', { class: 'queue-item' },
     el('span', { class: 'q-n', text: i ? String(i + 1) : 'Next' }),
     el('span', { class: 'q-text', text: q.text + (q.attach?.length ? `  📎 ${q.attach.length}` : ''), title: q.text }),
     el('button', { class: 'q-btn', title: A.running ? (q.attach?.length ? 'Has files, so it waits for the run to end' : 'Steer the agent with it now') : 'Send now', 'aria-label': 'Send now', html: ico('arrow-up', 12), disabled: A.running && q.attach?.length ? '' : null,
-      onclick: () => { if (A.running) { drop(q); guideRun(q.text); } else { A.queue = A.queue.filter(x => x !== q); A.queue.unshift(q); sendQueued(); } } }),
+      onclick: () => { if (A.running) { drop(q); guideRun(q.text); } else { A.queueHeld = false; A.queue = A.queue.filter(x => x !== q); A.queue.unshift(q); sendQueued(); } } }),
     el('button', { class: 'q-btn', title: 'Edit (moves it back to the box)', 'aria-label': 'Edit', html: ico('edit', 12), onclick: () => {
       const inp = $('#agent-input'); if (inp.value.trim()) { toast('Send or clear what is in the box first', 'info'); return; }
       drop(q); inp.value = q.text; A.attach = q.attach || []; renderAttachments(); autosize(); inp.focus(); } }),
@@ -8672,7 +8676,8 @@ function dashBuild() {
   const box = $('#dash');
   const name = el('b', { class: 'dash-state' }), model = el('span', { class: 'dash-model' }), detail = el('div', { class: 'dash-detail' });
   const detach = el('button', { class: 'icon-btn', onclick: () => { dashPlace(!D.free); } });
-  const head = el('div', { class: 'dash-head' }, el('span', { class: 'dash-dot' }), el('div', { class: 'dash-title' }, name, model), detach,
+  const machineBtn = mayCard() ? el('button', { class: 'icon-btn', title: 'This machine: cards, processor, memory and energy', 'aria-label': 'This machine', html: ico('gauge', 14), onclick: openMachine }) : null;
+  const head = el('div', { class: 'dash-head' }, el('span', { class: 'dash-dot' }), el('div', { class: 'dash-title' }, name, model), machineBtn, detach,
     el('button', { class: 'icon-btn', title: 'Collapse', 'aria-label': 'Collapse', html: ico('x', 14), onclick: () => dashToggle(false) }));
   const gauges = {};
   const grid = el('div', { class: 'dash-grid' }, GAUGES.map(([key, label]) => {
@@ -8820,6 +8825,142 @@ function dashStart() {
   dashToggle(D.open);
 }
 $('#sb-model').onclick = $('#btn-dash').onclick = () => dashToggle(!D.open);
+
+
+/* ------------------------------------------------------------------ this machine (machine.py; 2026-12-07, the user's request)
+   The Manager's machine view inside Studio, read by Studio itself, so it shows with any model server or none: the gauges,
+   every graphics card with its role, and the cards' energy with its cost (GET /api/machine, /api/machine/energy). */
+const MC = { entry: null, timer: null, range: 'day', energy: null, energyAt: 0, built: null };
+const MACHINE_GAUGES = [['cpu', 'Processor', 'cyan'], ['gpu', 'Graphics engine', 'blue'], ['ram', 'System RAM', 'mint'], ['vram', 'Graphics memory', 'blue'],
+  ['power', 'Card power', 'yellow'], ['junction', 'Card junction', 'coral'], ['cputemp', 'Processor temp', 'mint'], ['press', 'System pressure', 'blue']];
+function machineRing(key, label) {
+  const value = el('span', { class: 'mc-val' }), sub = el('small', { class: 'mc-sub' }), note = el('small', { class: 'mc-note' });
+  const ring = el('div', { class: 'dash-ring mc-ring', role: 'img' }, el('div', { class: 'dash-num' }, value, sub));
+  return { box: el('div', { class: 'mc-gauge' }, ring, el('b', { class: 'mc-lbl', text: label }), note), ring, value, sub, note, label };
+}
+function openMachine() {
+  if (MC.entry) return;
+  const gauges = {};
+  const grid = el('div', { class: 'mc-grid' }, MACHINE_GAUGES.map(([k, label]) => { gauges[k] = machineRing(k, label); return gauges[k].box; }));
+  const live = el('span', { class: 'mc-live' }, el('span', { class: 'dash-dot', 'data-state': 'idle' }), el('span', { text: 'live' }));
+  const head = el('div', { class: 'mc-head' }, el('div', {}, el('b', { class: 'mc-title', text: 'This machine' }), el('small', { class: 'mc-host' })), live,
+    el('button', { class: 'icon-btn', title: 'Close', 'aria-label': 'Close', html: ico('x', 16), onclick: () => closeOverlay(MC.entry) }));
+  const why = el('div', { class: 'mc-why' }), cards = el('div', { class: 'mc-cards' }), energy = el('section', { class: 'mc-energy' });
+  const dlg = el('div', { class: 'dialog mc', role: 'dialog', 'aria-modal': 'true', 'aria-label': 'This machine' }, head, el('div', { class: 'mc-body' }, why, grid, cards, energy));
+  MC.built = { gauges, head, why, cards, energy, live };
+  MC.entry = openOverlay(dlg, { onClose: () => { clearTimeout(MC.timer); MC.entry = null; MC.built = null; } });
+  machineEnergyBuild();
+  machinePoll();
+}
+function machineGauge(k, percent, value, sub, note, base, fixed) {
+  const g = MC.built.gauges[k], pc = Math.max(0, Math.min(100, percent || 0));
+  g.ring.style.setProperty('--value', pc.toFixed(1));
+  g.ring.style.setProperty('--gauge', `var(--gauge-${fixed ? base : pc >= 99.5 ? 'red' : pc >= 90 ? 'orange' : base})`);
+  g.value.textContent = value; g.sub.textContent = sub || ''; g.note.textContent = note || '';
+  g.ring.setAttribute('aria-label', `${g.label}: ${value}`);
+}
+async function machinePoll() {
+  clearTimeout(MC.timer);
+  if (!MC.entry) return;
+  try {
+    if (!document.hidden) machineRender(await GET('/api/machine', { model: S.model }));
+  } catch (e) {
+    if (MC.built) MC.built.why.textContent = e.status === 403 ? 'An admin has not given you the graphics card right, which this view needs.' : 'This machine could not be read: ' + (e.message || e);
+  }
+  if (MC.entry && Date.now() - MC.energyAt > 30000) machineEnergy();
+  MC.timer = setTimeout(machinePoll, 2000);
+}
+function machineRender(d) {
+  if (!MC.built) return;
+  const b = MC.built, cpu = d.cpu || {}, mem = d.memory || {}, pr = d.pressure || {}, raw = pr.raw || {};
+  const main = (d.cards || []).find(c => c.role === 'compute') || {};
+  const gb = n => ((n || 0) / 1073741824).toFixed(1) + ' GB';
+  b.head.querySelector('.mc-host').textContent = [d.host, cpu.name].filter(Boolean).join(' · ');
+  b.live.querySelector('.dash-dot').dataset.state = 'work';
+  b.why.textContent = `${pr.label || ''} system pressure · ${pr.source || ''} · compute ${Math.round((pr.groups || {}).compute || 0)}% · memory ${Math.round((pr.groups || {}).memory || 0)}% · thermal ${Math.round((pr.groups || {}).thermal || 0)}%`;
+  const vram = pctOf(main.vram_used, main.vram_total), ram = pctOf(mem.used, mem.total), power = pctOf(main.power_w, main.power_cap_w);
+  const junction = (main.temps || {}).junction ?? (main.temps || {}).edge;
+  machineGauge('cpu', cpu.percent, Math.round(cpu.percent || 0) + '%', '', `${cpu.threads || 0} threads`, 'cyan');
+  machineGauge('gpu', main.busy, main.name ? Math.round(main.busy || 0) + '%' : '–', '', main.name || 'no graphics card found', 'blue');
+  machineGauge('ram', ram, Math.round(ram) + '%', '', `${gb(mem.used)} of ${gb(mem.total)}`, 'mint');
+  machineGauge('vram', vram, main.vram_total ? Math.round(vram) + '%' : '–', '', main.vram_total ? `${gb(main.vram_used)} of ${gb(main.vram_total)}` : '', 'blue');
+  machineGauge('power', power, main.power_cap_w ? Math.round(main.power_w) + ' W' : '–', main.power_cap_w ? Math.round(power) + '%' : '', main.power_cap_w ? `limit ${Math.round(main.power_cap_w)} W` : '', 'yellow', true);
+  machineGauge('junction', junction ? junction / 110 * 100 : 0, junction ? Math.round(junction) + '°C' : '–', '',
+    Object.entries(main.temps || {}).filter(([k]) => k !== 'junction').map(([k, v]) => `${k} ${Math.round(v)}°C`).join(' · '), 'coral', true);
+  machineGauge('cputemp', cpu.temp_c ? cpu.temp_c / 100 * 100 : 0, cpu.temp_c ? Math.round(cpu.temp_c) + '°C' : '–', '',
+    [cpu.temp_label, cpu.power_w != null ? `${Math.round(cpu.power_w)} W` : cpu.power_note ? `power ${cpu.power_note}` : ''].filter(Boolean).join(' · '), 'mint', true);
+  machineGauge('press', pr.percent, Math.round(pr.percent || 0) + '%', '', `${pr.label || ''} · swap ${mem.swap_total ? Math.round(pctOf(mem.swap_used, mem.swap_total)) + '% allocated' : 'none'}`,
+    ['green', 'blue', 'yellow', 'orange', 'red'].includes(pr.band) ? pr.band : 'blue', true);
+  const roles = { compute: 'Model compute', display: 'Desktop display', spare: 'Spare card' };
+  b.cards.replaceChildren(...(d.cards || []).map(c => el('div', { class: 'mc-card ' + c.role },
+    el('div', { class: 'mc-card-head' }, el('b', { text: c.name }), el('span', { class: 'mc-role', text: roles[c.role] + (c.role === 'compute' && !c.display ? ' · dedicated' : '') })),
+    el('small', { text: [c.card, c.pci, c.render, c.gfx].filter(Boolean).join(' · ') }),
+    el('small', { text: `${gb(c.vram_used)} of ${gb(c.vram_total)} memory (${Math.round(pctOf(c.vram_used, c.vram_total))}%) · ${Math.round(c.busy || 0)}% engine · ${Math.round(c.power_w || 0)} W` }),
+    el('small', { text: c.outputs && c.outputs.length ? `Screen on ${c.outputs.join(', ')}` : 'No screen connected' + (c.compute ? ' · ROCm compute available' : '') }),
+    el('div', { class: 'mc-bar' }, el('i', { style: `width:${pctOf(c.vram_used, c.vram_total).toFixed(1)}%` })))));
+}
+const RANGES_SHOWN = [['day', 'Day'], ['week', 'Week'], ['month', 'Month'], ['year', 'Year']];
+function machineEnergyBuild() {
+  const b = MC.built;
+  const tabs = el('div', { class: 'mc-tabs', role: 'tablist' }, RANGES_SHOWN.map(([k, label]) => el('button', { class: 'btn sm' + (k === MC.range ? ' primary' : ''), role: 'tab', 'data-range': k,
+    onclick: () => { MC.range = k; $$('.mc-tabs .btn').forEach(x => x.classList.toggle('primary', x.dataset.range === k)); machineEnergy(); } }, label)));
+  b.energy.replaceChildren(el('div', { class: 'mc-energy-head' }, el('div', {}, el('b', { text: 'Energy and electricity cost' }), el('small', { class: 'mc-elabel' })), tabs),
+    el('div', { class: 'mc-tiles' }), el('div', { class: 'mc-chart' }), el('div', { class: 'mc-legend' },
+      el('span', { class: 'gpu', text: 'Measured graphics cards' }), el('span', { class: 'total', text: 'Estimated whole system' })),
+    el('div', { class: 'mc-settings' }), el('small', { class: 'mc-foot' }));
+}
+async function machineEnergy() {
+  MC.energyAt = Date.now();
+  let e;
+  try { e = await GET('/api/machine/energy', { range: MC.range }); } catch (err) { if (MC.built) MC.built.energy.querySelector('.mc-foot').textContent = String(err.message || err); return; }
+  if (!MC.built) return;
+  MC.energy = e;
+  const box = MC.built.energy, st = e.stats, s = e.settings, cur = s.currency || 'EUR';
+  const money = n => `${cur === 'EUR' ? '€' : cur === 'USD' ? '$' : cur === 'GBP' ? '£' : cur + ' '}${n && n < 0.1 ? n.toFixed(4) : (n || 0).toFixed(2)}`;
+  box.querySelector('.mc-elabel').textContent = `${e.label} · ${st.coverage}% monitored`;
+  const tiles = [['Cards now', `${Math.round(st.gpu_now_w)} W`], ['System now', `${Math.round(st.system_now_w)} W`], ['Average', `${st.average_w} W`], ['Peak', `${Math.round(st.peak_w)} W`],
+    ['Cards energy', `${st.gpu_kwh} kWh`], ['Total energy', `${st.total_kwh} kWh`], ['Cost so far', money(st.cost)], ['Monitored', `${st.monitored_h} h`],
+    ['Coverage', `${st.coverage}%`], ['A day at this pace', money(st.per_day)], ['A month', money(st.per_month)], ['A year', money(st.per_year)]];
+  box.querySelector('.mc-tiles').replaceChildren(...tiles.map(([k, v]) => el('div', { class: 'mc-tile' }, el('small', { text: k }), el('b', { text: v }))));
+  const chart = box.querySelector('.mc-chart');
+  chart.replaceChildren(machineChart(e, Math.max(300, chart.clientWidth - 14)));
+  const set = box.querySelector('.mc-settings');
+  if (isAdmin()) {
+    const price = el('input', { class: 'dlg-input', inputmode: 'decimal', value: String(s.price_per_kwh), 'aria-label': 'Electricity price per kWh' });
+    const other = el('input', { class: 'dlg-input', inputmode: 'decimal', value: String(s.other_system_watts), 'aria-label': 'Other system watts' });
+    const money3 = el('input', { class: 'dlg-input', value: cur, maxlength: '6', 'aria-label': 'Currency' });
+    set.replaceChildren(el('label', {}, el('small', { text: 'Electricity price per kWh' }), price), el('label', {}, el('small', { text: 'Other system watts (what the cards do not measure)' }), other),
+      el('label', {}, el('small', { text: 'Currency' }), money3),
+      el('button', { class: 'btn primary', onclick: async () => {
+        try { await POST('/api/machine/energy/settings', { price_per_kwh: price.value, other_system_watts: other.value, currency: money3.value }); toast('Energy settings saved'); machineEnergy(); }
+        catch (err) { toast(String(err.message || err), 'error'); }
+      } }, 'Save'));
+  } else set.replaceChildren(el('small', { text: `Price ${s.price_per_kwh} ${cur} per kWh, other system ${s.other_system_watts} W (an admin sets these)` }));
+  box.querySelector('.mc-foot').textContent = 'Card power is measured by the graphics driver; the whole system adds the other watts set here. Energy counts only the time Studio was running' +
+    (st.monitored_h ? '' : ' (nothing measured yet)') + '.' + (s.price_per_kwh ? '' : ' Set the price per kWh to see the cost.');
+}
+function machineChart(e, W = 720) {      // drawn at the box's own width, so the labels keep their size on a phone and a wide screen
+  const H = Math.round(Math.min(240, Math.max(170, W * .28))), L = 44, B = 22, pts = e.points || [], span = e.to - e.from;
+  const top = Math.max(10, ...pts.map(p => p.total_w)) * 1.08;
+  const x = t => L + (t - e.from) / span * (W - L - 8), y = w => 8 + (1 - w / top) * (H - B - 8);
+  const line = key => pts.map((p, i) => `${i ? 'L' : 'M'}${x(p.t + e.bucket_s / 2).toFixed(1)},${y(p[key]).toFixed(1)}`).join('');
+  const NS = 'http://www.w3.org/2000/svg', svg = document.createElementNS(NS, 'svg');
+  svg.setAttribute('viewBox', `0 0 ${W} ${H}`); svg.setAttribute('role', 'img'); svg.setAttribute('aria-label', `Power over ${e.label.toLowerCase()}`);
+  const add = (tag, attrs, text) => { const n = document.createElementNS(NS, tag); for (const [k, v] of Object.entries(attrs)) n.setAttribute(k, v); if (text != null) n.textContent = text; svg.append(n); return n; };
+  for (let i = 0; i <= 4; i++) {
+    const w = top * i / 4, yy = y(w);
+    add('line', { x1: L, x2: W - 8, y1: yy, y2: yy, class: 'mc-grid-line' });
+    add('text', { x: L - 6, y: yy + 3, class: 'mc-axis', 'text-anchor': 'end' }, `${Math.round(w)}W`);
+  }
+  const fmt = t => { const d = new Date(t * 1000); return e.range === 'day' ? d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : d.toLocaleDateString([], { day: 'numeric', month: 'short' }); };
+  [[e.from, 'start'], [e.from + span / 2, 'middle'], [e.to, 'end']].forEach(([t, a]) => add('text', { x: x(t), y: H - 6, class: 'mc-axis', 'text-anchor': a }, fmt(t)));
+  if (pts.length > 1) {
+    add('path', { d: line('gpu_w') + `L${x(pts[pts.length - 1].t + e.bucket_s / 2)},${y(0)}L${x(pts[0].t + e.bucket_s / 2)},${y(0)}Z`, class: 'mc-area' });
+    if (e.settings.other_system_watts) add('path', { d: line('total_w'), class: 'mc-line total' });
+    add('path', { d: line('gpu_w'), class: 'mc-line gpu' });
+  } else add('text', { x: W / 2, y: H / 2, class: 'mc-axis', 'text-anchor': 'middle' }, 'Nothing measured in this period yet');
+  return svg;
+}
 
 /* ------------------------------------------------------------------ ComfyUI dashboard (admins, when comfyui_url is set) */
 const C = { open: lsGet('studio.cdash') === '1', timer: null, busy: false, built: null, off: false, shown: '' };

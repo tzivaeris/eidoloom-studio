@@ -32,7 +32,7 @@ import urllib.parse
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 # A private Studio for scripted runs: no waiting room limits, no backups, no questions to a person who is not there.
-PRIVATE_DEFAULTS = {"sandbox_default": False, "queue_idle_s": 86400, "queue_max_s": 864000, "backup_interval_h": 0, "ask_tool": False,
+PRIVATE_DEFAULTS = {"sandbox_default": False, "queue_idle_s": 86400, "queue_max_s": 864000, "backup_interval_h": 0, "energy_log": False, "ask_tool": False,
                     "tasks": False, "updates": False, "installer": False, "goal_resume": False,
                     "stop_apps_on_exit": True}
 

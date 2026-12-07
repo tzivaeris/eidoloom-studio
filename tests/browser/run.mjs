@@ -141,6 +141,37 @@ try {
     && (await page.locator('#dash .dash-res').first().innerText()).includes('42.0 GB') && (await page.locator('#dash .dash-res').nth(1).innerText()).includes('ComfyUI'), loadedText);
   check('with what is left of the card as Other', (await page.locator('#dash .dash-res').last().innerText()).includes('Other'));
   check('the colors are defined', await page.evaluate(() => ['blue', 'cyan', 'mint', 'green', 'yellow', 'orange', 'coral', 'red'].every(n => getComputedStyle(document.documentElement).getPropertyValue('--gauge-' + n).trim())));
+  section('this machine');
+  // the Manager's machine view inside Studio (2026-12-07): its gauges, the cards with their roles, the energy and its cost
+  const GB = 2 ** 30;
+  await page.route(/\/api\/machine(\?|$)/, route => route.fulfill({ json: { host: 'testbox', cards_power_w: 286, cpu: { percent: 14, threads: 32, temp_c: 65, temp_label: 'Tctl', power_w: null, power_note: 'readable by root only (powercap)', name: 'Test CPU' },
+    memory: { total: 64 * GB, used: 14 * GB, available: 50 * GB, swap_total: 8 * GB, swap_used: 6 * GB },
+    pressure: { percent: 89, band: 'red', label: 'Critical', source: 'free graphics memory', groups: { compute: 94, memory: 89, thermal: 23 }, raw: {} },
+    cards: [{ card: 'card1', pci: '0000:04:00.0', render: 'renderD128', name: 'Display card', vram_total: 4 * GB, vram_used: GB, busy: 100, power_w: 5, power_cap_w: 35, temps: { edge: 40 }, compute: false, gfx: '', outputs: ['HDMI-A-1'], display: true, role: 'display' },
+      { card: 'card2', pci: '0000:09:00.0', render: 'renderD129', name: 'Model card', vram_total: 24 * GB, vram_used: 23.5 * GB, busy: 94, power_w: 283, power_cap_w: 303, temps: { edge: 58, junction: 87, mem: 82 }, compute: true, gfx: 'gfx1100', outputs: [], display: false, role: 'compute' }] } }));
+  const now = Date.now() / 1000;
+  await page.route(/\/api\/machine\/energy/, route => route.fulfill({ json: { range: 'day', label: 'Last 24 hours', from: now - 86400, to: now, bucket_s: 900,
+    settings: { price_per_kwh: 0.115, other_system_watts: 0, currency: 'EUR' },
+    points: Array.from({ length: 96 }, (_, i) => ({ t: now - 86400 + i * 900, gpu_w: 20 + (i % 12) * 20, total_w: 20 + (i % 12) * 20 })),
+    stats: { gpu_now_w: 286, system_now_w: 286, average_w: 68.6, peak_w: 340, gpu_kwh: 1.647, total_kwh: 1.647, cost: 0.1894, monitored_h: 24, coverage: 100, per_day: 0.1894, per_month: 5.68, per_year: 69.14 } } }));
+  await page.click('#dash [aria-label="This machine"]');
+  await page.waitForSelector('.dialog.mc .mc-card');
+  await page.waitForFunction(() => document.querySelectorAll('.mc-tile').length === 12, null, { timeout: 8000 });
+  const mc = await page.evaluate(() => ({
+    gauges: [...document.querySelectorAll('.mc-ring')].map(r => r.getAttribute('aria-label')),
+    roles: [...document.querySelectorAll('.mc-role')].map(r => r.textContent),
+    tiles: [...document.querySelectorAll('.mc-tile')].map(t => t.innerText.replace(/\s+/g, ' ')),
+    lines: document.querySelectorAll('.mc-chart path.mc-line').length, why: document.querySelector('.mc-why').textContent }));
+  check('eight gauges: processor, engine, RAM, graphics memory, card power, junction, processor temperature, pressure',
+    mc.gauges.length === 8 && mc.gauges.includes('Card power: 283 W') && mc.gauges.includes('Card junction: 87°C') && mc.gauges.includes('System pressure: 89%'), mc.gauges);
+  check('each card with its role: the screen\'s and the model\'s', mc.roles.join('|') === 'Desktop display|Model compute · dedicated', mc.roles);
+  check('the energy figures and the cost in euros, with the chart of the cards\' power', mc.tiles.length === 12 && mc.tiles.some(x => x.includes('€0.19'))
+    && mc.tiles.some(x => x.includes('€69.14')) && mc.lines >= 1, mc.tiles);
+  check('the pressure line names its source', mc.why.includes('Critical') && mc.why.includes('free graphics memory'), mc.why);
+  await page.click('.dialog.mc [aria-label="Close"]');
+  check('and it closes', await page.locator('.dialog.mc').count() === 0);
+  await page.unroute(/\/api\/machine(\?|$)/);
+  await page.unroute(/\/api\/machine\/energy/);
   await page.click('#btn-dash');
   await page.unroute(/\/api\/model\/status/);
 

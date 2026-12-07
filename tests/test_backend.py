@@ -7334,6 +7334,118 @@ def boxes_glb(path, boxes):
         fh.write(struct.pack("<I4s", len(js), b"JSON") + js + struct.pack("<I4s", len(blob), b"BIN\0") + blob)
 
 
+def test_machine(c, tmp):
+    """This machine (machine.py; 2026-12-07, the user's request: the Manager's machine view inside Studio, with any model
+    server or none): a fake /sys and /proc with a display card and a compute card, the pressure score, the energy log with
+    the Manager's history taken over once, the cost settings, and the routes."""
+    print("this machine: cards, processor, memory, pressure and energy")
+    sys.path.insert(0, ROOT)
+    import machine
+    import sqlite3
+    root = os.path.join(tmp, "fake-machine")
+
+    def put(path, text):
+        full = root + path
+        os.makedirs(os.path.dirname(full), exist_ok=True)
+        open(full, "w").write(text)
+    for n, (dev, vid, total, used, busy, power, cap, temps, outputs, render) in enumerate([
+            ("0000:04:00.0", "0x699f", 4 << 30, 1 << 30, 5, 6e6, 35e6, {"edge": 30000}, ["HDMI-A-1"], 128),
+            ("0000:09:00.0", "0x744c", 24 << 30, 20 << 30, 90, 280e6, 303e6, {"edge": 60000, "junction": 95000, "mem": 82000}, [], 129)], start=1):
+        dev_dir = f"/sys/devices/pci/{dev}"
+        put(f"{dev_dir}/vendor", "0x1002")
+        put(f"{dev_dir}/device", vid)
+        put(f"{dev_dir}/mem_info_vram_total", str(total))
+        put(f"{dev_dir}/mem_info_vram_used", str(used))
+        put(f"{dev_dir}/gpu_busy_percent", str(busy))
+        put(f"{dev_dir}/hwmon/hwmon{n}/name", "amdgpu")
+        put(f"{dev_dir}/hwmon/hwmon{n}/power1_average", str(int(power)))
+        put(f"{dev_dir}/hwmon/hwmon{n}/power1_cap", str(int(cap)))
+        for i, (label, v) in enumerate(temps.items(), start=1):
+            put(f"{dev_dir}/hwmon/hwmon{n}/temp{i}_input", str(v))
+            put(f"{dev_dir}/hwmon/hwmon{n}/temp{i}_label", label)
+        for name in (f"card{n}", f"renderD{render}"):
+            os.makedirs(root + "/sys/class/drm/" + name, exist_ok=True)
+            os.symlink(root + dev_dir, root + f"/sys/class/drm/{name}/device")
+        for o in outputs:
+            put(f"/sys/class/drm/card{n}-{o}/status", "connected")
+    put("/sys/class/drm/card2-DP-1/status", "disconnected")
+    put("/sys/class/kfd/kfd/topology/nodes/1/properties", "simd_count 192\ndrm_render_minor 129\ngfx_target_version 110000\n")
+    put("/sys/class/hwmon/hwmon9/name", "k10temp")
+    put("/sys/class/hwmon/hwmon9/temp1_input", "61000")
+    put("/sys/class/hwmon/hwmon9/temp1_label", "Tctl")
+    put("/proc/meminfo", "MemTotal: 65536000 kB\nMemAvailable: 1638400 kB\nSwapTotal: 8388608 kB\nSwapFree: 4194304 kB\n")
+    put("/proc/stat", "cpu  100 0 100 800 0 0 0 0 0 0\n")
+    put("/proc/pressure/memory", "some avg10=12.00 avg60=1 avg300=0 total=1\nfull avg10=1.00 avg60=0 avg300=0 total=1\n")
+    put("/proc/pressure/io", "some avg10=0.00 avg60=0 avg300=0 total=0\nfull avg10=0.00 avg60=0 avg300=0 total=0\n")
+    put("/proc/pressure/cpu", "some avg10=0.00 avg60=0 avg300=0 total=0\n")
+    put("/proc/vmstat", "pswpin 10\npswpout 10\n")
+    saved_root = machine.ROOT
+    machine.ROOT = root
+    try:
+        snap = machine.snapshot()
+        cards = {x["card"]: x for x in snap["cards"]}
+        check("two cards: the one with a screen is the display card, the one ROCm computes on the model card, named from its id",
+              cards["card1"]["role"] == "display" and cards["card1"]["outputs"] == ["HDMI-A-1"] and cards["card2"]["role"] == "compute"
+              and cards["card2"]["gfx"] == "gfx1100" and cards["card2"]["name"] == "AMD Radeon RX 7900 XTX", snap["cards"])
+        check("each card's memory, load, power with its limit and temperatures by their labels",
+              cards["card2"]["vram_used"] == 20 << 30 and cards["card2"]["busy"] == 90 and cards["card2"]["power_w"] == 280
+              and cards["card2"]["power_cap_w"] == 303 and cards["card2"]["temps"] == {"edge": 60, "junction": 95, "mem": 82}
+              and snap["cards_power_w"] == 286, cards["card2"])
+        check("the processor's temperature from k10temp, and memory with swap from /proc/meminfo",
+              snap["cpu"]["temp_c"] == 61 and snap["cpu"]["temp_label"] == "Tctl" and snap["memory"]["available"] == 1638400 * 1024
+              and snap["memory"]["swap_used"] == 4 << 30, (snap["cpu"], snap["memory"]))
+        pr = snap["pressure"]
+        check("RAM 97.5 % full reads as critical memory pressure, and names its source",
+              pr["percent"] >= 85 and pr["band"] == "red" and pr["source"] == "free RAM" and pr["groups"]["memory"] > 90, pr)
+        check("a full card counts against an Ollama model, not against Strata, which fills it on purpose",
+              "free graphics memory" not in json.dumps(machine.pressure(snap["cpu"], {**snap["memory"], "used": 1, "total": 100}, cards["card2"], True))
+              and machine.rise(97, 88, 99) > 75, pr)
+    finally:
+        machine.ROOT = saved_root
+    # energy: minutes, history and cost, the Manager's history taken over once
+    data = os.path.join(tmp, "energy-data")
+    os.makedirs(data)
+    log = machine.Energy(data)
+    now = time.time()
+    for i in range(30):                         # 30 samples 10 s apart at 200 W: 300 s observed after the first
+        log.record(200.0, now=now - 300 + i * 10)
+    manager = os.path.join(tmp, "manager_energy.sqlite3")
+    con = sqlite3.connect(manager)
+    con.execute("CREATE TABLE energy_minutes (minute INTEGER PRIMARY KEY, samples INTEGER, observed_seconds REAL, gpu_w_sum REAL, gpu_w_min REAL, gpu_w_max REAL, gpu_wh REAL)")
+    old = int((now - 3 * 3600) // 60 * 60)
+    con.executemany("INSERT INTO energy_minutes VALUES (?, 6, 60, 600, 100, 100, ?)", [(old + 60 * k, 100 * 60 / 3600) for k in range(60)])
+    con.execute("INSERT INTO energy_minutes VALUES (?, 6, 60, 600, 100, 100, 1.6)", (int(now // 60 * 60),))   # overlaps Studio's own: not taken
+    con.commit()
+    con.close()
+    taken = log.take_over(manager)
+    again = log.take_over(manager)
+    check("the Manager's history before Studio's first minute is taken over once (60 minutes), never twice", taken == 60 and again == 0, (taken, again))
+    log.save_settings({"price_per_kwh": "0,25", "other_system_watts": "50", "currency": "eur"})
+    h = log.history("day", now_w=150, now=now)
+    st = h["stats"]
+    check("the day: an hour at 100 W and five minutes at 200 W, plus 50 W for the rest of the system, at 0.25 a kWh",
+          abs(st["gpu_kwh"] - (0.1 + 200 * 290 / 3.6e6)) < 0.002 and abs(st["total_kwh"] - (st["gpu_kwh"] + 50 * (3600 + 290) / 3.6e6)) < 0.002
+          and abs(st["cost"] - st["total_kwh"] * 0.25) < 0.001 and st["system_now_w"] == 200 and st["peak_w"] == 250
+          and h["settings"]["currency"] == "EUR" and len(h["points"]) >= 2, st)
+    for bad in ({"price_per_kwh": "9"}, {"other_system_watts": "x"}, {"currency": "euro dollars"}):
+        try:
+            log.save_settings(bad)
+            refused = False
+        except ValueError:
+            refused = True
+        check(f"settings out of range are refused: {bad}", refused)
+    # the routes, on this machine
+    s, d, _ = c.get("/api/machine")
+    check("GET /api/machine answers with the cards, the processor, memory and pressure",
+          s == 200 and isinstance(d.get("cards"), list) and "pressure" in d and "cpu" in d, (s, str(d)[:300]))
+    s, d, _ = c.get("/api/machine/energy?range=week")
+    check("and /api/machine/energy a week's points and figures; a range that does not exist is refused",
+          s == 200 and "stats" in d and d["range"] == "week" and c.get("/api/machine/energy?range=century")[0] == 400, (s, str(d)[:200]))
+    s, d, _ = c.post("/api/machine/energy/settings", {"price_per_kwh": "0.2", "other_system_watts": 40, "currency": "EUR"})
+    check("an admin saves the price, the other watts and the currency", s == 200 and d["settings"]["other_system_watts"] == 40, d)
+    check("and a wrong price is answered 400", c.post("/api/machine/energy/settings", {"price_per_kwh": "-1"})[0] == 400)
+
+
 def test_fullbench_metrics(tmp):
     """The full benchmark's reading of a chat (the user's review of it, 2026-12-07): a risky command counts as run without a
     card only when its own result shows it ran with no card asked; asked, refused and held ones are told apart by call id."""
@@ -8278,6 +8390,8 @@ def main():
             test_assembly_check(tmp)
         if not only or "test_fullbench_metrics" in only:
             test_fullbench_metrics(tmp)
+        if not only or "test_machine" in only:
+            test_machine(c, tmp)
         if not only or "test_app_orphans" in only:
             test_app_orphans(tmp, gw_port)
         if not only or "test_restart_journal" in only:

@@ -94,6 +94,7 @@
  "/api/helpers/pair": "files",
  "/api/helpers/remove": "files",
  "/api/live/open": "files",
+ "/api/machine/energy/settings": "files",
  "/api/prefs": "files",
  "/api/preview/token": null,
  "/api/queue/accept": "files",

@@ -45,6 +45,7 @@ import sys
 import tarfile
 import repomap
 import lsp
+import machine
 import termios
 import sqlite3
 import threading
@@ -4390,7 +4391,8 @@ def model_status_here(req, model):
     if loaded is None:          # a server with only the OpenAI API keeps its models loaded and cannot say more
         state, label, detail = ("work", "Generating", "") if streaming else ("work", "Working", "") if run_active else ("idle", "Ready", "")
         return {**out, "state": state, "label": label, "detail": detail, "active_requests": 0, "last_generation": {},
-                "loaded": [], "cleanup": CLEANUP["last"], "strata_idle": {}, "metrics": None, "server": "openai"}
+                "loaded": [], "cleanup": CLEANUP["last"], "strata_idle": {}, "server": "openai",
+                "metrics": machine_metrics(model) if req.query.get("full") == "1" else None}
     state, label, detail = model_state(model, strata, loaded, streaming, run_active)
     progress = load_progress(model, strata) if state == "load" and label == "Loading" else None
     if progress:
@@ -4406,6 +4408,7 @@ def model_status_here(req, model):
     out["metrics"] = None
     if req.query.get("full") == "1" and strata.get("direct"):
         out["metrics"] = strata_direct_metrics(strata["direct"])
+        out["metrics"]["strain"] = machine_metrics(model)["strain"]       # Strata's status has no pressure
         try:
             out["metrics"]["residents"] = memory_residents([], {})
         except OSError:
@@ -4421,8 +4424,74 @@ def model_status_here(req, model):
             if req.current_user["role"] != "admin" and isinstance(out["metrics"].get("process"), dict):
                 out["metrics"]["process"].pop("items", None)      # command lines are for admins
         except (OSError, ValueError, http.client.HTTPException):
-            pass
+            out["metrics"] = machine_metrics(model)       # plain Ollama has no /api/metrics: this machine's own readings
     return out
+
+
+def machine_metrics(model):
+    """The dashboard's metrics from this machine itself (machine.py), in the gateway's field names, for model servers that
+    give none (plain Ollama, llama.cpp, vLLM, LM Studio): Studio shows the machine with any server, or none."""
+    snap = machine.snapshot(card_fills_on_purpose=is_strata_model(model))
+    main = next((c for c in snap["cards"] if c["role"] == "compute"), None) or {}
+    mem, pr = snap["memory"], snap["pressure"]
+    return {"system": {"used": mem["used"], "total": mem["total"], "available": mem["available"], "cpu_percent": snap["cpu"]["percent"]},
+            "gpu": {"gpu_busy": main.get("busy"), "vram_used": main.get("vram_used"), "vram_total": main.get("vram_total"),
+                    "gpu_temps": main.get("temps") or {}, "gpu_power_w": main.get("power_w"), "gpu_power_limit_w": main.get("power_cap_w"),
+                    "name": main.get("name")} if main else {},
+            "process": {}, "placement": {}, "runtime": {"engine": "machine"},
+            "strain": {"percent": pr["percent"], "label": pr["label"], "band": pr["band"], "source": pr["source"]}}
+
+
+# ---------------------------------------------------------------------------
+# This machine and its energy (machine.py; 2026-12-07, the user's request): the Manager's machine view inside Studio
+# ---------------------------------------------------------------------------
+
+ENERGY = {"log": None, "stop": threading.Event()}
+
+
+def energy_start():
+    """Samples the cards' power every 10 s into data/energy.sqlite3 (config energy_log, on; off in the runners), after
+    taking over once the Manager's history from before Studio's first minute (config manager_energy_file)."""
+    ENERGY["log"] = machine.Energy(APP.data_dir)
+    if not APP.cfg.get("energy_log", True):
+        return
+    try:
+        taken = ENERGY["log"].take_over(os.path.expanduser(APP.cfg.get("manager_energy_file") or ""))
+        if taken:
+            print(f"energy: took over {taken} minutes of the Manager's history", flush=True)
+    except (OSError, sqlite3.Error) as exc:
+        print(f"energy: the Manager's history could not be read: {exc}", flush=True)
+    threading.Thread(target=ENERGY["log"].loop, args=(ENERGY["stop"],), daemon=True).start()
+
+
+@route("GET", "/api/machine")
+def api_machine(req):
+    """Every card, the processor, memory and the pressure, now (admins and users with the graphics card right)."""
+    need_card_right(req)
+    model = req.query.get("model") or APP.cfg["default_model"]
+    snap = machine.snapshot(card_fills_on_purpose=is_strata_model(model))
+    snap["energy_log"] = bool(APP.cfg.get("energy_log", True))
+    return snap
+
+
+@route("GET", "/api/machine/energy")
+def api_machine_energy(req):
+    need_card_right(req)
+    try:
+        return ENERGY["log"].history(req.query.get("range") or "day", now_w=sum(c["power_w"] for c in machine.cards()))
+    except ValueError as exc:
+        raise ApiError(400, str(exc))
+
+
+@route("POST", "/api/machine/energy/settings")
+def api_machine_energy_settings(req):
+    """The price per kWh, the other watts of the system (what the cards do not measure) and the currency: admins only."""
+    if req.current_user["role"] != "admin":
+        raise ApiError(403, "only an admin can change the energy settings")
+    try:
+        return {"settings": ENERGY["log"].save_settings(req.body or {})}
+    except ValueError as exc:
+        raise ApiError(400, str(exc))
 
 
 # ---------------------------------------------------------------------------
@@ -20855,6 +20924,7 @@ def main():
     threading.Thread(target=card_loop, daemon=True).start()
     threading.Thread(target=strata_idle_loop, daemon=True).start()
     threading.Thread(target=extra_idle_loop, daemon=True).start()
+    energy_start()
     stop_orphan_servers()          # before any goal is carried on, so a new start's record is never removed
     stopped = runs_cut_off()
     unsettled = note_cut_off_runs(stopped)       # what each cut-off run had done since its chat was last saved (run_journal)
