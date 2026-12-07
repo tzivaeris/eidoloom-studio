@@ -7913,6 +7913,7 @@ class Run:
         self.frozen_prompt = None             # the system prompt of this run's requests, fixed once it is built
         self.script_noted = False             # asked once to rewrite a reply that mixed Greek with other scripts
         self.words_noted = False              # asked once more, for misspellings and wrong agreement alone
+        self.card_noted = False               # a question card sent back once for other scripts, spelling or grammar
         self.words_pass = False               # the send-back being made is that second one
         self.words_asides = 0                 # notes after text with tool calls that had such words
         self.script_asides = 0                # notes after text that came with tool calls and mixed scripts
@@ -9071,19 +9072,46 @@ def clean_answers(questions, raw):
     return out
 
 
+def card_fields(questions, fix):
+    """Every text of a question card through fix (question, header, each option's label and description)."""
+    for q in questions:
+        q["question"], q["header"] = fix(q["question"]), fix(q.get("header") or "") or q.get("header")
+        for o in q["options"]:
+            o["label"], o["description"] = fix(o["label"]), fix(o.get("description") or "") or o.get("description")
+
+
+def card_text(questions):
+    return "\n".join(part for q in questions
+                     for part in [q["question"], q.get("header") or ""] + [o["label"] + " " + (o.get("description") or "") for o in q["options"]])
+
+
 def tool_ask_user(run, args):
     questions = clean_questions(args.get("questions", args if "question" in args else None))
     if APP.cfg.get("script_check", True):
-        for q in questions:
-            q["question"], q["header"] = repair_mixed(q["question"]), repair_mixed(q.get("header") or "") or q.get("header")
-            for o in q["options"]:
-                o["label"], o["description"] = repair_mixed(o["label"]), repair_mixed(o.get("description") or "") or o.get("description")
-        shown = "\n".join(part for q in questions
-                          for part in [q["question"], q.get("header") or ""] + [o["label"] + " " + (o.get("description") or "") for o in q["options"]])
+        # a card goes through the same Greek checks as a reply (2026-12-07, the user saw «FLAC侧» and «αρχεια», «Εσυ
+        # διαλεγεις», «Τελικο format παραδοσης» in a Swift 1.5 card: only mixed words were checked here): words that only
+        # lack their accent are mended, and other scripts, misspellings and wrong agreement send it back once
+        card_fields(questions, lambda s: mend_spelling(run, repair_mixed(s)) if s else s)
+        shown = card_text(questions)
         bad = mixed_words(shown)
         if bad:        # the card is shown as written, so a typo like «_potάμι» is fixed before the user sees it
             guard_event(run, "blocked", "script_check", "questions_sent_back", words=len(bad))
             return False, "Questions not shown", "The questions were not shown to the user. " + mixed_note(bad, "they have") + " Then call ask_user again."
+        if not run.card_noted:
+            why = []
+            foreign = sorted(set(FOREIGN_RE.findall(NOT_PROSE_RE.sub(" ", shown))))
+            if foreign:
+                why.append("characters of another script (" + " ".join(foreign[:8]) + ")")
+            language = asked_language(run.session["messages"], (run.session.get("goal") or {}).get("text")) or user_language(run.session["messages"])
+            if language == "Greek":
+                why += [r for r in (spelling_reason(run, shown), grammar_reason(run, shown)) if r]
+            if why:
+                run.card_noted = True
+                guard_event(run, "blocked", "script_check", "questions_words", reasons=len(why))
+                return False, "Questions not shown", ("The questions were not shown to the user: " + "; ".join(why) + "."
+                                                      + REWRITE_PLAINLY + " Then call ask_user again.")
+        else:
+            card_fields(questions, lambda s: drop_foreign(run, s) if s else s)      # sent back once: what is left of other scripts goes
     decision, note = run.ask(kind="question", questions=questions)
     answers = run.last_answers
     if decision != "accept" or not answers:

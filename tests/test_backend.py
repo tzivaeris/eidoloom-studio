@@ -2368,6 +2368,17 @@ def test_questions(c, projects, gw_port):
     sent_back = next((e for e in events if e["type"] == "tool_result" and e["name"] == "ask_user" and not e["ok"]), None)
     check("a question card with a word mixing alphabets goes back to the model unseen", sent_back and "potάμι" in sent_back["output"] and "not shown" in sent_back["output"], sent_back)
     check("and the fixed card is the only one the user sees", len(cards) == 1 and "ποτάμι" in json.dumps(cards[0]["questions"], ensure_ascii=False), cards)
+    # the user's report of 2026-12-07: «FLAC侧» in a Swift 1.5 card, where only mixed words were checked
+    events, _ = question_run(c, ws, "Please ask in another script", lambda ev: ("accept", [{"choices": ["WAV"], "text": ""}]))
+    cards = [e for e in events if e["type"] == "approval"]
+    sent_back = next((e for e in events if e["type"] == "tool_result" and e["name"] == "ask_user" and not e["ok"]), None)
+    check("a card with a character of another script goes back once, unseen, and the user sees the clean one",
+          sent_back and "侧" in sent_back["output"] and "another script" in sent_back["output"]
+          and len(cards) == 1 and "侧" not in json.dumps(cards[0]["questions"], ensure_ascii=False), (sent_back, cards))
+    events, _ = question_run(c, ws, "Please ask in another script stubbornly", lambda ev: ("accept", [{"choices": ["WAV"], "text": ""}]))
+    cards = [e for e in events if e["type"] == "approval"]
+    check("sent again unchanged, it is shown once without the stray character", len(cards) == 1
+          and "侧" not in json.dumps(cards[0]["questions"], ensure_ascii=False) and "FLAC με το ίδιο όνομα" in json.dumps(cards[0]["questions"], ensure_ascii=False), cards)
     written = run_agent(c, ws, c.post("/api/agent/sessions", {"ws": ws})[1]["id"], "Please write mixed letters", auto_apply=True)[1]
     result = next(e for e in written if e["type"] == "tool_result" and e["name"] == "write_file")
     check("a file written with a word mixing alphabets is saved, and the model is told which words, a Greek letter hidden in code too",

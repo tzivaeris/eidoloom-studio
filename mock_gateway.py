@@ -25,6 +25,7 @@ Special cases:
   - ComfyUI's /queue, /system_stats, /history and /view for Studio's ComfyUI dashboard: one finished picture, and a
     running one after POST /_mock/comfy {"busy": true}
   - "save the picture to PATH [as ID]": the mock MCP server's picture, then save_picture with the id Studio gave it
+  - "ask in another script" (and "stubbornly"): a question card with a Chinese character, sent back once; resent clean, or unchanged
   - "ask me": asks two questions with ask_user ("ask me one" sends a single question as a bare object), then finishes with the answer
   - "plan the rename": reads, tries an edit, runs `git status` and `touch made.txt`, sends a plan, then answers with numbered steps
   - "fail a lot": reads a different missing file every turn; "replan forever": sends a new plan every turn; "say nothing": an empty reply;
@@ -514,6 +515,16 @@ def plan(req):
         if tools_seen < len(script):
             return "", "Looking.", script[tools_seen]
         return "", "Here is my plan:\n1. Rename Sample to Demo in README.md\n2. Run the tests", None
+    if "ask in another script" in user_text.lower():
+        # A card with «FLAC侧» (Swift 1.5, 2026-12-07): sent back once; "stubbornly" sends it again unchanged, shown without it.
+        last = str(messages[-1].get("content", "")) if messages else ""
+        dirty = {"question": "Τελικό format παράδοσης;", "options": [{"label": "WAV", "description": "όπως θέλει το brief"},
+                                                                    {"label": "WAV και FLAC", "description": "FLAC侧 με το ίδιο όνομα"}]}
+        if tools_seen == 0 or (tools_seen == 1 and "not shown" in last and "stubbornly" in user_text.lower()):
+            return "", "A question.", ("ask_user", dirty)
+        if tools_seen == 1 and "not shown" in last:
+            return "", "Fixed it.", ("ask_user", {**dirty, "options": [dirty["options"][0], {"label": "WAV και FLAC", "description": "FLAC με το ίδιο όνομα"}]})
+        return "", "Done.", ("finish", {"summary": "Got: " + last[:300]})
     if "ask in mixed letters" in user_text.lower():
         # A question card with «potάμι»: Studio sends it back unseen; the second card is fixed.
         last = str(messages[-1].get("content", "")) if messages else ""
