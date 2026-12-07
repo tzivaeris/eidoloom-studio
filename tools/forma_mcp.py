@@ -121,12 +121,27 @@ def bwrap_path():
     return os.environ.get("FORMA_BWRAP") or shutil.which("bwrap") or ""
 
 
+NO_USERNS = {}
+
+
+def no_userns(bwrap):
+    """Flags that keep Forma, inside its jail, from making user namespaces of its own (bubblewrap 0.8+): the studio-bwrap
+    AppArmor profile lets bubblewrap make its namespace, not what runs in it (the user's review of 0.10.1)."""
+    if bwrap not in NO_USERNS:
+        try:
+            text = subprocess.run([bwrap, "--help"], capture_output=True, text=True, timeout=10).stdout
+        except (OSError, subprocess.TimeoutExpired):
+            text = ""
+        NO_USERNS[bwrap] = ["--unshare-user", "--disable-userns"] if "--disable-userns" in text else []
+    return NO_USERNS[bwrap]
+
+
 def jail_argv(work, readable=None):
     binary = os.path.realpath(forma_binary())
     argv = [bwrap_path(), "--dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp", "--ro-bind", binary, binary]
     if readable:
         argv += ["--ro-bind", readable, readable]
-    return argv + ["--bind", work, work, "--chdir", work, "--unshare-all", "--die-with-parent", "--new-session", "--clearenv",
+    return argv + ["--bind", work, work, "--chdir", work, "--unshare-all", *no_userns(argv[0]), "--die-with-parent", "--new-session", "--clearenv",
                    "--setenv", "HOME", work, "--setenv", "PATH", "/nonexistent"]
 
 
@@ -144,7 +159,7 @@ def jail_works():
                                           capture_output=True, text=True, timeout=20)
                     JAIL_OK["ok"] = proc.returncode == 0
                     err = (proc.stderr or "").strip().splitlines()[-1:] or [""]
-                    JAIL_OK["why"] = (f"bubblewrap may not run here ({err[0][:200]})" + (
+                    JAIL_OK["why"] = "" if proc.returncode == 0 else (f"bubblewrap may not run here ({err[0][:200]})" + (
                         ": AppArmor stops its user namespaces; Account & settings → Tools & setup → 3D modelling (Forma) "
                         "makes the root script that allows them" if "uid map" in err[0] or "Permission denied" in err[0] else ""))
         except (OSError, subprocess.TimeoutExpired) as e:

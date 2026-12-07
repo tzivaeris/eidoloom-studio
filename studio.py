@@ -1144,6 +1144,10 @@ def stop_orphan_servers():
     """At start-up: model servers an earlier Studio started and left running are stopped (the same process, by its start
     time), so none holds the graphics card with no one to stop it. 2026-12-05, the user's review."""
     data = read_json(extra_running_path(), {}) or {}
+    # one started just before a crash was not yet written down: its environment still names it (STUDIO_APP)
+    for key, (pid, start) in marked_apps(app_mark()).items():
+        if key.startswith("model-server ") and not any(isinstance(v, dict) and v.get("pid") == pid for v in data.values()):
+            data[key[len("model-server "):]] = {"pid": pid, "start": start}
     for url, item in list(data.items()):
         pid = item.get("pid") if isinstance(item, dict) else None
         if pid and pid_alive(pid) and item.get("start") is not None and process_start(pid) == item["start"]:
@@ -1260,11 +1264,13 @@ def extra_start(server, run=None, wait_s=None):
             log = open(log_path, "ab")
             EXTRA_STARTS[server["url"]] = {"at": time.time(), "log": log_path, "offset": log.tell(), "state": "starting"}
             try:
-                proc = subprocess.Popen(argv, stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, start_new_session=True)
+                proc = subprocess.Popen(argv, stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, start_new_session=True,
+                                        env={**os.environ, "STUDIO_APP": f"{app_mark()}:model-server {server['url']}"})
             except OSError as exc:
                 raise ModelError(f"could not start {server['name']}: {exc.strerror or exc}")
             finally:
                 log.close()
+            fault_point("server_started")
             EXTRA_PROCS[server["url"]] = {"proc": proc, "pid": proc.pid, "started": time.time(), "used": time.time()}
             extra_note_running(server, proc.pid)
             print(f"model server {server['name']} started (pid {proc.pid}): {server['command']}", flush=True)
@@ -1310,10 +1316,10 @@ def extra_stop(server):
     """Stops the server's process, if Studio started it."""
     with EXTRA_LOCK:
         entry = EXTRA_PROCS.pop(server["url"], None)
-        extra_note_running(server, None)
         if not entry or entry["proc"].poll() is not None:
+            extra_note_running(server, None)
             return False
-        try:
+        try:                       # ended first, written down after (the review of 0.10.1)
             os.killpg(entry["pid"], signal.SIGTERM)
             entry["proc"].wait(20)
         except (OSError, subprocess.TimeoutExpired):
@@ -1322,6 +1328,7 @@ def extra_stop(server):
                 entry["proc"].wait(10)
             except (OSError, subprocess.TimeoutExpired):
                 pass
+        extra_note_running(server, None)
         print(f"model server {server['name']} stopped", flush=True)
         return True
 
@@ -5731,6 +5738,23 @@ SHEET_VIEW_ROWS = 5000
 OFFICE_SLOTS = threading.Semaphore(2)
 
 
+NO_USERNS = {}
+
+
+def no_userns(bwrap):
+    """Flags that keep code inside a bubblewrap jail from making user namespaces of its own (bubblewrap 0.8+), or none.
+    The user's review of 0.10.1 (2026-12-07): the studio-bwrap AppArmor profile lets bubblewrap make its namespace, and
+    without these a test or tool inside could make further ones and be root with CAP_NET_ADMIN in them, the kernel surface
+    Ubuntu's restriction closes; checked by running `unshare -U` inside."""
+    if bwrap not in NO_USERNS:
+        try:
+            text = subprocess.run([bwrap, "--help"], capture_output=True, text=True, timeout=10).stdout
+        except (OSError, subprocess.TimeoutExpired):
+            text = ""
+        NO_USERNS[bwrap] = ["--unshare-user", "--disable-userns"] if "--disable-userns" in text else []
+    return NO_USERNS[bwrap]
+
+
 def office_jail(workdir):
     """The command prefix that runs a program in workdir (seen as /work) with no network and no home folder, or None."""
     bwrap = shutil.which("bwrap")
@@ -5738,7 +5762,7 @@ def office_jail(workdir):
         return None
     jail = [bwrap, "--ro-bind", "/usr", "/usr", "--ro-bind", "/etc", "/etc", "--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp",
             "--tmpfs", "/home", "--bind", workdir, "/work", "--chdir", "/work", "--setenv", "HOME", "/work",
-            "--unshare-all", "--die-with-parent", "--new-session"]
+            "--unshare-all", *no_userns(bwrap), "--die-with-parent", "--new-session"]
     for name in ("lib", "lib64", "bin", "sbin"):
         if os.path.islink("/" + name):
             jail[1:1] = ["--symlink", os.readlink("/" + name), "/" + name]
@@ -10359,7 +10383,7 @@ def tests_jail(project, copy, home=None):
         path = os.path.join(project, name)
         if os.path.isdir(path) and not os.path.islink(path):
             jail += ["--ro-bind", path, path]
-    jail += ["--unshare-all", "--die-with-parent", "--new-session", "--clearenv"]
+    jail += ["--unshare-all", *no_userns(jail[0]), "--die-with-parent", "--new-session", "--clearenv"]
     for name in JAIL_ENV:
         if os.environ.get(name):
             jail += ["--setenv", name, os.environ[name]]
@@ -10378,7 +10402,7 @@ def bwrap_works():
     if "ok" not in BWRAP_OK:
         bwrap = shutil.which("bwrap")
         try:
-            BWRAP_OK["ok"] = bool(bwrap) and subprocess.run([bwrap, *jail_system(), "--unshare-all", "--die-with-parent", "true"],
+            BWRAP_OK["ok"] = bool(bwrap) and subprocess.run([bwrap, *jail_system(), "--unshare-all", *no_userns(bwrap), "--die-with-parent", "true"],
                                                              capture_output=True, timeout=20).returncode == 0
         except (OSError, subprocess.TimeoutExpired):
             BWRAP_OK["ok"] = False
@@ -11418,6 +11442,44 @@ def mcp_launch(spec):
     return None if not spec else {key: spec.get(key) for key in ("transport", "command", "args", "env", "url", "headers")}
 
 
+def fault_point(name):
+    """Fault injection for the tests: with STUDIO_FAULT=<name>, Studio kills itself with SIGKILL here, as a crash or a
+    power cut would at that moment (the user's review of 0.10.1: kill it between starting a program and recording it)."""
+    if os.environ.get("STUDIO_FAULT") == name:
+        os.kill(os.getpid(), signal.SIGKILL)
+
+
+def app_mark():
+    """What this Studio's tool programs carry in their environment (STUDIO_APP=<mark>:<name>), the same for every Studio
+    on the same data folder: a program started just before a crash, not yet in running.json, is still found by it."""
+    return hashlib.sha256(os.path.realpath(APP.data_dir).encode()).hexdigest()[:16]
+
+
+def marked_apps(mark):
+    """{key: (pid, start)} of the running programs whose environment says STUDIO_APP=<mark>:<key>, session leaders only
+    (each program is started in its own session; its children carry the mark too)."""
+    found = {}
+    prefix = f"STUDIO_APP={mark}:".encode()
+    for entry in os.listdir("/proc"):
+        if not entry.isdigit():
+            continue
+        pid = int(entry)
+        try:
+            if os.getsid(pid) != pid:
+                continue
+            with open(f"/proc/{pid}/environ", "rb") as fh:
+                env = fh.read().split(b"\0")
+        except OSError:
+            continue
+        for item in env:
+            if item.startswith(prefix):
+                start = process_start(pid)
+                if start is not None:
+                    found[item[len(prefix):].decode("utf-8", "replace")] = (pid, start)
+                break
+    return found
+
+
 class AdoptedProc:
     """A program an earlier Studio started and left running when it was killed (SIGKILL, a power cut without a clean stop):
     the same process, known by its pid and start time, so it can be stopped like one this Studio started."""
@@ -11539,7 +11601,8 @@ class McpManager:
             return old[1]
         read, write = os.pipe()
         proc = subprocess.Popen([xvfb, "-displayfd", str(write), "-screen", "0", "1920x1080x24", "-nolisten", "tcp", "-noreset"],
-                                pass_fds=(write,), stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
+                                pass_fds=(write,), stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT, start_new_session=True,
+                                env={**os.environ, "STUDIO_APP": f"{app_mark()}:{name}@screen"})
         os.close(write)
         number = b""
         with os.fdopen(read, "rb") as pipe:
@@ -11547,6 +11610,9 @@ class McpManager:
         if not number.isdigit():
             proc.kill()
             raise RuntimeError("Xvfb did not start; see the log")
+        # a crash before this line, while Studio still waits for the number, ends Xvfb too (its pipe closes); one after it
+        # leaves a screen running that only its STUDIO_APP mark names
+        fault_point("screen_started")
         self.screens[name] = (proc, ":" + number.decode())
         self.note_apps()
         return ":" + number.decode()
@@ -11593,7 +11659,7 @@ class McpManager:
         with self.lock:
             proc = self.apps.get(spec["name"])
             if not proc or proc.poll() is not None:
-                env = dict(os.environ)
+                env = dict(os.environ, STUDIO_APP=f"{app_mark()}:{spec['name']}")
                 runtime = env.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}"
                 env.setdefault("XDG_RUNTIME_DIR", runtime)
                 log_path = self.app_log(spec["name"])
@@ -11618,6 +11684,7 @@ class McpManager:
                             env["WAYLAND_DISPLAY"] = "wayland-0"
                     proc = subprocess.Popen(shlex.split(os.path.expanduser(spec["app_command"])), env=env, stdin=subprocess.DEVNULL,
                                             stdout=log, stderr=subprocess.STDOUT, start_new_session=True, cwd=os.path.expanduser("~"))
+                fault_point("app_started")
                 self.apps[spec["name"]] = proc
                 self.crash_told.discard(spec["name"])
                 self.note_apps()
@@ -11688,6 +11755,10 @@ class McpManager:
         are stopped; otherwise they are taken back, so Blender keeps its scene and Stop, idle clean-up and a normal stop
         still end it."""
         data = read_json(self.apps_path(), {}) or {}
+        # one started just before a crash was not yet written down: its environment still names it (STUDIO_APP)
+        for key, (pid, start) in marked_apps(app_mark()).items():
+            if not (isinstance(data.get(key), dict) and data[key].get("pid") == pid):
+                data[key] = {"pid": pid, "start": start}
         for key, item in data.items():
             pid = item.get("pid") if isinstance(item, dict) else None
             if not pid or item.get("start") is None or not pid_alive(pid) or process_start(pid) != item["start"]:
@@ -11712,20 +11783,23 @@ class McpManager:
         with self.lock:
             proc = self.apps.pop(name, None)
             screen = self.screens.pop(name, None)
+        fault_point("app_stopping")
+        # ended first, written down after: a crash in between leaves a record of a dead process, never a live one unrecorded
         if screen and screen[0].poll() is None:
             screen[0].terminate()
-        self.note_apps()
-        if not proc or proc.poll() is not None:
-            return False
-        try:
-            os.killpg(proc.pid, signal.SIGTERM)
-            proc.wait(10)
-        except (OSError, subprocess.TimeoutExpired):
+        ended = False
+        if proc and proc.poll() is None:
+            ended = True
             try:
-                os.killpg(proc.pid, signal.SIGKILL)
-            except OSError:
-                pass
-        return True
+                os.killpg(proc.pid, signal.SIGTERM)
+                proc.wait(10)
+            except (OSError, subprocess.TimeoutExpired):
+                try:
+                    os.killpg(proc.pid, signal.SIGKILL)
+                except OSError:
+                    pass
+        self.note_apps()
+        return ended
 
     def status(self):
         out = []

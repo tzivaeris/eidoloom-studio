@@ -2575,7 +2575,7 @@ def test_plan_mode(c, projects):
                  "cat \"$HOME/$f\" 2>/dev/null && echo \"LEAK $f\"; done; "
                  + "".join(f"test -e {p} && echo 'SEEN {p}'; " for p in others)
                  + "echo \"env=${STUDIO_TEST_SECRET:-none}\"; $HOME/.cargo/bin/tool; $HOME/.local/bin/helper; "
-                 "python3 -c 'print(\"py-ran\")'; test -d /etc/ssl && echo ssl-seen; echo cache > $HOME/.cache-test && echo home-writable")
+                 "python3 -c 'print(\"py-ran\")'; test -d /etc/ssl && echo ssl-seen; echo cache > $HOME/.cache-test && echo home-writable" + "; unshare -U true 2>/dev/null && echo NESTED-USERNS || echo userns-refused")
         os.environ["STUDIO_TEST_SECRET"] = "env-secret"
         try:
             jr = subprocess.run(sm.tests_jail(jproject, jcopy, home=fake_home) + ["bash", "-c", probe], capture_output=True, text=True, timeout=60)
@@ -2586,6 +2586,12 @@ def test_plan_mode(c, projects):
               "LEAK" not in jout and "secret" not in jout, jout)
         check("nor folders and files of the system outside the allowlist (/mnt, /srv, /opt, /var/log, /etc/hostname…), nor Studio's environment",
               "SEEN" not in jout and "env=none" in jout, (others, jout))
+        if sm.no_userns(shutil.which("bwrap")):
+            # the review of 0.10.1: the studio-bwrap AppArmor profile lets bubblewrap make its namespace, never the tests inside
+            check("nor can the tests make user namespaces of their own (root and CAP_NET_ADMIN in them)",
+                  "userns-refused" in jout and "NESTED-USERNS" not in jout, jout)
+        else:
+            skip("nested user namespaces refused in the tests jail", "this bubblewrap has no --disable-userns (0.8+ has)")
         check("while programs still run: the home folder's program folders, python3, /etc/ssl, and an empty home to write caches in",
               all(w in jout for w in ("tool-ran", "helper-ran", "py-ran", "ssl-seen", "home-writable")), jout)
     english_with_greek = ("All three pieces are done. The search now treats sigma forms alike, so a prefix works. " * 6
@@ -6901,6 +6907,34 @@ def test_model_servers(tmp):
                 break
             time.sleep(0.25)
         check("and the next start of Studio stops it, so it does not hold the graphics card with no one to stop it", not wait_port_open(start_port))
+        # the review of 0.10.1: killed between starting the server and writing it down (fault injection)
+        servers[0].terminate()
+        servers[0].wait(60)
+        os.environ["STUDIO_FAULT"] = "server_started"
+        try:
+            servers[0] = start_studio(folder, config, port)
+        finally:
+            os.environ.pop("STUDIO_FAULT", None)
+        admin = Client(port)
+        admin.post("/api/auth/login", {"username": "admin", "password": "admin password"})
+        try:
+            admin.post("/api/admin/model_servers/power", {"url": start_url, "action": "start"})
+        except Exception:
+            pass
+        servers[0].wait(20)
+        for _ in range(60):
+            if wait_port_open(start_port):
+                break
+            time.sleep(0.25)
+        noted = read_json_file(os.path.join(os.path.dirname(os.path.realpath(config)), "data", "model_servers", "running.json")) or {}
+        check("killed between starting a model server and writing it down: the server comes up, unrecorded",
+              wait_port_open(start_port) and start_url not in noted, noted)
+        servers[0] = start_studio(folder, config, port)
+        for _ in range(60):
+            if not wait_port_open(start_port):
+                break
+            time.sleep(0.25)
+        check("the next start of Studio still finds it by its STUDIO_APP mark and stops it", not wait_port_open(start_port))
         admin = Client(port)
         admin.post("/api/auth/login", {"username": "admin", "password": "admin password"})
         bob = Client(port)
@@ -7271,6 +7305,71 @@ def test_goal_resume_stress(tmp, gw_port):
         proc.wait(20)
 
 
+def boxes_glb(path, boxes):
+    """A .glb of axis-aligned boxes, each its own closed mesh: (centre, size) in metres, Y up."""
+    import struct
+    pos, idx = [], []
+    faces = [(0, 2, 1), (0, 3, 2), (4, 5, 6), (4, 6, 7), (0, 1, 5), (0, 5, 4), (2, 3, 7), (2, 7, 6), (1, 2, 6), (1, 6, 5), (0, 4, 7), (0, 7, 3)]
+    for (cx, cy, cz), (sx, sy, sz) in boxes:
+        base = len(pos)
+        for dz in (-1, 1):
+            for dx, dy in ((-1, -1), (1, -1), (1, 1), (-1, 1)):
+                pos.append((cx + dx * sx / 2, cy + dy * sy / 2, cz + dz * sz / 2))
+        idx += [base + i for f in faces for i in f]
+    vbin = b"".join(struct.pack("<3f", *p) for p in pos)
+    ibin = b"".join(struct.pack("<I", i) for i in idx)
+    blob = vbin + ibin
+    doc = {"asset": {"version": "2.0"}, "scene": 0, "scenes": [{"nodes": [0]}], "nodes": [{"mesh": 0}],
+           "meshes": [{"primitives": [{"attributes": {"POSITION": 0}, "indices": 1}]}],
+           "buffers": [{"byteLength": len(blob)}],
+           "bufferViews": [{"buffer": 0, "byteOffset": 0, "byteLength": len(vbin)}, {"buffer": 0, "byteOffset": len(vbin), "byteLength": len(ibin)}],
+           "accessors": [{"bufferView": 0, "componentType": 5126, "count": len(pos), "type": "VEC3",
+                          "min": [min(p[i] for p in pos) for i in range(3)], "max": [max(p[i] for p in pos) for i in range(3)]},
+                         {"bufferView": 1, "componentType": 5125, "count": len(idx), "type": "SCALAR"}]}
+    js = json.dumps(doc).encode()
+    js += b" " * (-len(js) % 4)
+    blob += b"\0" * (-len(blob) % 4)
+    with open(path, "wb") as fh:
+        fh.write(struct.pack("<4sII", b"glTF", 2, 12 + 8 + len(js) + 8 + len(blob)))
+        fh.write(struct.pack("<I4s", len(js), b"JSON") + js + struct.pack("<I4s", len(blob), b"BIN\0") + blob)
+
+
+def test_assembly_check(tmp):
+    """Where an assembly's parts are (the user's review of 0.10.1: a toy car passed the 3D trial with a wheel hanging
+    under its middle, a fan with a crossed base): sandbox/assembly_check.py on cars and fans made of boxes."""
+    print("3D assemblies: where the parts are")
+    sys.path.insert(0, os.path.join(ROOT, "sandbox"))
+    import assembly_check as ac
+    folder = os.path.join(tmp, "assemblies")
+    os.makedirs(folder)
+    body = ((0, 0.03, 0), (0.12, 0.03, 0.05))
+    cabin = ((0, 0.055, 0), (0.05, 0.02, 0.045))
+    axles = [((x, 0.012, 0), (0.005, 0.005, 0.072)) for x in (-0.04, 0.04)]
+    wheels = [((x, 0.012, z), (0.024, 0.024, 0.009)) for x in (-0.04, 0.04) for z in (-0.036, 0.036)]
+    good = os.path.join(folder, "car.glb")
+    boxes_glb(good, [body, *axles, *wheels])
+    res = ac.check("car", good)
+    check("a toy car of a body, two axles and four wheels in place passes", res["ok"] and res["pieces"] == 7, res)
+    middle = os.path.join(folder, "car-middle.glb")
+    boxes_glb(middle, [body, *axles, *wheels[:3], ((0, 0.012, 0.036), (0.024, 0.024, 0.009))])
+    res = ac.check("car", middle)
+    check("one with a wheel under the middle of the body fails, and says so", not res["ok"]
+          and any("middle" in w for w in res["why"]), res)
+    hanging = os.path.join(folder, "car-hanging.glb")
+    boxes_glb(hanging, [body, *axles, *wheels[:3], ((0.04, 0.03, 0.06), (0.024, 0.024, 0.009))])
+    res = ac.check("car", hanging)
+    check("one with a wheel off the ground and away from its axle fails",
+          not res["ok"] and any("ground" in w or "touch" in w or "axle" in w for w in res["why"]), res)
+    bumper = os.path.join(folder, "car-bumper.glb")
+    boxes_glb(bumper, [body, *axles, *wheels, ((0.062, 0.03, 0), (0.006, 0.01, 0.046))])
+    res = ac.check("car", bumper)
+    check("an extra piece across the car (a bumper, as Qwen4 added) is not taken for an axle", res["ok"], res)
+    up = os.path.join(folder, "car-z-up.glb")
+    boxes_glb(up, [((x, z, y), (sx, sz, sy)) for (x, y, z), (sx, sy, sz) in [body, *axles, *wheels]])
+    res = ac.check("car", up)
+    check("the same car with Z up passes too (Blender's own axes)", res["ok"] and res["found"]["up"].endswith("z"), res)
+
+
 def test_forma(tmp):
     """The Forma tool server (tools/forma_mcp.py, 2026-12-06, the user's request): a script builds a model whose facts and
     four-view picture come back, saved files land only inside the roots, a broken script says why."""
@@ -7329,6 +7428,19 @@ def test_forma(tmp):
     stopped, told = run_without({"FORMA_BWRAP": fake})
     check("a bubblewrap stopped by AppArmor: Forma refuses, names the error and points to Tools & setup",
           stopped and "uid map" in told and "AppArmor" in told and "Tools & setup" in told, told)
+
+
+def read_json_file(path):
+    try:
+        return json.load(open(path))
+    except (OSError, ValueError):
+        return None
+
+
+def sm_mark(data_dir):
+    """studio.app_mark() for a Studio whose data folder is data_dir."""
+    import hashlib
+    return hashlib.sha256(os.path.realpath(data_dir).encode()).hexdigest()[:16]
 
 
 def test_app_orphans(tmp, gw_port):
@@ -7396,6 +7508,89 @@ def test_app_orphans(tmp, gw_port):
     finally:
         proc.terminate()
         proc.wait(20)
+        pid = app_pid()
+        if pid:
+            os.kill(pid, signal.SIGKILL)
+    # the review of 0.10.1: Studio killed inside the windows where a program runs but running.json does not say so
+    def faulty(point):
+        os.environ["STUDIO_FAULT"] = point
+        try:
+            return start_studio(folder, config, port)
+        finally:
+            os.environ.pop("STUDIO_FAULT", None)
+
+    def recorded():
+        return read_json_file(os.path.join(data, "mcp-apps", "running.json")) or {}
+
+    def gone(pid):
+        for _ in range(40):
+            if not os.path.exists(f"/proc/{pid}"):
+                return True
+            time.sleep(0.25)
+        return False
+
+    def start_killed(point):
+        nonlocal proc
+        proc = faulty(point)
+        try:
+            login().post("/api/admin/mcp/app", {"name": "mock", "action": "start"})
+        except Exception:
+            pass                                  # the request dies with Studio
+        proc.wait(20)
+        return app_pid()
+    json.dump(base, open(config, "w"))
+    proc = None
+    try:
+        pid = start_killed("app_started")
+        check("killed between starting a program and writing it down: the program runs and running.json does not name it",
+              pid and "mock" not in recorded(), (pid, recorded()))
+        proc = start_studio(folder, config, port)
+        c = login()
+        st = status(c)
+        check("the next Studio still finds it by the mark in its environment (STUDIO_APP) and takes it back",
+              st.get("running") and st.get("started_by_studio") and app_pid() == pid, st)
+        c.post("/api/admin/mcp/app", {"name": "mock", "action": "stop"})
+        check("and its Stop ends it", gone(pid))
+        c.post("/api/admin/mcp/app", {"name": "mock", "action": "start"})
+        pid = app_pid()
+        proc.terminate()
+        proc.wait(20)
+        proc = faulty("app_stopping")
+        try:
+            login().post("/api/admin/mcp/app", {"name": "mock", "action": "stop"})
+        except Exception:
+            pass
+        proc.wait(20)
+        proc = start_studio(folder, config, port)
+        c = login()
+        st = status(c)
+        check("killed while stopping it (taken off the list, not yet ended): the next Studio takes it back and Stop ends it",
+              st.get("started_by_studio") and app_pid() == pid
+              and c.post("/api/admin/mcp/app", {"name": "mock", "action": "stop"})[0] == 200 and gone(pid), st)
+        proc.terminate()
+        proc.wait(20)
+        if shutil.which("Xvfb"):
+            spec = json.load(open(os.path.join(data, "mcp.json")))
+            spec["servers"][0]["app_window"] = "hidden"
+            json.dump(spec, open(os.path.join(data, "mcp.json"), "w"))
+            start_killed("screen_started")
+            screens = subprocess.run(["pgrep", "-f", "Xvfb -displayfd"], capture_output=True, text=True).stdout.split()
+            mine = [int(s) for s in screens if f"STUDIO_APP={sm_mark(data)}:mock@screen".encode() in open(f"/proc/{s}/environ", "rb").read()]
+            check("killed between starting the invisible screen and writing it down: the screen runs, unrecorded",
+                  len(mine) == 1 and "mock@screen" not in recorded(), (mine, recorded()))
+            proc = start_studio(folder, config, port)
+            c = login()
+            c.post("/api/admin/mcp/app", {"name": "mock", "action": "start"})
+            c.post("/api/admin/mcp/app", {"name": "mock", "action": "stop"})
+            check("the next Studio takes the screen back, so stopping the program ends its screen too", mine and gone(mine[0]), mine)
+            spec["servers"][0].pop("app_window")
+            json.dump(spec, open(os.path.join(data, "mcp.json"), "w"))
+        else:
+            skip("an invisible screen started just before a crash", "Xvfb is not installed here")
+    finally:
+        if proc and proc.poll() is None:
+            proc.terminate()
+            proc.wait(20)
         pid = app_pid()
         if pid:
             os.kill(pid, signal.SIGKILL)
@@ -7999,6 +8194,8 @@ def main():
             test_goal_resume_stress(tmp, gw_port)
         if not only or "test_forma" in only:
             test_forma(tmp)
+        if not only or "test_assembly_check" in only:
+            test_assembly_check(tmp)
         if not only or "test_app_orphans" in only:
             test_app_orphans(tmp, gw_port)
         if not only or "test_restart_journal" in only:

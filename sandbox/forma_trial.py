@@ -21,6 +21,7 @@ import time
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 sys.path.insert(0, os.path.join(ROOT, "tools"))
+import assembly_check
 import eidoloom_sdk  # noqa: E402
 import forma_mcp  # noqa: E402
 
@@ -42,9 +43,9 @@ HARD = {
              {"size": (44, 44, 10), "genus": 1}),
     "bracket": ("an L-shaped bracket bent from 3 mm plate: one leg 50 mm long, the other 40 mm, both 30 mm wide, with two "
                 "5 mm holes in each leg", {"size": (50, 40, 30), "genus": 4}),
-    "car": ("a toy car as separate parts: a body about 120 mm long, four wheels and two axles", {"longest": 120, "pieces": 7}),
+    "car": ("a toy car as separate parts: a body about 120 mm long, four wheels and two axles", {"longest": 120, "pieces": 7, "layout": "car"}),
     "fan": ("a desk fan as separate parts: a round base, a stand, a motor housing, three blades and a front guard",
-            {"pieces": 6}),
+            {"pieces": 7, "layout": "fan"}),
 }
 SIZE_TOL = 0.05
 
@@ -79,6 +80,11 @@ def check(model_file, want):
         why.append(f"{facts.get('components')} separate pieces, not {want['pieces']} or more")
     if "genus" in want and not facts.get("watertight"):
         why.append("not closed (watertight)")
+    if want.get("layout"):
+        # where the parts are, not only how many (the review of 0.10.1: a car passed with a wheel under its middle)
+        placed = assembly_check.check(want["layout"], model_file)
+        out["layout"] = placed.get("found")
+        why += [w for w in placed.get("why", []) if "separate pieces" not in w]
     out.update(ok=not why, why=why)
     return out
 
@@ -131,6 +137,7 @@ def main():
     ap.add_argument("--reps", type=int, default=3)
     ap.add_argument("--set", default="simple", choices=("simple", "hard"))
     ap.add_argument("--minutes", type=float, default=20)
+    ap.add_argument("--gateway", help="the model gateway (default: this machine's studio.config.json)")
     a = ap.parse_args()
     out = os.path.abspath(a.out)
     tag = a.model.replace(":", "_").replace("/", "_")
@@ -156,7 +163,7 @@ def main():
     results_path = os.path.join(out, "results.json")
     results = json.load(open(results_path)) if os.path.exists(results_path) else []
     done = {(r["model"], r["arm"], r["object"], r["rep"]) for r in results}
-    with eidoloom_sdk.Studio.private(cfg.get("gateway", "http://127.0.0.1:8787"), folders=[work], data_dir=data, features=features) as studio:
+    with eidoloom_sdk.Studio.private(a.gateway or cfg.get("gateway", "http://127.0.0.1:8787"), folders=[work], data_dir=data, features=features) as studio:
         names = [m.get("name") for m in studio.models()]       # the list tells Studio which server has each model
         if a.model not in names:
             sys.exit(f"{a.model} is not among the models: {names[:30]}")

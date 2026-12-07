@@ -531,7 +531,11 @@ profile studio-chromium @{HOME}/.cache/ms-playwright/chromium-*/chrome-linux64/c
 # program outside an AppArmor profile that allows them gets "setting up uid map: Permission denied", so in Studio's
 # systemd service Forma refused every call and the tests jail fell back to asking, while both worked from a desktop
 # terminal (the night benchmark of 2026-12-07). The same pattern Ubuntu ships for flatpak: bwrap may make namespaces;
-# what runs inside still gets only what Studio's jails bind.
+# what runs inside still gets only what Studio's jails bind. What it changes (the user's review of 0.10.1): a program a
+# systemd unit starts is already "unconfined" to AppArmor, so the profile takes no other limit away; it gives back the one
+# thing the restriction took, making user namespaces, to bwrap and to what runs under it. So every Studio jail also passes
+# `--unshare-user --disable-userns` (bubblewrap 0.8+, `no_userns`): code inside cannot make namespaces of its own, the
+# kernel surface the restriction is there for (checked with `unshare -U` in the jail).
 BWRAP_PROFILE = """abi <abi/4.0>,
 include <tunables/global>
 
