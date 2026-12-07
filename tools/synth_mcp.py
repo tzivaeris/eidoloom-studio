@@ -186,7 +186,10 @@ def tone(layer, rate):
     if wave_name not in WAVES:
         raise Failure(f"wave {wave_name!r} is not one of {', '.join(WAVES)}")
     vib = layer.get("vibrato") or {}
-    vr, vd = float(vib.get("rate", 0)), float(vib.get("depth", 0))
+    vr, vd = float(vib.get("rate", 0)), abs(float(vib.get("depth", 0)))
+    # depth in semitones (2026-12-07: Swift 1.5 wrote 8 and 10 when it was read as a share of the frequency, which swung the
+    # pitch through zero); a number above 12 is taken as cents, as a model may write those
+    vd = vd / 100 if vd > 12 else vd
     linear = layer.get("curve") == "linear"
     duty = float(layer.get("duty", 0.5))
     phase, out = 0.0, []
@@ -194,7 +197,7 @@ def tone(layer, rate):
         x = i / max(1, n - 1)
         f = (f0 + (f1 - f0) * x) if linear else f0 * (f1 / f0) ** x
         if vr and vd:
-            f *= 1 + vd * math.sin(2 * math.pi * vr * i / rate)
+            f *= 2 ** (vd * math.sin(2 * math.pi * vr * i / rate) / 12)
         phase += f / rate
         out.append(osc(wave_name, phase, duty))
     return out
@@ -421,7 +424,7 @@ SPEC = """Synth recipes (synth_sound): {path, seconds, layers, scale?, peak_db?,
 - Each layer has start (s), length (s, default: to the end), volume (0-1, default 1) and one kind:
 
   tone   {wave: sine|triangle|square|saw|pulse, note: "G5" or freq: 880, to: note or Hz (an exponential sweep, or
-          curve: "linear"), vibrato: {rate, depth}, duty (pulse)}
+          curve: "linear"), vibrato: {rate: Hz (4-8 is a singer's), depth: semitones (0.1 subtle to 1 wide)}, duty (pulse)}
   noise  {color: white|pink|brown, seed}
   notes  {notes: ["G5", "B5", "D6"], step: 0.08 (or times: [...]), length: each note's ring (s), timbre: marimba|
           xylophone|bell|glass|wood|kalimba|music box|soft|pluck, hardness: 0-1 (the mallet's click), volumes: [...],

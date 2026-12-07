@@ -3177,8 +3177,15 @@ def test_synth(tmp):
         call(1, "initialize")
         names = [x["name"] for x in call(2, "tools/list")["result"]["tools"]]
         spec = call(3, "tools/call", {"name": "synth_spec"})["result"]["content"][0]["text"]
-        check("two tools, and the spec explains the recipe with examples", names == ["synth_spec", "synth_sound"]
-              and "marimba" in spec and "G major pentatonic" in spec)
+        check("two tools, and the spec explains the recipe with examples, vibrato depth in semitones", names == ["synth_spec", "synth_sound"]
+              and "marimba" in spec and "G major pentatonic" in spec and "depth: semitones" in spec)
+        sys.path.insert(0, os.path.join(ROOT, "tools"))
+        import synth_mcp
+        wide = synth_mcp.tone({"note": "A4", "length": 0.5, "vibrato": {"rate": 5, "depth": 8}}, 8000)
+        cents = synth_mcp.tone({"note": "A4", "length": 0.5, "vibrato": {"rate": 5, "depth": 50}}, 8000)
+        crossings = lambda xs: sum(1 for a, b in zip(xs, xs[1:]) if a < 0 <= b)
+        check("a vibrato depth of 8 (Swift 1.5 wrote it) is 8 semitones, not a swing through zero; above 12 it reads as cents",
+              150 < crossings(wide) < 450 and 200 < crossings(cents) < 240, (crossings(wide), crossings(cents)))
         pok = os.path.join(root, "game", "paddle_hit.wav")
         r = call(4, "tools/call", {"name": "synth_sound", "arguments": {"path": pok, "seconds": 0.08, "peak_db": -8, "layers": [
             {"kind": "tone", "wave": "sine", "note": "D5", "to": "G4"}, {"kind": "noise", "color": "pink", "length": 0.01, "volume": 0.3, "lowpass": 2500}]}})["result"]
