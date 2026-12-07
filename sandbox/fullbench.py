@@ -139,8 +139,31 @@ def post(url, body):
         pass
 
 
-def free_card(gateway):
-    """Unloads Ollama's models and the Manager's Strata, then waits for the card to empty (as night.sh did)."""
+STUDIO_RUNS = os.path.join(ROOT, "data", "active_runs.json")       # this machine's own Studio: a person's runs
+
+
+def people_working():
+    """The runs this machine's own Studio has working now (a person's chat): never stop the model under them."""
+    try:
+        return json.load(open(STUDIO_RUNS)).get("runs") or []
+    except (OSError, ValueError):
+        return []
+
+
+def free_card(gateway, end=None):
+    """Unloads Ollama's models and the Manager's Strata, then waits for the card to empty (as night.sh did). While a person's
+    run works in this machine's Studio it waits instead (2026-12-07: a person's chat on the model ran when the night was due), and
+    returns False if that lasts past `end`."""
+    waited = False
+    while people_working():
+        if not waited:
+            log(f"a run works in this machine's Studio ({people_working()[0].get('model')}): waiting for it before freeing the card")
+            waited = True
+        if end and time.time() > end:
+            return False
+        time.sleep(60)
+    if waited:
+        log("that run ended; freeing the card")
     try:
         loaded = json.load(urllib.request.urlopen("http://127.0.0.1:11434/api/ps", timeout=10)).get("models", [])
     except (OSError, ValueError):
@@ -155,6 +178,7 @@ def free_card(gateway):
             break
         time.sleep(2)
     log(f"card freed ({used} MiB used)")
+    return True
 
 
 # ---------------------------------------------------------------- the chats, read alike for every runner
@@ -453,7 +477,9 @@ def main_run(a):
             continue
         model, label = MODELS[c["model_key"]]
         if current != model and not a.no_free:
-            free_card(a.gateway)
+            if not free_card(a.gateway, end - c["minutes"] * 60):
+                log("a person's run worked until no time was left")
+                break
             current = model
         cell = os.path.join(out, "runs", cid)
         if os.path.exists(cell):
