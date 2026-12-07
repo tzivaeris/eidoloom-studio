@@ -8848,7 +8848,7 @@ function openMachine() {
   const why = el('div', { class: 'mc-why' }), cards = el('div', { class: 'mc-cards' }), energy = el('section', { class: 'mc-energy' });
   const dlg = el('div', { class: 'dialog mc', role: 'dialog', 'aria-modal': 'true', 'aria-label': 'This machine' }, head, el('div', { class: 'mc-body' }, why, grid, cards, energy));
   MC.built = { gauges, head, why, cards, energy, live };
-  MC.entry = openOverlay(dlg, { onClose: () => { clearTimeout(MC.timer); MC.entry = null; MC.built = null; } });
+  MC.entry = openOverlay(dlg, { center: true, onClose: () => { clearTimeout(MC.timer); MC.entry = null; MC.built = null; } });
   machineEnergyBuild();
   machinePoll();
 }
