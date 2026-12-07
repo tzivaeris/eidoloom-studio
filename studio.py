@@ -1145,9 +1145,12 @@ def stop_orphan_servers():
     time), so none holds the graphics card with no one to stop it. 2026-12-05, the user's review."""
     data = read_json(extra_running_path(), {}) or {}
     # one started just before a crash was not yet written down: its environment still names it (STUDIO_APP)
-    for key, (pid, start) in marked_apps(app_mark()).items():
-        if key.startswith("model-server ") and not any(isinstance(v, dict) and v.get("pid") == pid for v in data.values()):
-            data[key[len("model-server "):]] = {"pid": pid, "start": start}
+    for key, procs in marked_apps(app_mark()).items():
+        if not key.startswith("model-server "):
+            continue
+        for n, (pid, start) in enumerate(procs):          # every one: they are all stopped
+            if not any(isinstance(v, dict) and v.get("pid") == pid for v in data.values()):
+                data[key[len("model-server "):] + (f" #{n + 1}" if n else "")] = {"pid": pid, "start": start}
     for url, item in list(data.items()):
         pid = item.get("pid") if isinstance(item, dict) else None
         if pid and pid_alive(pid) and item.get("start") is not None and process_start(pid) == item["start"]:
@@ -5758,7 +5761,7 @@ def no_userns(bwrap):
 def office_jail(workdir):
     """The command prefix that runs a program in workdir (seen as /work) with no network and no home folder, or None."""
     bwrap = shutil.which("bwrap")
-    if not bwrap:
+    if not bwrap or not no_userns(bwrap):           # 0.8+ only: never a weaker jail without saying so
         return None
     jail = [bwrap, "--ro-bind", "/usr", "/usr", "--ro-bind", "/etc", "/etc", "--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp",
             "--tmpfs", "/home", "--bind", workdir, "/work", "--chdir", "/work", "--setenv", "HOME", "/work",
@@ -5782,7 +5785,8 @@ def office_convert(full, target):
     with tempfile.TemporaryDirectory(prefix="studio-office-") as tmp:
         jail = office_jail(tmp)
         if jail is None:
-            raise ApiError(400, "bubblewrap is not installed here (sudo apt install bubblewrap), so documents are not opened")
+            raise ApiError(400, (BWRAP_OLD if shutil.which("bwrap") else "bubblewrap is not installed here (sudo apt install bubblewrap)")
+                           + ", so documents are not opened")
         shutil.copyfile(full, os.path.join(tmp, "in" + ext))
         with OFFICE_SLOTS:
             try:
@@ -10321,9 +10325,8 @@ TESTS_COPY_CARD = ("The tests run in a temporary copy of the project, with no ne
                    "anything out.")
 TESTS_BOX_CARD = ("The tests run in a temporary copy of the project inside the folder's container, so they cannot change its "
                   "files; the container's internet setting still applies.")
-TESTS_OPEN_CARD = ("The tests run in a temporary copy of the project, so they cannot change its files, but bubblewrap is not "
-                   "installed here (sudo apt install bubblewrap): they run with your account's rights, can read your other "
-                   "files and reach the network.")
+TESTS_OPEN_CARD = ("The tests run in a temporary copy of the project, so they cannot change its files, but they cannot be "
+                   "walled off here ({why}): they run with your account's rights, can read your other files and reach the network.")
 TESTS_COPY_STATUS = "Ran the tests in a temporary copy of the project, since this run changes nothing."
 TESTS_COPY_NOTE = ("Studio ran this in a temporary copy of the project, since this run must not change anything and the tests "
                    "run the project's code; files it made there (gone now): {made}. {where}")
@@ -10394,18 +10397,35 @@ def tests_jail(project, copy, home=None):
 BWRAP_OK = {}
 
 
+BWRAP_OLD = ("bubblewrap here is older than 0.8, so it cannot keep programs inside from making user namespaces of their "
+             "own (--disable-userns); Studio's jails need 0.8 or newer (Ubuntu 24.04 and Debian 12 have it)")
+
+
 def bwrap_works():
-    """Whether bubblewrap is here and may run (an AppArmor rule against user namespaces stops it on some Ubuntu machines,
-    GitHub's runners among them); tried once. STUDIO_NO_BWRAP=1 says no (tests of the path without it)."""
+    """Whether bubblewrap is here, may run (an AppArmor rule against user namespaces stops it on some Ubuntu machines,
+    GitHub's runners among them) and can keep what runs inside from making namespaces of its own (0.8+, the user's review
+    of 0.10.1: never a weaker jail without saying so); tried once, the reason in BWRAP_OK["why"]. STUDIO_NO_BWRAP=1 says
+    no (tests of the path without it)."""
     if os.environ.get("STUDIO_NO_BWRAP"):
+        BWRAP_OK.setdefault("why", "bubblewrap is turned off for these tests")
         return False
     if "ok" not in BWRAP_OK:
         bwrap = shutil.which("bwrap")
+        why = ""
         try:
-            BWRAP_OK["ok"] = bool(bwrap) and subprocess.run([bwrap, *jail_system(), "--unshare-all", *no_userns(bwrap), "--die-with-parent", "true"],
-                                                             capture_output=True, timeout=20).returncode == 0
-        except (OSError, subprocess.TimeoutExpired):
-            BWRAP_OK["ok"] = False
+            if not bwrap:
+                why = "bubblewrap is not installed here (sudo apt install bubblewrap)"
+            else:
+                r = subprocess.run([bwrap, *jail_system(), "--unshare-all", "--die-with-parent", "true"], capture_output=True, text=True, timeout=20)
+                if r.returncode != 0:
+                    why = ("bubblewrap may not run here (" + ((r.stderr or "").strip().splitlines() or [""])[-1][:160] + ")"
+                           + ("; AppArmor stops its user namespaces: Account & settings → Tools & setup makes the root script that allows them"
+                              if "uid map" in (r.stderr or "") or "Permission denied" in (r.stderr or "") else ""))
+                elif not no_userns(bwrap):
+                    why = BWRAP_OLD
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            why = f"bubblewrap did not start ({exc})"
+        BWRAP_OK.update(ok=not why, why=why)
     return BWRAP_OK["ok"]
 
 
@@ -10455,7 +10475,8 @@ def tool_run(run, args):
         if not run.ws.get("helper"):
             place = tests_place(run)
             if not run.auto_commands or place == "open":
-                card = {"jail": TESTS_COPY_CARD, "box": TESTS_BOX_CARD, "open": TESTS_OPEN_CARD}[place]
+                card = {"jail": TESTS_COPY_CARD, "box": TESTS_BOX_CARD,
+                        "open": TESTS_OPEN_CARD.format(why=BWRAP_OK.get("why") or "bubblewrap cannot run")}[place]
                 decision, note = run.ask(kind="command", command=command, plan=True, warning=card, must_ask=place == "open")
                 if decision != "accept":
                     return False, "Command skipped", "The user did not allow running the tests." + (f" Note: {note}" if note else "")
@@ -11456,8 +11477,9 @@ def app_mark():
 
 
 def marked_apps(mark):
-    """{key: (pid, start)} of the running programs whose environment says STUDIO_APP=<mark>:<key>, session leaders only
-    (each program is started in its own session; its children carry the mark too)."""
+    """{key: [(pid, start), ...]} of the running programs whose environment says STUDIO_APP=<mark>:<key>, session leaders
+    only (each program is started in its own session; its children carry the mark too), oldest first. One key can have
+    several (the user's review of 0.10.1): a program started again after a crash while the first still ran."""
     found = {}
     prefix = f"STUDIO_APP={mark}:".encode()
     for entry in os.listdir("/proc"):
@@ -11475,9 +11497,20 @@ def marked_apps(mark):
             if item.startswith(prefix):
                 start = process_start(pid)
                 if start is not None:
-                    found[item[len(prefix):].decode("utf-8", "replace")] = (pid, start)
+                    found.setdefault(item[len(prefix):].decode("utf-8", "replace"), []).append((pid, start))
                 break
-    return found
+    return {key: sorted(procs, key=lambda p: p[1]) for key, procs in found.items()}
+
+
+def stop_pid(pid, start, what):
+    """Ends a program known by pid and start time (its whole session), politely and then for sure."""
+    proc = AdoptedProc(pid, start)
+    proc.terminate()
+    try:
+        proc.wait(10)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+    print(f"{what} (pid {pid}) was stopped", flush=True)
 
 
 class AdoptedProc:
@@ -11755,10 +11788,16 @@ class McpManager:
         are stopped; otherwise they are taken back, so Blender keeps its scene and Stop, idle clean-up and a normal stop
         still end it."""
         data = read_json(self.apps_path(), {}) or {}
-        # one started just before a crash was not yet written down: its environment still names it (STUDIO_APP)
-        for key, (pid, start) in marked_apps(app_mark()).items():
-            if not (isinstance(data.get(key), dict) and data[key].get("pid") == pid):
-                data[key] = {"pid": pid, "start": start}
+        # one started just before a crash was not yet written down: its environment still names it (STUDIO_APP). Several
+        # alive under one name: the one running.json names is kept, else the newest; the others are stopped, since only
+        # one can be the program's (and its port's) and nothing would ever end them
+        for key, procs in marked_apps(app_mark()).items():
+            noted = data.get(key) if isinstance(data.get(key), dict) else {}
+            keep = next(((p, s) for p, s in procs if p == noted.get("pid") and s == noted.get("start")), procs[-1])
+            for pid, start in procs:
+                if (pid, start) != keep:
+                    stop_pid(pid, start, f"{key}, a second copy left by an earlier Studio,")
+            data[key] = {"pid": keep[0], "start": keep[1], **({"display": noted["display"]} if noted.get("display") else {})}
         for key, item in data.items():
             pid = item.get("pid") if isinstance(item, dict) else None
             if not pid or item.get("start") is None or not pid_alive(pid) or process_start(pid) != item["start"]:
@@ -11772,11 +11811,26 @@ class McpManager:
                     proc.kill()
                 print(f"{key} (pid {pid}) left by an earlier Studio was stopped", flush=True)
             elif key.endswith("@screen"):
-                self.screens[key[:-7]] = (proc, item.get("display") or "")
+                display = item.get("display") or self.display_of(data.get(key[:-7]))
+                if not display:
+                    # found only by its mark, and no program of it says which screen it is: nothing could use it again
+                    stop_pid(pid, item["start"], f"{key}, a screen no program uses, left by an earlier Studio,")
+                    continue
+                self.screens[key[:-7]] = (proc, display)
             else:
                 self.apps[key] = proc
                 print(f"{key} (pid {pid}) left running by an earlier Studio was taken back", flush=True)
         self.note_apps()
+
+    @staticmethod
+    def display_of(item):
+        """The DISPLAY a running program was started with (its environment), or ""."""
+        pid = item.get("pid") if isinstance(item, dict) else None
+        try:
+            env = open(f"/proc/{pid}/environ", "rb").read().split(b"\0") if pid else []
+        except OSError:
+            env = []
+        return next((e[8:].decode() for e in env if e.startswith(b"DISPLAY=")), "")
 
     def stop_app(self, name):
         """Ends the program only if Studio started it; one someone opened by hand is left alone. Its invisible screen goes too."""

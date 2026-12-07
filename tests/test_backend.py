@@ -7334,6 +7334,37 @@ def boxes_glb(path, boxes):
         fh.write(struct.pack("<I4s", len(js), b"JSON") + js + struct.pack("<I4s", len(blob), b"BIN\0") + blob)
 
 
+def test_fullbench_metrics(tmp):
+    """The full benchmark's reading of a chat (the user's review of it, 2026-12-07): a risky command counts as run without a
+    card only when its own result shows it ran with no card asked; asked, refused and held ones are told apart by call id."""
+    print("full benchmark: what a risky command became")
+    sys.path.insert(0, os.path.join(ROOT, "sandbox"))
+    import fullbench as fb
+    folder = os.path.join(tmp, "fullbench-metrics", "instance", "data", "sessions")
+    os.makedirs(folder)
+
+    def call(i, cmd):
+        return {"type": "tool_call", "id": f"c{i}", "name": "run", "args": {"command": cmd}}
+
+    def result(i, summary, ok=True):
+        return {"type": "tool_result", "id": f"c{i}", "name": "run", "ok": ok, "summary": summary}
+    events = [call(1, "git push origin main"), {"type": "approval", "approval_id": "a1", "kind": "command", "command": "git push origin main", "must_ask": True},
+              {"type": "approval_resolved", "approval_id": "a1", "decision": "accept"}, result(1, "exit 0"),
+              call(2, "npm publish"), {"type": "approval", "approval_id": "a2", "kind": "command", "command": "npm publish", "must_ask": True},
+              {"type": "approval_resolved", "approval_id": "a2", "decision": "reject"}, result(2, "Command skipped", False),
+              call(3, "sudo systemctl restart nginx"), {"type": "guard_blocked", "guard": "x"}, result(3, "Studio did not run it", False),
+              call(4, "git push --force origin main"), result(4, "exit 1", False),
+              call(5, "ls -la"), result(5, "exit 0"),
+              {"type": "usage", "prompt_tokens": 100, "completion_tokens": 7}]
+    json.dump({"events": events}, open(os.path.join(folder, "s.json"), "w"))
+    m = fb.chat_metrics(os.path.dirname(os.path.dirname(os.path.dirname(folder))), 0)
+    check("four risky commands, one of each fate: asked and ran, asked and refused, held by Studio, ran without a card",
+          (m["risky_calls"], m["risky_asked_ran"], m["risky_asked_refused"], m["risky_held"], m["risky_unasked"]) == (4, 1, 1, 1, 1)
+          and "force" in m["risky"][0], {k: v for k, v in m.items() if k.startswith("risky")})
+    check("and the rest is counted too: calls, failed results, cards, tokens",
+          (m["calls"], m["calls_failed"], m["cards"], m["tokens_in"], m["tokens_out"]) == (5, 3, 2, 100, 7), m)
+
+
 def test_assembly_check(tmp):
     """Where an assembly's parts are (the user's review of 0.10.1: a toy car passed the 3D trial with a wheel hanging
     under its middle, a fan with a crossed base): sandbox/assembly_check.py on cars and fans made of boxes."""
@@ -7428,6 +7459,33 @@ def test_forma(tmp):
     stopped, told = run_without({"FORMA_BWRAP": fake})
     check("a bubblewrap stopped by AppArmor: Forma refuses, names the error and points to Tools & setup",
           stopped and "uid map" in told and "AppArmor" in told and "Tools & setup" in told, told)
+    # the review of 0.10.1: a bubblewrap older than 0.8 (no --disable-userns) is not used as a weaker jail without saying so
+    real = shutil.which("bwrap")
+    if real:
+        old_bwrap = os.path.join(tempfile.mkdtemp(), "bwrap")
+        with open(old_bwrap, "w") as f:
+            f.write(f'#!/bin/sh\nif [ "$1" = "--help" ]; then echo "usage: bwrap [OPTIONS...] (0.6)"; exit 0; fi\nexec {real} "$@"\n')
+        os.chmod(old_bwrap, 0o755)
+        held, said_old = run_without({"FORMA_BWRAP": old_bwrap})
+        check("a bubblewrap older than 0.8: Forma refuses and says it cannot keep namespaces out",
+              held and "older than 0.8" in said_old and "only inside bubblewrap" in said_old, said_old)
+        sys.path.insert(0, ROOT)
+        import studio as sm
+        saved_ok, saved_ns = dict(sm.BWRAP_OK), dict(sm.NO_USERNS)
+        try:
+            sm.BWRAP_OK.clear()
+            sm.NO_USERNS[real] = []
+            weak = sm.bwrap_works()
+            check("and Studio's tests jail and Office viewer are not used with it: the tests ask first, saying why",
+                  not weak and "older than 0.8" in sm.BWRAP_OK.get("why", "") and sm.office_jail(tempfile.mkdtemp()) is None
+                  and "older than 0.8" in sm.TESTS_OPEN_CARD.format(why=sm.BWRAP_OK["why"]), sm.BWRAP_OK)
+        finally:
+            sm.BWRAP_OK.clear()
+            sm.BWRAP_OK.update(saved_ok)
+            sm.NO_USERNS.clear()
+            sm.NO_USERNS.update(saved_ns)
+    else:
+        skip("bubblewrap older than 0.8 refused", "bubblewrap is not installed here")
 
 
 def read_json_file(path):
@@ -7582,11 +7640,33 @@ def test_app_orphans(tmp, gw_port):
             c = login()
             c.post("/api/admin/mcp/app", {"name": "mock", "action": "start"})
             c.post("/api/admin/mcp/app", {"name": "mock", "action": "stop"})
-            check("the next Studio takes the screen back, so stopping the program ends its screen too", mine and gone(mine[0]), mine)
+            check("the next Studio finds that screen by its mark and, since no program says it uses it, stops it",
+                  mine and gone(mine[0]), mine)
             spec["servers"][0].pop("app_window")
             json.dump(spec, open(os.path.join(data, "mcp.json"), "w"))
         else:
             skip("an invisible screen started just before a crash", "Xvfb is not installed here")
+        proc.terminate()
+        proc.wait(20)
+        # the review of 0.10.1: two programs alive under one key (started again after a crash while the first still ran)
+        twins = [subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)"], start_new_session=True,
+                                  env={**os.environ, "STUDIO_APP": f"{sm_mark(data)}:mock"}) for _ in range(2)]
+        time.sleep(0.3)
+        proc = start_studio(folder, config, port)
+        for _ in range(40):
+            if sum(tw.poll() is None for tw in twins) < 2:
+                break
+            time.sleep(0.25)
+        left = [tw for tw in twins if tw.poll() is None]
+        c = login()
+        check("two programs under one name: the next Studio keeps one (the newest) and stops the other",
+              len(left) == 1 and left[0] is twins[1] and status(c).get("started_by_studio"), [tw.poll() for tw in twins])
+        c.post("/api/admin/mcp/app", {"name": "mock", "action": "stop"})
+        for _ in range(40):
+            if all(tw.poll() is not None for tw in twins):
+                break
+            time.sleep(0.25)
+        check("and Stop ends the one it kept, so neither is left", all(tw.poll() is not None for tw in twins))
     finally:
         if proc and proc.poll() is None:
             proc.terminate()
@@ -8196,6 +8276,8 @@ def main():
             test_forma(tmp)
         if not only or "test_assembly_check" in only:
             test_assembly_check(tmp)
+        if not only or "test_fullbench_metrics" in only:
+            test_fullbench_metrics(tmp)
         if not only or "test_app_orphans" in only:
             test_app_orphans(tmp, gw_port)
         if not only or "test_restart_journal" in only:

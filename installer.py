@@ -649,8 +649,8 @@ class Installer:
             return bool(shutil.which("xz")), APT_FOR["xz"]
         if need == "cc":
             return bool(shutil.which("g++") and shutil.which("make")), APT_FOR["cc"]
-        if need == "bwrap":
-            return bool(shutil.which("bwrap")), APT_FOR["bwrap"]
+        if need == "bwrap":          # 0.8 or newer: --disable-userns (the user's review of 0.10.1)
+            return bool(shutil.which("bwrap")) and "--disable-userns" in run_text(["bwrap", "--help"])[1], APT_FOR["bwrap"]
         if need == "blender-libs":
             libs = run_text(["ldconfig", "-p"])[1]
             return all(lib in libs for lib in BLENDER_LIBS), APT_FOR["blender-libs"]

@@ -45,3 +45,6 @@ tools/helper/.cache/
 
 # Benchmark fixtures that are logs on purpose
 !sandbox/prompts/fixtures/**/*.log
+
+# written by sandbox/web_checks.py for each run
+sandbox/.web_checks.cjs

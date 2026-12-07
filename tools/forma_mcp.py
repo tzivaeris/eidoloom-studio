@@ -157,9 +157,13 @@ def jail_works():
                 else:
                     proc = subprocess.run(jail_argv(work) + [os.path.realpath(forma_binary()), "version"],
                                           capture_output=True, text=True, timeout=20)
-                    JAIL_OK["ok"] = proc.returncode == 0
+                    JAIL_OK["ok"] = proc.returncode == 0 and bool(no_userns(bwrap))
                     err = (proc.stderr or "").strip().splitlines()[-1:] or [""]
-                    JAIL_OK["why"] = "" if proc.returncode == 0 else (f"bubblewrap may not run here ({err[0][:200]})" + (
+                    if proc.returncode == 0 and not no_userns(bwrap):     # 0.8+ only (the user's review of 0.10.1)
+                        JAIL_OK["why"] = ("bubblewrap here is older than 0.8, so it cannot keep Forma from making user namespaces "
+                                          "of its own (--disable-userns); update it (Ubuntu 24.04 and Debian 12 have 0.8 or newer)")
+                    else:
+                        JAIL_OK["why"] = "" if proc.returncode == 0 else (f"bubblewrap may not run here ({err[0][:200]})" + (
                         ": AppArmor stops its user namespaces; Account & settings → Tools & setup → 3D modelling (Forma) "
                         "makes the root script that allows them" if "uid map" in err[0] or "Permission denied" in err[0] else ""))
         except (OSError, subprocess.TimeoutExpired) as e:
