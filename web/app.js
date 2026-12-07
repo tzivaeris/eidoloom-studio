@@ -6927,7 +6927,7 @@ function userToolLabel(name) { const m = /^user__(.+)$/.exec(name || ''); return
 // Each tool server's look in the chat: an icon and a colour token (per theme in app.css), by its name, then by words in
 // it, else a colour picked from its name so every server keeps its own.
 const SERVER_LOOKS = {
-  comfyui: ['create', 'pictures'], video: ['film', 'video'], voices: ['mic', 'voice'], sounds: ['music', 'sound'], audio: ['volume', 'sound'], blender: ['cube', '3d'], forma: ['cube', '3d'],
+  comfyui: ['create', 'pictures'], video: ['film', 'video'], voices: ['mic', 'voice'], sounds: ['music', 'sound'], synth: ['music', 'sound'], audio: ['volume', 'sound'], blender: ['cube', '3d'], forma: ['cube', '3d'],
   'greek-check': ['spell', 'language'], 'web-search': ['search', 'web'], fetch: ['download', 'fetch'], context7: ['book', 'docs'],
   'tutoring-db': ['database', 'db'], mailsender: ['mail', 'mail'], 'mailsender-send': ['send', 'send'], browser: ['globe', 'browser'],
 };
@@ -6977,6 +6977,10 @@ const MCP_WORDS = {
     make_sound: a => Array.isArray(a.sounds)
       ? [`Make ${a.sounds.length} sound${a.sounds.length === 1 ? '' : 's'}`, a.sounds.map(x => fileOf(x.path)).join(', ')]
       : ['Make a sound', `«${clip(a.description, 50)}»` + (a.seconds ? ` · ${a.seconds} s` : '') + ` → ${fileOf(a.path)}`] },
+  synth: {
+    synth_spec: () => ['Synthesizer: read the recipes', ''],
+    synth_sound: a => { const ls = Array.isArray(a.layers) ? a.layers : []; const kinds = [...new Set(ls.map(l => l.timbre || l.kind || 'tone'))];
+      return ['Synthesize a sound', `${fileOf(a.path)} · ${a.seconds} s · ${ls.length} layer${ls.length === 1 ? '' : 's'}${kinds.length ? ' (' + kinds.slice(0, 4).join(', ') + ')' : ''}` + (a.scale ? ' · ' + a.scale : '')]; } },
   voices: {
     list_voices: () => ['Voices', 'list the cast'],
     speak: a => ['Read aloud', `«${clip(a.text, 50)}» as ${a.voice || 'a described voice'} → ${fileOf(a.path)}`] },

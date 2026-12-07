@@ -3158,6 +3158,55 @@ def test_session_cache(c, projects, gw_port, cfg_path):
         engine(on=False)
 
 
+def test_synth(tmp):
+    """The sound synthesizer (tools/synth_mcp.py; 2026-12-07, the user's request after a game's brief came out wrong from
+    MOSS): a recipe makes a file of the exact length, struck notes in a scale, notes outside it named, a picture to check,
+    only inside its folders, a replaced file to the project's trash."""
+    print("sound synthesizer: tools/synth_mcp.py")
+    import wave
+    root = os.path.join(tmp, "synth")
+    os.makedirs(os.path.join(root, "game", ".strata-studio"))
+    proc = subprocess.Popen([sys.executable, os.path.join(ROOT, "tools", "synth_mcp.py")], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                            text=True, env={**os.environ, "SYNTH_ROOTS": root})
+
+    def call(n, method, params=None):
+        proc.stdin.write(json.dumps({"jsonrpc": "2.0", "id": n, "method": method, "params": params or {}}) + "\n")
+        proc.stdin.flush()
+        return json.loads(proc.stdout.readline())
+    try:
+        call(1, "initialize")
+        names = [x["name"] for x in call(2, "tools/list")["result"]["tools"]]
+        spec = call(3, "tools/call", {"name": "synth_spec"})["result"]["content"][0]["text"]
+        check("two tools, and the spec explains the recipe with examples", names == ["synth_spec", "synth_sound"]
+              and "marimba" in spec and "G major pentatonic" in spec)
+        pok = os.path.join(root, "game", "paddle_hit.wav")
+        r = call(4, "tools/call", {"name": "synth_sound", "arguments": {"path": pok, "seconds": 0.08, "peak_db": -8, "layers": [
+            {"kind": "tone", "wave": "sine", "note": "D5", "to": "G4"}, {"kind": "noise", "color": "pink", "length": 0.01, "volume": 0.3, "lowpass": 2500}]}})["result"]
+        with wave.open(pok) as w:
+            frames, rate, ch, width = w.getnframes(), w.getframerate(), w.getnchannels(), w.getsampwidth()
+        check("a 0.08 s sound comes out exactly 0.08 s, mono 16-bit 44.1 kHz, at the peak asked",
+              not r["isError"] and frames == round(0.08 * 44100) and (rate, ch, width) == (44100, 1, 2) and "peak -8.0 dB" in r["content"][0]["text"], r["content"][0]["text"])
+        check("with a picture of its waveform and spectrum when ffmpeg is here", not shutil.which("ffmpeg") or any(c["type"] == "image" for c in r["content"]))
+        chime = os.path.join(root, "game", "chime.wav")
+        r = call(5, "tools/call", {"name": "synth_sound", "arguments": {"path": chime, "seconds": 1.0, "scale": "G major pentatonic",
+            "layers": [{"kind": "notes", "notes": ["G5", "B5", "C6", "D6"], "step": 0.1, "length": 0.8, "timbre": "bell"}]}})["result"]
+        text = r["content"][0]["text"]
+        check("struck notes in a scale: the notes are listed and the one outside it named", "G5 B5 C6 D6" in text
+              and "Notes outside G major pentatonic: C6" in text, text)
+        call(6, "tools/call", {"name": "synth_sound", "arguments": {"path": chime, "seconds": 0.5, "layers": [{"kind": "notes", "notes": ["G5"], "timbre": "glass"}]}})
+        trashed = glob.glob(os.path.join(root, "game", ".strata-studio", "trash", "*", "chime.wav"))
+        check("a file made again replaces the old one, which goes to the project's trash", len(trashed) == 1, trashed)
+        for n, args, want in ((7, {"path": os.path.join(tmp, "outside.wav"), "seconds": 0.1, "layers": [{"kind": "tone"}]}, "outside the folders"),
+                              (8, {"path": os.path.join(root, "x.wav"), "seconds": 0.5, "layers": [{"kind": "tone", "volume": 0}]}, "silence"),
+                              (9, {"path": os.path.join(root, "x.wav"), "seconds": 0.5, "layers": [{"kind": "notes", "notes": ["H4"]}]}, "not a note"),
+                              (10, {"path": os.path.join(root, "x.mp3"), "seconds": 0.5, "layers": [{"kind": "tone"}]}, ".wav")):
+            r = call(n, "tools/call", {"name": "synth_sound", "arguments": args})["result"]
+            check(f"refused with a reason: {want}", r["isError"] and want in r["content"][0]["text"], r["content"][0]["text"])
+    finally:
+        proc.stdin.close()
+        proc.wait(10)
+
+
 def test_sounds(tmp):
     print("sound effects: tools/sound_engine.py (fake mode) and tools/sound_mcp.py")
     # 2026-12-07: with expandable_segments MOSS ignored the description after its first sound and wrote copies
@@ -8487,6 +8536,8 @@ def main():
             test_repeat_and_stray(c, projects, gw_port)
         if not only or "test_script_ban" in only:
             test_script_ban(c, projects, gw_port)
+        if not only or "test_synth" in only:
+            test_synth(tmp)
         if not only or "test_sounds" in only:
             test_sounds(tmp)
         if not only or "test_event_types" in only:

@@ -306,6 +306,14 @@ def catalog(root, data_dir):
          "needs": ["ffmpeg", "ffprobe", "rubberband"], "download": 0, "disk": 0,
          "servers": [{"name": "audio", "command": py, "args": [tool("audio_mcp.py")], "env": {"AUDIO_ROOTS": roots},
                       "approval": "with_commands", "users": True, "timeout_s": 900, "description": "Edits sound files with ffmpeg."}]},
+        {"id": "synth", "group": "tools", "name": "Sound synthesizer",
+         "what": "Game and interface sounds made from a recipe, the way sfxr and ZzFX make them: tones that sweep, filtered noise, "
+                 "struck notes (marimba, bell, glass, wood…) in a given scale and plucked strings, each file exactly as long as asked. "
+                 "Standard library only; ffmpeg draws the picture the agent checks.",
+         "needs": ["ffmpeg"], "download": 0, "disk": 0,
+         "servers": [{"name": "synth", "command": py, "args": [tool("synth_mcp.py")], "env": {"SYNTH_ROOTS": roots},
+                      "approval": "with_commands", "users": True, "timeout_s": 300,
+                      "description": "Game and interface sounds from a recipe: tones, noise, struck notes in a scale, exact length."}]},
         {"id": "forma", "group": "tools", "name": "3D modelling (Forma)",
          "what": "Forma " + FORMA["version"] + ", a small 3D modelling engine for agents (GPL-3.0, run as its own program): the agent "
                  "writes a short script, gets each part's facts and a picture of the model to check, and saves .glb, .stl, .obj, "

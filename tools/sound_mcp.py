@@ -19,8 +19,10 @@ TOOLS = [
      "description": "Make a sound effect or ambience with MOSS-SoundEffect v2.0 on this machine and save it as an MP3 (or WAV) at a "
                     "full path in the project: nature, city, animals, objects, people's actions, short percussive or musical "
                     "stings, up to 30 seconds. Describe the sound in English, concretely, e.g. \"small waves lapping on a pebble "
-                    "beach, gulls far away\" or \"a soft wooden click, like a toy block\". For songs or background music use "
-                    "generate_music instead. Each sound takes about 30 s, and a call may first unload the chat model to make room on "
+                    "beach, gulls far away\". For songs or background music use generate_music instead, and for short, precise, "
+                    "musical or cartoon game sounds (clicks, pops, boops, chimes and jingles in a given scale, an exact "
+                    "length under half a second) use synth_sound when it is offered: this model learned from recordings of "
+                    "the world, and cannot play given notes or make a sound shorter than 0.5 s. Each sound takes about 30 s, and a call may first unload the chat model to make room on "
                     "the graphics card, which then has to load again: so when you need several sounds, make them with `sounds` "
                     "(a list) in as few calls as you can, never one call per sound: at most 12 sounds a call, so 15 sounds are "
                     "two calls (12, then 3).",
