@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.10.1 (2026-12-07)
 
 - **Less of /etc in the tests jail.** `/etc/environment` (system-wide variables, where some machines keep tokens or proxy passwords) and `/etc/machine-id` (a stable id of the machine) are no longer shown to the tests; a test checks both.
 - **Forma only in its jail.** Without a bubblewrap that may run, Forma refuses to run and says how to allow it; an admin can set `FORMA_ALLOW_UNJAILED=1` in the forma server's settings, and each result then says it ran without the jail.
