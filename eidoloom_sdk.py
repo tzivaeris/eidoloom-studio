@@ -191,6 +191,7 @@ class Studio:
             except subprocess.TimeoutExpired:
                 self.process.kill()
         if self.process and getattr(self, "owned", False) and self.data_dir:
+            remove_sandboxes(self.data_dir)
             shutil.rmtree(self.data_dir, ignore_errors=True)
         self.process = None
 
@@ -199,6 +200,25 @@ class Studio:
 
     def __exit__(self, *exc):
         self.close()
+
+
+def remove_sandboxes(data_dir):
+    """Removes the sandbox containers a private Studio made (their home folders are in its data folder), since its data
+    folder is about to go; without this every `eidoloom run --sandbox` left a stopped container behind (2026-12-08)."""
+    try:
+        names = subprocess.run(["docker", "ps", "-aq", "--filter", "name=strata-sandbox-"], capture_output=True, text=True,
+                               timeout=30).stdout.split()
+        if not names:
+            return
+        inspect = subprocess.run(["docker", "inspect", "--format", "{{.Id}} {{range .Mounts}}{{.Source}}|{{end}}", *names],
+                                 capture_output=True, text=True, timeout=30).stdout
+    except (OSError, subprocess.SubprocessError):
+        return
+    home = os.path.realpath(data_dir) + os.sep
+    mine = [line.split()[0] for line in inspect.splitlines()
+            if len(line.split()) > 1 and any(os.path.realpath(m).startswith(home) for m in line.split(None, 1)[1].split("|") if m)]
+    if mine:
+        subprocess.run(["docker", "rm", "-f", *mine], capture_output=True, timeout=120)
 
 
 class Run:
