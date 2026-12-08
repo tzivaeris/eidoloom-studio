@@ -3191,6 +3191,27 @@ def test_synth(tmp):
               and "marimba" in spec and "G major pentatonic" in spec and "depth: semitones" in spec)
         sys.path.insert(0, os.path.join(ROOT, "tools"))
         import synth_mcp
+        # 2026-12-08, the user's review: lengths, starts and note times are checked before any sample is made
+        def refused(recipe):
+            t0 = time.time()
+            try:
+                synth_mcp.render(recipe)
+                return None
+            except synth_mcp.Failure as exc:
+                return str(exc) if time.time() - t0 < 1 else "slow: " + str(exc)
+        bad = [refused({"seconds": 0.5, "layers": [{"kind": "tone", "length": 1e9}]}),
+               refused({"seconds": 0.5, "layers": [{"kind": "noise", "length": float("nan")}]}),
+               refused({"seconds": 0.5, "layers": [{"kind": "tone", "start": -3}]}),
+               refused({"seconds": 0.5, "layers": [{"kind": "tone", "start": 0.5}]}),
+               refused({"seconds": 0.5, "layers": [{"kind": "notes", "notes": ["G5"], "length": 1e6}]}),
+               refused({"seconds": 0.5, "layers": [{"kind": "notes", "notes": ["G5"], "times": [1e9]}]}),
+               refused({"seconds": 0.5, "layers": [{"kind": "notes", "notes": ["C99"]}]}),
+               refused({"seconds": 30, "layers": [{"kind": "notes", "notes": ["G5"] * 64, "step": 0, "length": 30,
+                                                   "timbre": "bell"}] * 48})]
+        long_note, _r, _n = synth_mcp.render({"seconds": 0.2, "layers": [{"kind": "notes", "notes": ["G5"], "length": 2.0}]})
+        check("the synthesizer refuses huge, missing-number or out-of-file lengths, starts and note times, unknown pitches and "
+              "too much work at once, before making samples; a note longer than the file is still cut to it",
+              all(b and not b.startswith("slow") for b in bad) and "too much work" in bad[-1] and len(long_note) == 8820, bad)
         wide = synth_mcp.tone({"note": "A4", "length": 0.5, "vibrato": {"rate": 5, "depth": 8}}, 8000)
         cents = synth_mcp.tone({"note": "A4", "length": 0.5, "vibrato": {"rate": 5, "depth": 50}}, 8000)
         crossings = lambda xs: sum(1 for a, b in zip(xs, xs[1:]) if a < 0 <= b)
@@ -3247,16 +3268,19 @@ def test_sounds(tmp):
         os.makedirs(same)
         for name in ("a.wav", "b.wav", "c.wav"):
             open(os.path.join(same, name), "wb").write(b"RIFF same samples")
+        open(os.path.join(same, "h.wav"), "wb").write(b"RIFF other samples")
         se.same_as_before({"prompt": "a bell", "seconds": 0.5}, os.path.join(same, "a.wav"))
-        try:
+        se.same_as_before({"prompt": "a horn", "seconds": 0.5}, os.path.join(same, "h.wav"))
+        try:        # 2026-12-08: a copy of a sound made earlier in the batch, with another between, counts too
             se.same_as_before({"prompt": "a drum", "seconds": 0.5}, os.path.join(same, "b.wav"))
             caught = False
         except RuntimeError as exc:
-            caught = "identical to the one before" in str(exc)
-        se.state["last_sound"] = None
+            caught = "identical to one made earlier" in str(exc) and "a bell" in str(exc)
+        se.state["seen"] = {}
         se.same_as_before({"prompt": "a bell", "seconds": 0.5}, os.path.join(same, "c.wav"))
         se.same_as_before({"prompt": "a bell", "seconds": 0.5}, os.path.join(same, "c.wav"))
-        check("a sound identical to the one before, from another description, fails and is not kept; the same description may repeat",
+        check("a sound identical to any made earlier (another between), from another description, fails and is not kept; "
+              "the same description may repeat",
               caught and not os.path.exists(os.path.join(same, "b.wav")) and os.path.exists(os.path.join(same, "c.wav")))
         # the same day: Swift 1.5 sent 15 and 13 sounds a call, and "sounds must be a list of 1 to 12" made it guess each time
         spec2 = importlib.util.spec_from_file_location("sound_mcp_check", os.path.join(ROOT, "tools", "sound_mcp.py"))

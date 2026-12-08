@@ -234,23 +234,31 @@ def run(job):
             state["last_used"] = time.time()
 
 
+SEEN_KEEP = 500     # sounds remembered by fingerprint
+
+
 def same_as_before(job, path):
-    """A sound identical, sample for sample, to the one before it made from another description means the model did not
-    hear the description: the job fails and says so rather than leave a copy that looks like a new sound (the safety net
-    for 2026-12-07's copies)."""
+    """A sound identical, sample for sample, to one made earlier from another description means the model did not hear the
+    description: the job fails and says so rather than leave a copy that looks like a new sound (the safety net for
+    2026-12-07's copies). Every sound since the engine started counts, up to SEEN_KEEP, not only the one before (2026-12-08,
+    the user's review: a batch could repeat a sound with others between)."""
     import hashlib
     try:
         with open(path, "rb") as fh:
             digest = hashlib.sha256(fh.read()).hexdigest()
     except OSError:
         return
-    last = state.get("last_sound")
-    state["last_sound"] = (digest, job["prompt"], job["seconds"])
-    if not FAKE and last and last[0] == digest and last[1] != job["prompt"]:
+    seen = state.setdefault("seen", {})
+    earlier = seen.pop(digest, None)
+    seen[digest] = (job["prompt"], job["seconds"])
+    while len(seen) > SEEN_KEEP:
+        seen.pop(next(iter(seen)))
+    if not FAKE and earlier and earlier[0] != job["prompt"]:
         os.remove(path)
+        seen.pop(digest, None)
         drop_model()            # a fresh model for the next job
-        raise RuntimeError("the sound came out identical to the one before it, made from another description, so the model did "
-                           "not take the description in; nothing was kept. Try again: the engine reloads the model")
+        raise RuntimeError(f"the sound came out identical to one made earlier from another description («{earlier[0][:80]}»), "
+                           "so the model did not take the description in; nothing was kept. Try again: the engine reloads the model")
 
 
 def make(job):

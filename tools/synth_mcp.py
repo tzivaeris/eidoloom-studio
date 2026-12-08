@@ -26,6 +26,10 @@ PROTOCOL = "2025-06-18"
 ROOTS = [os.path.realpath(os.path.expanduser(p)) for p in os.environ.get("SYNTH_ROOTS", "~/Projects").split(":") if p.strip()]
 MAX_SECONDS = 30
 MAX_LAYERS = 48
+# samples the layers may make in all, partials and filters counted (2026-12-08, the user's review: a layer's length, start
+# and note lengths were not limited, so one call could ask for hours of samples); 48 layers of a whole 30 s file at 44.1 kHz
+# would be about 64 million, which pure Python takes minutes for
+MAX_WORK = 24_000_000
 RATES = (22050, 32000, 44100, 48000)
 
 
@@ -63,7 +67,21 @@ def frequency(value):
         if not 10 <= value <= 20000:
             raise Failure(f"{value} Hz is outside 10 to 20000")
         return float(value)
-    return 440.0 * 2 ** ((note_number(value) - 69) / 12)
+    f = 440.0 * 2 ** ((note_number(value) - 69) / 12)
+    if not 10 <= f <= 20000:
+        raise Failure(f"{value!r} ({f:.1f} Hz) is outside 10 to 20000 Hz")
+    return f
+
+
+def number(value, what, lo, hi):
+    """A finite number from lo to hi, or a Failure naming it."""
+    try:
+        x = float(value)
+    except (TypeError, ValueError):
+        raise Failure(f"{what} must be a number, not {value!r}")
+    if not math.isfinite(x) or not lo <= x <= hi:
+        raise Failure(f"{what} must be {lo:g} to {hi:g}, not {value!r}")
+    return x
 
 
 def scale_of(spec):
@@ -176,10 +194,11 @@ def filtered(samples, rate, layer):
     return samples
 
 
-def tone(layer, rate):
-    """One oscillator: a frequency or note, sweeping to `to`, with vibrato."""
+def tone(layer, rate, limit=None):
+    """One oscillator: a frequency or note, sweeping to `to`, with vibrato; at most `limit` samples of it (the file's end)."""
     length = float(layer["length"])
     n = max(1, int(length * rate))
+    made = min(n, limit) if limit is not None else n
     f0 = frequency(layer.get("note", layer.get("freq", 440)))
     f1 = frequency(layer["to"]) if layer.get("to") is not None else f0
     wave_name = layer.get("wave", "sine")
@@ -193,7 +212,7 @@ def tone(layer, rate):
     linear = layer.get("curve") == "linear"
     duty = float(layer.get("duty", 0.5))
     phase, out = 0.0, []
-    for i in range(n):
+    for i in range(made):
         x = i / max(1, n - 1)
         f = (f0 + (f1 - f0) * x) if linear else f0 * (f1 / f0) ** x
         if vr and vd:
@@ -203,9 +222,10 @@ def tone(layer, rate):
     return out
 
 
-def noise(layer, rate):
+def noise(layer, rate, limit=None):
     length = float(layer["length"])
     n = max(1, int(length * rate))
+    n = min(n, limit) if limit is not None else n
     rng = random.Random(layer.get("seed", 7))
     colour = layer.get("color", layer.get("colour", "white"))
     out, b = [], [0.0] * 3
@@ -223,12 +243,13 @@ def noise(layer, rate):
     return out
 
 
-def struck(freq, length, rate, timbre, hardness=0.3, seed=1):
+def struck(freq, length, rate, timbre, hardness=0.3, seed=1, limit=None):
     """A note struck with a mallet: its timbre's partials, each fading at its own pace, plus a short click (hardness)."""
     if timbre not in TIMBRES:
         raise Failure(f"timbre {timbre!r} is not one of {', '.join(TIMBRES)}")
     ratios, amps, decays = TIMBRES[timbre]
     n = max(1, int(length * rate))
+    n = min(n, limit) if limit is not None else n
     out = [0.0] * n
     attack = int(0.0015 * rate) or 1
     for r, a, d in zip(ratios, amps, decays):
@@ -247,9 +268,10 @@ def struck(freq, length, rate, timbre, hardness=0.3, seed=1):
     return out
 
 
-def pluck(freq, length, rate, brightness=0.5, seed=3):
+def pluck(freq, length, rate, brightness=0.5, seed=3, limit=None):
     """Karplus-Strong: a plucked string; brightness 0 (soft, dull) to 1 (bright, long)."""
     n = max(1, int(length * rate))
+    n = min(n, limit) if limit is not None else n
     period = max(2, int(round(rate / freq)))
     rng = random.Random(seed)
     buf = [rng.uniform(-1, 1) for _ in range(period)]
@@ -266,35 +288,75 @@ def pluck(freq, length, rate, brightness=0.5, seed=3):
 
 # ---------------------------------------------------------------- the recipe
 
+def checked_layers(layers, seconds, rate, total):
+    """The layers with start, length, volume and each note's start, length and volume checked as numbers before any sample is
+    made, a missing length set to the rest of the file, and the work they ask for counted against MAX_WORK: samples past the
+    file's end are never made, but a length may still be longer than the file (it sets how a note fades)."""
+    out, work = [], 0
+    for k, layer in enumerate(layers, 1):
+        kind = layer.get("kind", "tone")
+        if kind not in ("tone", "noise", "pluck", "notes", "note"):
+            raise Failure(f"layer {k}: kind {kind!r} is not tone, noise, notes or pluck")
+        start = number(layer.get("start", 0), f"layer {k}: start", 0, seconds)
+        if start * rate >= total:
+            raise Failure(f"layer {k}: start {start:g} is at or past the end of the {seconds:g} s file")
+        layer = {**layer, "start": start, "volume": number(layer.get("volume", 1.0), f"layer {k}: volume", 0, 4)}
+        filters = 1 + sum(layer.get(f) is not None for f in ("highpass", "lowpass", "bandpass"))
+        if kind in ("notes", "note"):
+            seq = layer.get("notes") or [layer.get("note")]
+            if not isinstance(seq, list) or not seq or len(seq) > 64:
+                raise Failure(f"layer {k}: notes must be a list of 1 to 64 note names")
+            step = number(layer.get("step", 0.12), f"layer {k}: step", 0, seconds)
+            times = layer.get("times")
+            if times is None:
+                times = [start + j * step for j in range(len(seq))]
+            if not isinstance(times, list) or len(times) != len(seq):
+                raise Failure(f"layer {k}: times must have one start per note")
+            times = [number(t, f"layer {k}: times[{j}]", 0, seconds) for j, t in enumerate(times)]
+            length = number(layer.get("length", 0.5), f"layer {k}: length", 0.001, MAX_SECONDS)
+            vols = layer.get("volumes") or []
+            if not isinstance(vols, list):
+                raise Failure(f"layer {k}: volumes must be a list of numbers")
+            vols = [number(vols[j], f"layer {k}: volumes[{j}]", 0, 4) if j < len(vols) else 1.0 for j in range(len(seq))]
+            timbre = layer.get("timbre", "marimba")
+            cost = 1 if timbre == "pluck" or layer.get("wave") else len(TIMBRES.get(timbre, ((),))[0])
+            for name, t0 in zip(seq, times):
+                if name not in (None, "", "rest"):
+                    work += min(int(length * rate), max(0, total - int(t0 * rate))) * (cost + filters)
+            layer = {**layer, "times": times, "length": length, "volumes": vols}
+        else:
+            length = number(layer.get("length", max(0.001, seconds - start)), f"layer {k}: length", 0.001, MAX_SECONDS)
+            layer = {**layer, "length": length}
+            work += min(int(length * rate), total - int(start * rate)) * (2 + filters)    # the sample and its envelope
+        if work > MAX_WORK:
+            raise Failure(f"the layers ask for too much work (over {MAX_WORK:,} samples by layer {k}): use fewer or shorter layers "
+                          "or notes, or a lower sample_rate")
+        out.append(layer)
+    return out
+
+
 def render(recipe):
     """The samples (floats) and notes about them."""
     rate = int(recipe.get("sample_rate", 44100))
     if rate not in RATES:
         raise Failure(f"sample_rate must be one of {RATES}")
-    seconds = float(recipe.get("seconds", 0))
-    if not 0.01 <= seconds <= MAX_SECONDS:
-        raise Failure(f"seconds must be 0.01 to {MAX_SECONDS}")
+    seconds = number(recipe.get("seconds", 0), "seconds", 0.01, MAX_SECONDS)
     layers = recipe.get("layers")
     if not isinstance(layers, list) or not 1 <= len(layers) <= MAX_LAYERS or not all(isinstance(x, dict) for x in layers):
         raise Failure(f"layers must be a list of 1 to {MAX_LAYERS} objects")
     total = int(round(seconds * rate))
+    layers = checked_layers(layers, seconds, rate, total)
     mix = [0.0] * total
     scale = scale_of(recipe.get("scale"))
     off_scale, notes_played = [], []
     for k, layer in enumerate(layers, 1):
         kind = layer.get("kind", "tone")
-        start = float(layer.get("start", 0))
-        volume = float(layer.get("volume", 1.0))
+        start, volume = layer["start"], layer["volume"]
         if kind in ("notes", "note"):
             seq = layer.get("notes") or [layer.get("note")]
             if not isinstance(seq, list) or not seq or len(seq) > 64:
                 raise Failure(f"layer {k}: notes must be a list of 1 to 64 note names")
-            step = float(layer.get("step", 0.12))
-            times = layer.get("times") or [start + j * step for j in range(len(seq))]
-            if len(times) != len(seq):
-                raise Failure(f"layer {k}: times must have one start per note")
-            note_len = float(layer.get("length", 0.5))
-            vols = layer.get("volumes") or [1.0] * len(seq)
+            times, note_len, vols = layer["times"], layer["length"], layer["volumes"]
             for j, (name, t0) in enumerate(zip(seq, times)):
                 if name in (None, "", "rest"):
                     continue
@@ -302,31 +364,31 @@ def render(recipe):
                     off_scale.append(str(name))
                 notes_played.append(str(name))
                 f = frequency(name)
+                at = int(t0 * rate)
+                room = total - at
                 if layer.get("timbre") == "pluck":
-                    part = pluck(f, note_len, rate, float(layer.get("brightness", 0.5)), seed=j + 3)
+                    part = pluck(f, note_len, rate, float(layer.get("brightness", 0.5)), seed=j + 3, limit=room)
                 elif layer.get("wave"):
-                    part = tone({**layer, "note": name, "length": note_len, "to": None}, rate)
+                    part = tone({**layer, "note": name, "length": note_len, "to": None}, rate, limit=room)
                     env = envelope(len(part), rate, layer.get("envelope"), note_len)
                     part = [a * b for a, b in zip(part, env)]
                 else:
-                    part = struck(f, note_len, rate, layer.get("timbre", "marimba"), float(layer.get("hardness", 0.3)), seed=j + 1)
+                    part = struck(f, note_len, rate, layer.get("timbre", "marimba"), float(layer.get("hardness", 0.3)), seed=j + 1,
+                                  limit=room)
                 part = filtered(part, rate, layer)
-                g = volume * float(vols[j] if j < len(vols) else 1.0)
-                at = int(float(t0) * rate)
+                g = volume * vols[j]
                 for i, v in enumerate(part):
                     if 0 <= at + i < total:
                         mix[at + i] += g * v
             continue
-        if "length" not in layer:
-            layer = {**layer, "length": max(0.001, seconds - start)}
+        room = total - int(start * rate)
         if kind == "tone":
-            part = tone(layer, rate)
+            part = tone(layer, rate, limit=room)
         elif kind == "noise":
-            part = noise(layer, rate)
-        elif kind == "pluck":
-            part = pluck(frequency(layer.get("note", layer.get("freq", 220))), float(layer["length"]), rate, float(layer.get("brightness", 0.5)))
+            part = noise(layer, rate, limit=room)
         else:
-            raise Failure(f"layer {k}: kind {kind!r} is not tone, noise, notes or pluck")
+            part = pluck(frequency(layer.get("note", layer.get("freq", 220))), float(layer["length"]), rate, float(layer.get("brightness", 0.5)),
+                         limit=room)
         part = filtered(part, rate, layer)
         if kind != "pluck":
             env = envelope(len(part), rate, layer.get("envelope"), float(layer["length"]))
@@ -336,7 +398,7 @@ def render(recipe):
             if 0 <= at + i < total:
                 mix[at + i] += volume * v
     # a few milliseconds of fade at both ends, so the cut never clicks
-    fade = min(int(float(recipe.get("fade_ms", 3)) / 1000 * rate), total // 4)
+    fade = min(int(number(recipe.get("fade_ms", 3), "fade_ms", 0, 1000) / 1000 * rate), total // 4)
     for i in range(fade):
         g = i / fade
         mix[i] *= g
@@ -344,7 +406,7 @@ def render(recipe):
     peak = max((abs(v) for v in mix), default=0.0)
     if peak < 1e-6:
         raise Failure("the recipe makes silence (check the layers' start, length and volume)")
-    target = 10 ** (float(recipe.get("peak_db", -1.0)) / 20)
+    target = 10 ** (number(recipe.get("peak_db", -1.0), "peak_db", -60, 0) / 20)
     mix = [v * target / peak for v in mix]
     rms = math.sqrt(sum(v * v for v in mix) / total)
     notes = {"rate": rate, "seconds": total / rate, "peak_db": round(20 * math.log10(target), 1),

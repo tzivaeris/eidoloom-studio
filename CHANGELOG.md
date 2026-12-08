@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- **The synthesizer checks a recipe's numbers before it makes a sound.** Only the file's length was limited (30 s); a layer's length and start and a note's length and start time were not, so a single call could ask for hours of samples and hold the processor and memory. Each is now checked as a finite number in its range before any sample is made (a start inside the file, a length up to 30 s, volumes 0 to 4), pitches outside 10 to 20,000 Hz are refused for note names too, and the work a recipe asks for in all (samples times partials and filters) has a ceiling, with an answer saying to use fewer or shorter layers. A note may still ring longer than the file; the samples past its end are simply not made.
+- **A copy of any earlier sound is caught, not only of the one before.** The sound engine remembered only the last sound, so a batch that repeated a sound with others between it went unnoticed. It now keeps a fingerprint of every sound since it started (the last 500), and a sound identical to any of them from another description fails, naming the description it copies.
+
 ## 0.12.0 (2026-12-08)
 
 - **A finished run no longer stays in `active_runs.json`.** The file is read and written under one lock. Before, a run starting in one thread could read the list before another run had left it and write it after that run's own update, so a finished run stayed listed and a check before a restart saw work that was not there. Found by the goal-resume stress test, which failed once in each full run.
