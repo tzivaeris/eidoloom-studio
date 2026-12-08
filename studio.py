@@ -19989,8 +19989,18 @@ def cleanup_main():
             CLEANUP["pending"] = False
 
 
+NOTE_ACTIVE_LOCK = threading.Lock()
+
+
 def note_active():
-    """data/active_runs.json: the runs working now, for scripts and maintenance (restart Studio only when it is empty)."""
+    """data/active_runs.json: the runs working now, for scripts and maintenance (restart Studio only when it is empty).
+    The list is read and written under one lock: a run starting in one thread read the list before another run had left it,
+    then wrote it after that run's own update, so a finished run stayed listed (found by the goal-resume stress test)."""
+    with NOTE_ACTIVE_LOCK:
+        write_active()
+
+
+def write_active():
     try:
         runs = [{"run": r.id, "session": r.session["id"], "started": getattr(r, "started", None), "ws": r.ws["id"], "owner": r.owner,
                  "model": r.model, "auto_apply": bool(r.auto_apply), "auto_commands": bool(r.auto_commands),
