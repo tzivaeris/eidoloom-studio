@@ -3208,6 +3208,13 @@ def test_synth(tmp):
                refused({"seconds": 0.5, "layers": [{"kind": "notes", "notes": ["C99"]}]}),
                refused({"seconds": 30, "layers": [{"kind": "notes", "notes": ["G5"] * 64, "step": 0, "length": 30,
                                                    "timbre": "bell"}] * 48})]
+        odd = [refused({"seconds": 0.2, "layers": [{"kind": "tone", **extra}]}) for extra in (
+            {"q": float("nan")}, {"lowpass": 0}, {"lowpass": [100, 1e9]}, {"bandpass": "x"}, {"vibrato": {"rate": float("inf")}},
+            {"vibrato": 5}, {"envelope": {"attack": -1}}, {"envelope": {"sustain": 2}}, {"duty": 0}, {"brightness": "hi"},
+            {"seed": 1.5}, {"wave": "cosine"}, {"color": "blue"}, {"to": 1e9})] + [
+            refused({"sample_rate": "x", "seconds": 0.2, "layers": [{}]}), refused({"seconds": 0.2, "peak_db": float("nan"), "layers": [{}]})]
+        check("and every other number or name of a layer (filters, q, vibrato, envelope, duty, brightness, seed, wave, color, "
+              "pitch, sample rate, peak) is a Failure that names it, never a crash", all(o and not o.startswith("slow") for o in odd), odd)
         long_note, _r, _n = synth_mcp.render({"seconds": 0.2, "layers": [{"kind": "notes", "notes": ["G5"], "length": 2.0}]})
         check("the synthesizer refuses huge, missing-number or out-of-file lengths, starts and note times, unknown pitches and "
               "too much work at once, before making samples; a note longer than the file is still cut to it",
@@ -3276,6 +3283,14 @@ def test_sounds(tmp):
             caught = False
         except RuntimeError as exc:
             caught = "identical to one made earlier" in str(exc) and "a bell" in str(exc)
+        open(os.path.join(same, "x.wav"), "wb").write(b"RIFF same samples")
+        try:        # the user's review the same day: a refused copy had removed the first fingerprint, so a third passed
+            se.same_as_before({"prompt": "an explosion", "seconds": 0.5}, os.path.join(same, "x.wav"))
+            third = False
+        except RuntimeError as exc:
+            third = "a bell" in str(exc)
+        check("bell, then the same sound from drum (refused), then again from explosion: the third is refused too, naming bell",
+              third and not os.path.exists(os.path.join(same, "x.wav")))
         se.state["seen"] = {}
         se.same_as_before({"prompt": "a bell", "seconds": 0.5}, os.path.join(same, "c.wav"))
         se.same_as_before({"prompt": "a bell", "seconds": 0.5}, os.path.join(same, "c.wav"))

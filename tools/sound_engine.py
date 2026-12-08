@@ -249,16 +249,18 @@ def same_as_before(job, path):
     except OSError:
         return
     seen = state.setdefault("seen", {})
-    earlier = seen.pop(digest, None)
-    seen[digest] = (job["prompt"], job["seconds"])
-    while len(seen) > SEEN_KEEP:
-        seen.pop(next(iter(seen)))
+    earlier = seen.get(digest)
     if not FAKE and earlier and earlier[0] != job["prompt"]:
+        # the first sound's fingerprint stays as it was, so a third copy from yet another description is caught too
+        # (2026-12-08, the user's review: refusing a copy had removed it)
         os.remove(path)
-        seen.pop(digest, None)
         drop_model()            # a fresh model for the next job
         raise RuntimeError(f"the sound came out identical to one made earlier from another description («{earlier[0][:80]}»), "
                            "so the model did not take the description in; nothing was kept. Try again: the engine reloads the model")
+    seen.pop(digest, None)      # kept: remembered as the newest
+    seen[digest] = (job["prompt"], job["seconds"])
+    while len(seen) > SEEN_KEEP:
+        seen.pop(next(iter(seen)))
 
 
 def make(job):

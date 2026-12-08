@@ -288,6 +288,64 @@ def pluck(freq, length, rate, brightness=0.5, seed=3, limit=None):
 
 # ---------------------------------------------------------------- the recipe
 
+def check_settings(layer, k, rate):
+    """Every other number a layer may carry, checked before any sample is made, so a wrong value is a Failure that names it
+    rather than a crash, a NaN or a filter that blows up (2026-12-08, the user's review). Returns the layer with them as
+    numbers."""
+    out, at = dict(layer), f"layer {k}"
+    nyquist = rate / 2 - 1
+    for name in ("highpass", "lowpass", "bandpass"):
+        v = layer.get(name)
+        if v is None:
+            continue
+        if isinstance(v, (list, tuple)):
+            if len(v) != 2:
+                raise Failure(f"{at}: {name} must be a frequency in Hz or [from, to]")
+            out[name] = [number(x, f"{at}: {name}", 20, nyquist) for x in v]
+        else:
+            out[name] = number(v, f"{at}: {name}", 20, nyquist)
+    if "q" in layer:
+        out["q"] = number(layer["q"], f"{at}: q", 0.1, 30)
+    if layer.get("vibrato") is not None:
+        vib = layer["vibrato"]
+        if not isinstance(vib, dict):
+            raise Failure(f"{at}: vibrato must be {{rate, depth}}")
+        out["vibrato"] = {"rate": number(vib.get("rate", 0), f"{at}: vibrato.rate", 0, 50),
+                          "depth": number(vib.get("depth", 0), f"{at}: vibrato.depth", -1200, 1200)}
+    if layer.get("envelope") is not None:
+        env = layer["envelope"]
+        if not isinstance(env, dict):
+            raise Failure(f"{at}: envelope must be {{attack, decay, sustain, release}}")
+        clean = {}
+        for key in ("attack", "decay", "release"):
+            if key in env:
+                clean[key] = number(env[key], f"{at}: envelope.{key}", 0, MAX_SECONDS)
+        if "sustain" in env:
+            clean["sustain"] = number(env["sustain"], f"{at}: envelope.sustain", 0, 1)
+        if "curve" in env:
+            if env["curve"] not in ("exp", "linear"):
+                raise Failure(f"{at}: envelope.curve must be exp or linear")
+            clean["curve"] = env["curve"]
+        out["envelope"] = clean
+    for key, lo, hi in (("duty", 0.01, 0.99), ("brightness", 0, 1), ("hardness", 0, 2)):
+        if key in layer:
+            out[key] = number(layer[key], f"{at}: {key}", lo, hi)
+    if "seed" in layer and (isinstance(layer["seed"], bool) or not isinstance(layer["seed"], int)):
+        raise Failure(f"{at}: seed must be a whole number")
+    if layer.get("wave") is not None and layer["wave"] not in WAVES:
+        raise Failure(f"{at}: wave {layer['wave']!r} is not one of {', '.join(WAVES)}")
+    colour = layer.get("color", layer.get("colour"))
+    if colour is not None and colour not in ("white", "pink", "brown"):
+        raise Failure(f"{at}: color {colour!r} is not white, pink or brown")
+    timbre = layer.get("timbre")
+    if timbre is not None and timbre != "pluck" and timbre not in TIMBRES:
+        raise Failure(f"{at}: timbre {timbre!r} is not one of {', '.join(TIMBRES)} or pluck")
+    for key in ("note", "freq", "to"):
+        if layer.get(key) is not None:
+            frequency(layer[key])                       # a Failure naming the value when it is not a pitch
+    return out
+
+
 def checked_layers(layers, seconds, rate, total):
     """The layers with start, length, volume and each note's start, length and volume checked as numbers before any sample is
     made, a missing length set to the rest of the file, and the work they ask for counted against MAX_WORK: samples past the
@@ -297,6 +355,7 @@ def checked_layers(layers, seconds, rate, total):
         kind = layer.get("kind", "tone")
         if kind not in ("tone", "noise", "pluck", "notes", "note"):
             raise Failure(f"layer {k}: kind {kind!r} is not tone, noise, notes or pluck")
+        layer = check_settings(layer, k, rate)
         start = number(layer.get("start", 0), f"layer {k}: start", 0, seconds)
         if start * rate >= total:
             raise Failure(f"layer {k}: start {start:g} is at or past the end of the {seconds:g} s file")
@@ -337,9 +396,10 @@ def checked_layers(layers, seconds, rate, total):
 
 def render(recipe):
     """The samples (floats) and notes about them."""
-    rate = int(recipe.get("sample_rate", 44100))
-    if rate not in RATES:
+    rate = recipe.get("sample_rate", 44100)
+    if isinstance(rate, bool) or rate not in RATES:
         raise Failure(f"sample_rate must be one of {RATES}")
+    rate = int(rate)
     seconds = number(recipe.get("seconds", 0), "seconds", 0.01, MAX_SECONDS)
     layers = recipe.get("layers")
     if not isinstance(layers, list) or not 1 <= len(layers) <= MAX_LAYERS or not all(isinstance(x, dict) for x in layers):
