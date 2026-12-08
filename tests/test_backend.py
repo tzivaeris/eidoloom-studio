@@ -2682,6 +2682,16 @@ def test_turn_guard(c, projects, gw_port):
           and any("written the plan 4 times" in r.get("all_user", "") for r in sent), events[-1])
     events, _ = guarded("Please say nothing")
     check("a run that ends without a word is marked, so the page can say so", events[-1]["reason"] == "answered" and events[-1].get("silent") is True, events[-1])
+    events, sent = guarded("Please think only")
+    tried = [r.get("reasoning_effort") for r in sent if "think only" in r.get("all_user", "").lower()]
+    check("a reply of thinking alone is asked again once with low effort and a note, not twice the same way and not without streaming",
+          events[-1]["reason"] == "finished" and "effort low" in events[-1].get("summary", "") and tried == [None, "low"]
+          and all(r["stream"] for r in sent) and "your last reply was only thinking" in sent[-1]["all_user"]
+          and any(e["type"] == "guard_triggered" and e.get("case") == "think_less" for e in events), (events[-1], tried))
+    events, sent = guarded("Please think only, stubbornly")
+    tried = [r.get("reasoning_effort") for r in sent]
+    check("thinking alone whatever the effort: low, then none, then three errors end the run", events[-1]["reason"] == "error"
+          and tried == [None, "low", "none", "none", "none"] and sum(e["type"] == "error" for e in events) == 3, (events[-1], tried))
     events = run_agent(c, ws, c.post("/api/agent/sessions", {"ws": ws})[1]["id"], "Please skip commands", on_approval=lambda ev: ("reject", ""))[1]
     check("commands the user rejects do not count as failures", events[-1]["reason"] == "finished" and sum(e["type"] == "approval" for e in events) == 9, events[-1])
 

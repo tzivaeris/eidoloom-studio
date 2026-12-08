@@ -502,6 +502,11 @@ def plan(req):
         return "", "Trying.", ("read_file", {"path": f"missing-{tools_seen}.txt"})
     if "replan forever" in user_text.lower():
         return "", "Planning.", ("plan", {"steps": [f"Step {tools_seen}", "Then the rest"]})
+    if "think only" in user_text.lower():
+        # thinks to the limit and writes nothing until asked with low or no effort ("stubbornly": whatever the effort)
+        if "stubbornly" in user_text.lower() or req.get("reasoning_effort") not in ("low", "none"):
+            return "THINK-ONLY " + "Let me plan the whole page in detail first. " * 40, "", None
+        return "", "Writing it now.", ("finish", {"summary": f"Wrote it at effort {req.get('reasoning_effort')}."})
     if "say nothing" in user_text.lower():
         return "", " ", None
     if "skip commands" in user_text.lower():
@@ -927,7 +932,8 @@ class Handler(BaseHTTPRequestHandler):
             third = max(1, len(args) // 3)
             for i in range(0, len(args), third):
                 send({"tool_calls": [{"index": n, "function": {"arguments": args[i:i + third]}}]})
-        send({}, "length" if any(isinstance(c[1], RawArgs) for c in calls) else "tool_calls" if call else "stop")
+        send({}, "length" if reasoning.startswith("THINK-ONLY") or any(isinstance(c[1], RawArgs) for c in calls)
+             else "tool_calls" if call else "stop")
         send({}, None, {"choices": [], "usage": usage})
         self.wfile.write(b"data: [DONE]\n\n")
         self.wfile.flush()

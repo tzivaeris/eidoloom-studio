@@ -8146,6 +8146,16 @@ class ModelError(Exception):
     pass
 
 
+class ThoughtOnly(ModelError):
+    """A reply that finished with thinking and nothing else: the model thought until the reply's limit and wrote no call or
+    word (Inkling 2 Mini in the full benchmark of 2026-12-07: 25-53K characters of thinking, then nothing, in 9 of 29 tests).
+    Asking again the same way gave the same, so the agent loop asks with less thinking (`THOUGHT_ONLY_NOTE`)."""
+
+    def __init__(self, chars, finish_reason):
+        super().__init__(f"the model only thought ({chars} characters) and returned an empty reply")
+        self.chars, self.finish_reason = chars, finish_reason
+
+
 class NothingUsable(Exception):
     """The streaming response produced no content and no tool calls."""
 
@@ -12867,7 +12877,7 @@ def stream_completion(run, payload):
         conn, resp = open_chat(run, body)
     except ModelError as exc:
         raise NothingUsable(str(exc))
-    content, calls, usage, finish_reason = [], {}, None, None
+    content, calls, usage, finish_reason, thought = [], {}, None, None, 0
     try:
         if resp.status != 200:
             raise NothingUsable(f"gateway returned {resp.status}: {resp.read(300).decode('utf-8', 'replace')}")
@@ -12892,6 +12902,7 @@ def stream_completion(run, payload):
                 finish_reason = choice.get("finish_reason") or finish_reason
                 delta = choice.get("delta") or {}
                 thinking = delta.get("reasoning_content") or delta.get("reasoning")
+                thought += len(thinking or "")
                 if thinking and not run.quiet:
                     run.emit("thinking", text=thinking)
                 if delta.get("content"):
@@ -12922,6 +12933,8 @@ def stream_completion(run, payload):
     if run.stop:
         raise Stopped()
     if not content and not calls:
+        if thought:      # a whole reply of thinking: asking again without streaming would only repeat it
+            raise ThoughtOnly(thought, finish_reason)
         raise NothingUsable("the stream contained no content")
     return {"content": "".join(content), "finish_reason": finish_reason, "tool_calls": parse_tool_calls([calls[k] for k in sorted(calls)]),
             "usage": usage}
@@ -12957,6 +12970,8 @@ def plain_completion(run, payload):
         run.emit("token", text=msg["content"])
     calls = parse_tool_calls(msg.get("tool_calls") or [])
     if not msg.get("content") and not calls:
+        if thinking:
+            raise ThoughtOnly(len(thinking), (obj.get("choices") or [{}])[0].get("finish_reason"))
         raise ModelError("the model returned an empty reply")
     return {"content": msg.get("content") or "", "tool_calls": calls, "usage": obj.get("usage"),
             "finish_reason": (obj.get("choices") or [{}])[0].get("finish_reason")}
@@ -13655,6 +13670,10 @@ def call_model_here(run, messages):
     payload = {"model": run.model, "messages": wire_messages(run.session["id"], messages), "max_tokens": reply_tokens()}
     if run.session.get("effort") in EFFORTS:      # the chat's own choice; otherwise the gateway's profile decides
         payload["reasoning_effort"] = run.session["effort"]
+    less = getattr(run, "think_less", None)
+    if less and not getattr(run, "effort_refused", False) and \
+            EFFORTS.index(less) < EFFORTS.index(payload.get("reasoning_effort") if payload.get("reasoning_effort") in EFFORTS else "high"):
+        payload["reasoning_effort"] = less        # after a reply that was only thinking (ThoughtOnly)
     if run.tools_enabled:
         payload["tools"] = tool_list(run)
     sent = prompt_chars(messages) + prompt_chars(payload.get("tools") or [])
@@ -13681,12 +13700,16 @@ def call_model_here(run, messages):
         except NothingUsable as exc:
             if run.stop:
                 raise Stopped()
-            if "logit_bias" not in payload or "logit_bias" not in str(exc):
+            if "logit_bias" in payload and "logit_bias" in str(exc):
+                # An engine without per-request biases (the split engine, older builds) answers 400: ask again without.
+                SCRIPT_BAN["refused"].add(run.model)
+                print(f"script ban: {run.model} refused logit_bias, so it is sent without: {str(exc)[:200]}", flush=True)
+                payload.pop("logit_bias")
+            elif getattr(run, "think_less", None) and "reasoning_effort" in payload and " 400" in str(exc):
+                run.effort_refused = True       # a server that refuses the field: the note alone has to do
+                payload.pop("reasoning_effort")
+            else:
                 raise
-            # An engine without per-request biases (the split engine, older builds) answers 400: ask again without.
-            SCRIPT_BAN["refused"].add(run.model)
-            print(f"script ban: {run.model} refused logit_bias, so it is sent without: {str(exc)[:200]}", flush=True)
-            payload.pop("logit_bias")
             result = stream_completion(run, payload)
     except NothingUsable:
         if run.stop:
@@ -13786,6 +13809,10 @@ RETRY_NOTE = "Studio note: your last reply was cut off or held an incomplete too
 # A reply ends at max_reply_tokens. When it ends inside a tool call's arguments, the call cannot be read: before
 # 2026-12-05 it ran as "invalid JSON arguments (Unterminated string…)", which never told the model why, and Qwen4 sent
 # the same whole-castle write_file four times (the Reddit castle trial).
+THOUGHT_ONLY_NOTE = ("Studio note: your last reply was only thinking ({n} characters) and reached the length limit of a reply "
+                     "before any tool call or answer, so nothing was done. Think briefly now and make the next tool call. If a "
+                     "file is long, write a shorter first version that works, then add to it with further edits.")
+THOUGHT_ONLY_TRIES = 2         # asked again with less thinking (low, then none) before such replies count as errors
 CUT_CALL_NOTE = ("Studio note: your last reply reached the limit of {n} tokens a reply may have while you were writing a tool "
                  "call, so its arguments were cut off and nothing ran. A file this long does not fit in one reply: split it "
                  "into several smaller files (modules), or write the first part with write_file and add the rest with "
@@ -15461,6 +15488,16 @@ def agent_loop(run):
             if str(exc).startswith("gateway unreachable") and wait_for_server(run, down):
                 run.turns -= 1
                 continue
+            if isinstance(exc, ThoughtOnly) and getattr(run, "thought_only", 0) < THOUGHT_ONLY_TRIES:
+                # Asked the same way, Inkling thought to the limit again three times in a row (2026-12-07): less thinking
+                # and a note instead. The effort goes back to the chat's own after the next reply that says something.
+                run.thought_only = getattr(run, "thought_only", 0) + 1
+                run.think_less = "low" if run.thought_only == 1 else "none"
+                guard_event(run, "triggered", "thought_only", "think_less", lapse=True, chars=exc.chars, effort=run.think_less)
+                run.emit("status", text="The model only thought and wrote nothing, so Studio asks again with less thinking…")
+                history.append({"role": "user", "content": THOUGHT_ONLY_NOTE.format(n=exc.chars)})
+                run.turns -= 1
+                continue
             errors += 1
             run.emit("error", text=str(exc))
             if errors >= 3:
@@ -15470,6 +15507,7 @@ def agent_loop(run):
         errors = 0
         overflowed = False
         down.clear()
+        run.thought_only, run.think_less = 0, None
         calls = result["tool_calls"]
         if calls:
             # A reply can hold real calls and also more written out as text (a Strata model, 2026-11-15: list_files for real
