@@ -2274,8 +2274,8 @@ html.touch .mdl-row { padding: 9px 2px; }
 @keyframes cx-spin { to { transform: rotate(360deg); } }
 @media (prefers-reduced-motion: reduce) { .cx-wait .spinner { animation: none; } }
 /* Where a folder lives (placeIcon): one colour per place, used in the top bar, the Open folder dialog, Recent and My computers. */
-:root { --place-server: #4fa3e0; --place-pc: #3fb950; --place-pc-off: #8b949e; --place-kept: #d29922; --place-passed: #b083f0; }
-:root[data-theme="light"], :root[data-theme="sepia"] { --place-server: #0b62a8; --place-pc: #1a7f37; --place-pc-off: #6e7781; --place-kept: #8f6000; --place-passed: #6f42c1; }
+:root { --place-server: #4fa3e0; --place-pc: #3fb950; --place-pc-off: #f85149; --place-kept: #d29922; --place-passed: #b083f0; }
+:root[data-theme="light"], :root[data-theme="sepia"] { --place-server: #0b62a8; --place-pc: #1a7f37; --place-pc-off: #cf222e; --place-kept: #8f6000; --place-passed: #6f42c1; }
 :root { --logo-pupil: #fff; }
 :root[data-theme="light"], :root[data-theme="sepia"] { --logo-pupil: #1f2937; }
 .place { display: inline-flex; flex: none; align-items: center; justify-content: center; color: var(--place-server); }
@@ -2287,6 +2287,7 @@ html.touch .mdl-row { padding: 9px 2px; }
 .ws-where { font-size: 11px; padding: 0 6px; border-radius: 8px; border: 1px solid currentColor; white-space: nowrap; opacity: .9; }
 .ws-where.place-server { color: var(--place-server); }
 .ws-where.place-computer { color: var(--place-pc); }
+.ws-where.place-computer.off { color: var(--place-pc-off); }
 .ws-where.place-kept { color: var(--place-kept); }
 .ws-where.place-passed { color: var(--place-passed); }
 html.phone .ws-where { display: none; }
@@ -2300,6 +2301,7 @@ html.phone .ws-where { display: none; }
 .of-body .dir-item .nm { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .of-where { font-size: 11px; color: var(--fg-dim); white-space: nowrap; }
 .of-where.place-computer { color: var(--place-pc); }
+.of-where.place-computer.off { color: var(--place-pc-off); }
 .of-where.place-kept { color: var(--place-kept); }
 .of-where.place-passed { color: var(--place-passed); }
 .of-where.place-server { display: none; }

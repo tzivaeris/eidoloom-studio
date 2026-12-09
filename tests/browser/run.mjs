@@ -2516,6 +2516,17 @@ if sys.argv[3] == '1': open(os.path.join(d, 'paper.pdf'), 'wb').write(studio.off
       await page.click('.pc-wait button:has-text("Open it")');
       await page.waitForSelector('#ws-name .ws-pc.on', { timeout: 10000 }).catch(() => {});
       check('the folder shows a connected computer in the top bar', await page.locator('#ws-place .place-computer.on').count() === 1 && (await page.textContent('#ws-name')).startsWith('pc-homework@'));
+      const pill = () => page.evaluate(() => { const w = document.querySelector('#ws-where'); return { off: w.classList.contains('off'), color: getComputedStyle(w).color, icon: getComputedStyle(document.querySelector('#ws-place .place')).color, err: getComputedStyle(document.documentElement).getPropertyValue('--place-pc-off').trim() }; });
+      const onPill = await pill();
+      check('a connected computer reads in green in the top bar, not red', !onPill.off, onPill);
+      await page.evaluate(() => localStorage.setItem('studio.test', '1'));   // the test hook exists only on a page loaded with it
+      await page.reload(); await page.waitForSelector('#ws-place .place-computer.on', { timeout: 15000 }).catch(() => {});
+      await page.evaluate(() => { const s = window.__studio.S; s.ws = { ...s.ws, place: { ...(s.ws.place || { kind: 'computer' }), kind: 'computer', online: false }, helper: s.ws.helper && { ...s.ws.helper, online: false } }; window.__studio.updateWsUI(); });
+      const offPill = await pill(), red = await page.evaluate(c => { const d = document.createElement('span'); d.style.color = c; document.body.append(d); const v = getComputedStyle(d).color; d.remove(); return v; }, offPill.err);
+      check('an offline computer reads in red: the words and the icon (the user\'s request, 2026-12-09)', offPill.off && offPill.color === red && offPill.icon === red && onPill.color !== red, { onPill, offPill, red });
+      await page.evaluate(() => { const s = window.__studio.S; s.ws = { ...s.ws, place: { ...s.ws.place, online: true }, helper: s.ws.helper && { ...s.ws.helper, online: true } }; window.__studio.updateWsUI(); });
+      check('and back in green once it is online again', !(await pill()).off);
+      await page.evaluate(() => localStorage.removeItem('studio.test'));
       check('and has no sandbox switch, since its commands run there', !(await page.locator('#tg-sandbox').isVisible()));
       await page.waitForSelector('.t-row:has-text("hello.txt")', { timeout: 10000 }).catch(() => {});
       check('its files are in the explorer', await page.locator('.t-row:has-text("hello.txt")').count() === 1);

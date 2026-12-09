@@ -1852,7 +1852,7 @@ function updateWsUI() {
   const h = S.ws && S.ws.helper, p = placeOf(S.ws);
   $('#ws-place').replaceChildren(S.ws ? placeIcon(p, 14) : el('span', { html: ico('folder', 14) }));
   $('#ws-name').textContent = S.ws ? shownName(S.ws.name) : 'Open folder…';
-  const where = $('#ws-where'); where.className = `ws-where place-${p.kind}` + (S.ws ? '' : ' hidden');
+  const where = $('#ws-where'); where.className = `ws-where place-${p.kind}` + (p.kind === 'computer' && !p.online ? ' off' : '') + (S.ws ? '' : ' hidden');
   const me = S.config?.user?.username, theirs = S.ws && S.ws.shared_by && S.ws.shared_by !== me && S.ws.owner !== me;
   where.textContent = !S.ws ? '' : theirs ? `${placeWords(p)} · shared by ${S.ws.shared_by}` : S.ws.members ? `${placeWords(p)} · shared with ${S.ws.members}` : placeWords(p);
   $('#ws-share').classList.toggle('hidden', !S.ws);
@@ -2010,7 +2010,7 @@ async function openFolderDialog() {
       const place = dd.kind ? dd : { kind: 'server' };
       list.append(el('div', { class: 'dir-item', role: 'listitem', tabindex: '0', title: (PLACES[place.kind] || PLACES.server).long(place), onclick: () => browse(dd.path),
         onkeydown: e => { if (e.key === 'Enter') browse(dd.path); } },
-        placeIcon(place, 15), el('span', { class: 'nm', text: shownName(dd.name) }), el('span', { class: `of-where place-${place.kind}`, text: placeWords(place) }),
+        placeIcon(place, 15), el('span', { class: 'nm', text: shownName(dd.name) }), el('span', { class: `of-where place-${place.kind}` + (place.kind === 'computer' && !place.online ? ' off' : ''), text: placeWords(place) }),
         el('button', { class: 'btn sm go', title: 'Open ' + dd.name + ' as the project', onclick: ev => { ev.stopPropagation(); doOpen(dd.path); } }, 'Open')));
     }
   }
@@ -9705,5 +9705,5 @@ async function start() {
 }
 start();
 // The browser tests drive a few internals directly, only when they set this flag in their own profile.
-try { if (localStorage.getItem('studio.test') === '1') window.__studio = { handleEvent, setRunning, renderStatus, roomBadge, planCard, planShow, planCount, A, TM, GET }; } catch { /* storage blocked */ }
+try { if (localStorage.getItem('studio.test') === '1') window.__studio = { handleEvent, setRunning, renderStatus, roomBadge, planCard, planShow, planCount, A, TM, GET, S, updateWsUI }; } catch { /* storage blocked */ }
 })();
