@@ -6647,6 +6647,11 @@ def test_cli(tmp, gw_port):
     check("eidoloom run --json prints the run's events as JSON lines and ends with a summary, exit code 0 when it finished",
           ran.returncode == 0 and summary.get("type") == "summary" and summary.get("reason") == "finished" and summary.get("calls", 0) >= 1
           and any(l.get("type") == "tool_call" and l.get("name") == "list_files" for l in lines), (ran.returncode, ran.stderr[-300:], summary))
+    capped = subprocess.run(cli + ["run", "--gateway", gw, "--model", "quartz:strata", "--dir", folder, "--json", "--max-turns", "3",
+                                   "Please list the files"], capture_output=True, text=True, timeout=300)
+    limits = {l.get("max_turns") for l in map(json.loads, (x for x in capped.stdout.splitlines() if x.startswith("{"))) if l.get("type") == "usage"}
+    check("--max-turns sets the private Studio's step limit (40 without it; 2026-12-09)",
+          limits == {3} and any(l.get("type") == "usage" and l.get("max_turns") == 40 for l in lines), (limits, capped.stderr[-300:]))
     plain = subprocess.run(cli + ["run", "--gateway", gw, "--model", "quartz:strata", "--dir", folder, "Please list the files"],
                            capture_output=True, text=True, timeout=300)
     check("without --json it prints the replies, and the steps and a summary line on standard error",
