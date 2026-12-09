@@ -10034,7 +10034,8 @@ def rules_unchecked(run):
     if not APP.cfg.get("rule_checks", True) or run.rules_noted or not run.changed or run.plan_mode or not run.tools_enabled:
         return False
     asked = user_requests(run)
-    return len(asked) >= 2 or any(SAME_BEHAVIOUR_RE.search(t) or many_requirements(t) for t in asked)
+    many = APP.cfg.get("verify_rule", True)     # part of the same change, so one switch turns both off for comparisons
+    return len(asked) >= 2 or any(SAME_BEHAVIOUR_RE.search(t) or (many and many_requirements(t)) for t in asked)
 
 
 # One request that lists many rules (2026-12-09: a request with four bullets of SemVer rules; every run missed one,
@@ -10070,7 +10071,7 @@ def rules_note(run):
     asked = user_requests(run)
     shown = asked if len(asked) <= 10 else asked[:3] + asked[-7:]
     note = RULES_NOTE.format(requests="\n".join(f"{i}. " + (t[:600] + ("…" if len(t) > 600 else "")) for i, t in enumerate(shown, 1)))
-    if any(many_requirements(t) for t in asked):
+    if APP.cfg.get("verify_rule", True) and any(many_requirements(t) for t in asked):
         note += MANY_RULES_NOTE
     same = next((m for t in asked for m in [SAME_BEHAVIOUR_RE.search(t)] if m), None)
     if same:

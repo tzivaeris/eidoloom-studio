@@ -44,6 +44,14 @@ def connect(a, folders):
     features = dict(GUARDS_OFF) if getattr(a, "no_guards", False) else {}
     if getattr(a, "max_turns", None):
         features["max_turns"] = a.max_turns
+    for item in getattr(a, "set", None) or []:
+        key, _, value = item.partition("=")
+        if not key or not _:
+            raise SystemExit(f"eidoloom: --set needs KEY=VALUE, not {item!r}")
+        try:
+            features[key] = json.loads(value)
+        except ValueError:
+            features[key] = value
     return Studio.private(a.gateway or default_gateway(), folders=folders, features=features, data_dir=a.data)
 
 
@@ -153,6 +161,8 @@ def main(argv=None):
             s.add_argument("--goal", action="store_true", help="work on it as a goal, in rounds, until done")
             s.add_argument("--effort", help="reasoning effort (none … xhigh), when the model offers it")
             s.add_argument("--minutes", type=float, help="stop the run after this long")
+            s.add_argument("--set", action="append", metavar="KEY=VALUE", help="a private Studio's config value, JSON or text "
+                           "(for comparisons, e.g. --set verify_rule=false); repeat for more")
             s.add_argument("--max-turns", type=int, help="a private Studio's step limit for a run (default 40; --url keeps that Studio's own)")
             s.add_argument("--no-guards", action="store_true", help="a private Studio with Studio's checks off (for comparisons)")
             s.add_argument("prompt", help="the message, or - to read it from standard input")

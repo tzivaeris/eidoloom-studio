@@ -6655,6 +6655,15 @@ def test_cli(tmp, gw_port):
     limits = {l.get("max_turns") for l in map(json.loads, (x for x in capped.stdout.splitlines() if x.startswith("{"))) if l.get("type") == "usage"}
     check("--max-turns sets the private Studio's step limit (40 without it; 2026-12-09)",
           limits == {3} and any(l.get("type") == "usage" and l.get("max_turns") == 40 for l in lines), (limits, capped.stderr[-300:]))
+    before = len(c_get_json(gw_port, "/_mock/requests")["requests"])
+    setr = subprocess.run(cli + ["run", "--gateway", gw, "--model", "quartz:strata", "--dir", folder, "--json", "--set", "verify_rule=false",
+                                 "--set", "max_turns=30", "Please list the files"], capture_output=True, text=True, timeout=300)
+    limits = {l.get("max_turns") for l in map(json.loads, (x for x in setr.stdout.splitlines() if x.startswith("{"))) if l.get("type") == "usage"}
+    systems = [r["system"] for r in c_get_json(gw_port, "/_mock/requests")["requests"][before:] if r.get("system")]
+    check("--set KEY=VALUE sets a private Studio's config (JSON values), e.g. the prompt's method as before 2026-12-09",
+          setr.returncode == 0 and limits == {30} and systems and all("try the cases the request describes" not in x
+                                                                    and "run the project's tests, build or linter when they exist." in x for x in systems),
+          (setr.returncode, limits, len(systems), setr.stderr[-300:]))
     plain = subprocess.run(cli + ["run", "--gateway", gw, "--model", "quartz:strata", "--dir", folder, "Please list the files"],
                            capture_output=True, text=True, timeout=300)
     check("without --json it prints the replies, and the steps and a summary line on standard error",
@@ -9639,6 +9648,9 @@ def test_repeat_and_stray(c, projects, gw_port):
         short = types.SimpleNamespace(rules_noted=False, changed=True, plan_mode=False, tools_enabled=True,
                                       session={"messages": [{"role": "user", "content": "Fix the typo in README.md"}]})
         check("a short request alone is not", not sm.rules_unchecked(short))
+        sm.APP.cfg["verify_rule"] = False
+        check("verify_rule off turns the rule-by-rule check off too, for comparisons", not sm.rules_unchecked(alone))
+        sm.APP.cfg["verify_rule"] = True
         sm.APP.cfg["ask_tool"] = False
         check("asking with ask_user where it is off tells the model to ask in its reply",
               "write the question in your reply" in sm.execute_tool(types.SimpleNamespace(note_progress=lambda p: None), "ask_user", {})[2])
