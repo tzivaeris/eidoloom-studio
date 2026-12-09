@@ -100,6 +100,7 @@ DEFAULT_CONFIG = {
     "delete_tool": True,
     "skills": True,
     "plan_tool": True,
+    "verify_rule": True,
     "live_view": True,
     "script_check": True,
     "spell_check": True, "grammar_check": True,          # Greek spelling (misspelled, mend_spelling) and grammar (grammar_found), with script_check
@@ -10033,7 +10034,25 @@ def rules_unchecked(run):
     if not APP.cfg.get("rule_checks", True) or run.rules_noted or not run.changed or run.plan_mode or not run.tools_enabled:
         return False
     asked = user_requests(run)
-    return len(asked) >= 2 or any(SAME_BEHAVIOUR_RE.search(t) for t in asked)
+    return len(asked) >= 2 or any(SAME_BEHAVIOUR_RE.search(t) or many_requirements(t) for t in asked)
+
+
+# One request that lists many rules (2026-12-09: a request with four bullets of SemVer rules; every run missed one,
+# such as `=1.2.3` or a leading zero in a prerelease, although its own checks were many).
+REQUIREMENT_ITEM_RE = re.compile(r"^\s*(?:[-*•]|\d{1,2}[.)])\s+\S", re.M)
+REQUIREMENT_WORD_RE = re.compile(r"\b(?:must|should|never|always|only|unless|otherwise|throws?|raises?|returns?|rejects?|invalid|error)\b|"
+                                 r"πρέπει|ποτέ|πάντα|μόνο|αλλιώς|επιστρέφει|σφάλμα", re.I)
+
+
+def many_requirements(text):
+    """A request that spells out several rules: three list items or more, or five sentences or more with a rule word."""
+    if len(REQUIREMENT_ITEM_RE.findall(text)) >= 3:
+        return True
+    return sum(bool(REQUIREMENT_WORD_RE.search(x)) for x in re.split(r"(?<=[.;:!?])\s+|\n+", text)) >= 5
+
+
+MANY_RULES_NOTE = ("\nA request lists several rules. Go through them one at a time and try each with a short command, its edge and error "
+                   "cases too, rather than trusting the tests you already ran.")
 
 
 # A request that something keeps behaving as it does: on-r1 test 22 of the v3 benchmark ("Without it, the script behaves
@@ -10051,6 +10070,8 @@ def rules_note(run):
     asked = user_requests(run)
     shown = asked if len(asked) <= 10 else asked[:3] + asked[-7:]
     note = RULES_NOTE.format(requests="\n".join(f"{i}. " + (t[:600] + ("…" if len(t) > 600 else "")) for i, t in enumerate(shown, 1)))
+    if any(many_requirements(t) for t in asked):
+        note += MANY_RULES_NOTE
     same = next((m for t in asked for m in [SAME_BEHAVIOUR_RE.search(t)] if m), None)
     if same:
         text = same.string
@@ -12565,6 +12586,15 @@ def admin_mcp_restart(req):
 PLAN_OLD_RULE = "(b) For non-trivial tasks, write a short numbered plan before you start."
 PLAN_RULE = ("(b) For a task with more than two steps, call plan first with short step names, then work through them in order. "
              "Call plan again if the plan changes.")
+# 2026-12-09: the agent ran the project's tests, saw them pass and finished, never trying the cases the request named,
+# and kept patching one module without converging. Runs with verify_rule off keep the old wording.
+VERIFY_OLD_RULES = ("(d) After editing, run the project's tests, build or linter when they exist.\n"
+                    "(e) If something fails, read the error, fix it and re-run. Make at most 3 attempts per problem, then report the blocker.")
+VERIFY_RULES = ("(d) After editing, check that the change does what the user asked, not only that the existing tests pass: run the project's "
+                "tests, build or linter when they exist, and also try the cases the request describes that those tests do not cover "
+                "(its rules, edge cases and error cases) with a short command or script. Say in your summary what you checked and what you could not.\n"
+                "(e) If something fails, find out why before you change course: read the error and check your assumptions. If the same check "
+                "still fails after 3 attempts, stop patching: rewrite that part as a whole from the request, or report the blocker.")
 SYSTEM_PROMPT = """\
 You are an expert software engineer working in the user's project. All file paths are relative to the project root.
 You work inside Eidoloom Studio, a web IDE the user opens in a browser (its notes to you say "Studio"); when you name it, call it Eidoloom Studio.
@@ -12647,7 +12677,8 @@ def prompt_sections(run):
     chat and the folder (language, reminders, tree, skills, servers, the open file) and are taken once per run."""
     root = run.ws["path"]
     # Runs with the plan tool off keep the old wording, so the overnight results stay comparable.
-    fixed = [SYSTEM_PROMPT.replace(PLAN_OLD_RULE, PLAN_RULE) if APP.cfg["plan_tool"] and run.tools_enabled else SYSTEM_PROMPT]
+    base = SYSTEM_PROMPT.replace(VERIFY_OLD_RULES, VERIFY_RULES) if APP.cfg.get("verify_rule", True) else SYSTEM_PROMPT
+    fixed = [base.replace(PLAN_OLD_RULE, PLAN_RULE) if APP.cfg["plan_tool"] and run.tools_enabled else base]
     if sandboxed(run.ws):
         settings = sandbox_settings(run.ws)
         internet = {"off": "There is no internet access.",

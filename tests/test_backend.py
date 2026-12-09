@@ -2274,6 +2274,9 @@ def test_plan(c, projects, gw_port):
     asked = c_get_json(gw_port, "/_mock/requests")["requests"][asked_before:]
     check("the model is offered the plan tool", all("plan" in r["tool_names"] for r in asked if r["tools"]))
     check("and told to plan with it", all(sm.PLAN_RULE in r["system"] and sm.PLAN_OLD_RULE not in r["system"] for r in asked))
+    check("and told to check what the request asks, not only the existing tests (verify_rule, 2026-12-09)",
+          all(sm.VERIFY_RULES in r["system"] and sm.VERIFY_OLD_RULES not in r["system"] for r in asked)
+          and sm.VERIFY_OLD_RULES in sm.SYSTEM_PROMPT)
     check("the plan does not change the system prompt", len({r["system"] for r in asked}) == 1)
     session = c.post("/api/agent/sessions", {"ws": ws})[1]["id"]
     events = run_agent(c, ws, session, "Please make a plan and revise it", auto_apply=True, auto_commands=True)[1]
@@ -9625,6 +9628,17 @@ def test_repeat_and_stray(c, projects, gw_port):
               and not sm.allowed_again(run, "t.py", first))
         check("a request that something behaves exactly as now is checked even when it is the only one",
               sm.SAME_BEHAVIOUR_RE.search("Without it, the script behaves exactly as now.") and not sm.SAME_BEHAVIOUR_RE.search("Add a --dry-run option."))
+        spec = ("Implement `semver.js`. It exports:\n- `parse(text)`: null when it is not valid.\n- `compare(a, b)`: throws TypeError for an invalid version.\n"
+                "- `satisfies(version, range)`: throws TypeError for an invalid range.\n")
+        check("one request listing several rules counts as many requirements; short requests do not (2026-12-09)",
+              sm.many_requirements(spec) and not sm.many_requirements("Add a /health route that returns ok")
+              and not sm.many_requirements("Rename foo to bar everywhere and run the tests."))
+        alone = types.SimpleNamespace(rules_noted=False, changed=True, plan_mode=False, tools_enabled=True,
+                                      session={"messages": [{"role": "user", "content": spec}]})
+        check("such a request alone is checked before the run ends, rule by rule", sm.rules_unchecked(alone) and sm.MANY_RULES_NOTE in sm.rules_note(alone))
+        short = types.SimpleNamespace(rules_noted=False, changed=True, plan_mode=False, tools_enabled=True,
+                                      session={"messages": [{"role": "user", "content": "Fix the typo in README.md"}]})
+        check("a short request alone is not", not sm.rules_unchecked(short))
         sm.APP.cfg["ask_tool"] = False
         check("asking with ask_user where it is off tells the model to ask in its reply",
               "write the question in your reply" in sm.execute_tool(types.SimpleNamespace(note_progress=lambda p: None), "ask_user", {})[2])
@@ -10347,7 +10361,7 @@ def test_all(c, tmp, sample, outside, gw_port, cfg_path, st_port):
     check("a bare JSON tool call runs, and the run goes on", [e["name"] for e in ev_bare if e["type"] == "tool_call"][0] == "list_files" and ev_bare[-1]["reason"] == "finished", ev_bare[-1])
     check("the weekend runners leave both off", all('"retry_cut_off": False, "text_tool_calls": False' in open(os.path.join(ROOT, "sandbox", name), encoding="utf-8").read() for name in ("overnight.py", "arena.py", "feature_night.py")))
     check("and keep the gateway's planning-loop guard and MCP as before", all('"no_planning_guard": False' in open(os.path.join(ROOT, "sandbox", name), encoding="utf-8").read() and '"mcp": False' in open(os.path.join(ROOT, "sandbox", name), encoding="utf-8").read() for name in ("overnight.py", "arena.py", "feature_night.py")))
-    check("and leave the plan tool off, so their prompt stays as before", all('"plan_tool": False' in open(os.path.join(ROOT, "sandbox", name), encoding="utf-8").read() for name in ("overnight.py", "arena.py", "feature_night.py")))
+    check("and leave the plan tool and the verify rule off, so their prompt stays as before", all('"plan_tool": False' in open(os.path.join(ROOT, "sandbox", name), encoding="utf-8").read() and '"verify_rule": False' in open(os.path.join(ROOT, "sandbox", name), encoding="utf-8").read() for name in ("overnight.py", "arena.py", "feature_night.py")))
     check("and leave view_page off, so their tool list stays as before", all('"live_view": False' in open(os.path.join(ROOT, "sandbox", name), encoding="utf-8").read() for name in ("overnight.py", "arena.py", "feature_night.py")))
     check("a tool call sent as text does not end the run", [e["name"] for e in ev_leak if e["type"] == "tool_call"][0] == "list_files" and ev_leak[-1]["reason"] == "finished", ev_leak[-1])
     fixed = [e for e in ev_leak if e["type"] == "text_fixed"]
