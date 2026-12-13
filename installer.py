@@ -193,10 +193,11 @@ PLAYWRIGHT = "1.65.1"           # tests/browser/package.json pins the same
 # Node.js for Playwright when the system's is older than 20 (Ubuntu 24.04's apt gives 18; Playwright 1.65 refuses it,
 # 2026-12-02): the official LTS tarball, pinned with nodejs.org's SHASUMS256, unpacked into ~/.local/opt/node.
 NODE_VERSION = "22.23.4"
-# Forma (github.com/wrong-nebula/forma, GPL-3.0-or-later): a 3D modelling engine for agents, one static program run as a
-# separate process by tools/forma_mcp.py; pinned with the sha256 GitHub gives for the release file (2026-12-06)
-FORMA = {"version": "0.4.5", "sha256": "a4c382c4588bb89127f3a5661ea2afa042b1fc3ac605b951d950fda4316863ef", "size": 1275097,
-         "url": "https://github.com/wrong-nebula/forma/releases/download/v0.4.5/forma-linux-x86_64-musl.tar.gz"}
+# Forma (github.com/wrong-nebula/sculta, GPL-3.0-or-later; the project was renamed Sculta after 0.4.6, whose files and
+# program are still named forma): a 3D modelling engine for agents, one static program run as a separate process by
+# tools/forma_mcp.py; pinned with the sha256 GitHub gives for the release file (0.4.5 on 2026-12-06, 0.4.6 on 2026-12-13)
+FORMA = {"version": "0.4.6", "sha256": "28716daf052b2cbb61773b75af420fb7f5ccf04e3617fb230baa583d2966fcd4", "size": 1496696,
+         "url": "https://github.com/wrong-nebula/sculta/releases/download/v0.4.6/forma-linux-x86_64-musl.tar.gz"}
 LSP_DIR = os.path.join(os.path.expanduser("~"), ".local", "opt", "lsp")
 LSP_PACKAGES = ["pyright@1.1.414", "typescript-language-server@6.1.0", "typescript@6.0.3"]
 NODE_SHA256 = {"x64": "1805bcd35e6815559bd2eb97db438d3fdb0eb3a5e6a977b7c1badca76337e9ce",

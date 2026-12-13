@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""An MCP server (stdio) for Forma, a small headless 3D modelling engine for agents (github.com/wrong-nebula/forma,
+"""An MCP server (stdio) for Forma, a small headless 3D modelling engine for agents (github.com/wrong-nebula/sculta, renamed Sculta after 0.4.6,
 GPL-3.0-or-later, run here as a separate program): forma_spec and forma_build.
 
 The model writes a Forma-Pipe script (primitives, booleans, bevels, shells, materials; a few lines for a mug), and
