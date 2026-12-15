@@ -406,7 +406,9 @@ try {
   await send('Please rename the word');
   await page.waitForSelector('.m-check', { timeout: 30000 });
   await ended();
-  const verdict = await page.locator('.m-check').innerText();
+  const fedCard = await page.locator('.m-check').first().innerText();
+  check('red tests before the end are sent back to the agent first', (await page.locator('.m-check').count()) === 2 && fedCard.includes('Studio sent it what failed'), fedCard);
+  const verdict = await page.locator('.m-check').last().innerText();
   check('a failed check is shown beside the claim', verdict.includes('Tests failed') && verdict.includes('make test') && verdict.includes('said it had finished'), verdict);
   await page.click('.m-check button:has-text("Ask the agent to fix this")');
   check('the failure can be handed back to the agent', (await page.inputValue('#agent-input')).includes('failing on purpose'));
@@ -781,6 +783,12 @@ try {
     out.jump = p.states.join(','); out.count = planCount(p);
     const r = planCard({ steps: ['a', 'b', 'c'] }); planShow(r, 3, 'running');
     out.revised = r.states.join(',');
+    const dw = planCard({ steps: ['a'], done_when: ['the tests print OK'] });
+    out.doneWhen = dw.card.querySelector('.plan-done')?.innerText || '';
+    handleEvent('check', { status: 'failed', command: 'make test', summary: 'exit 2', output: 'FAIL x', fed: true, claimed: true }, true);
+    const fc = [...document.querySelectorAll('.m-check')].pop();
+    out.fed = fc ? fc.innerText : ''; out.fedFix = !!fc?.querySelector('.m-fix');
+    fc?.remove();
     handleEvent('restart_calls', { calls: [{ tool: 'run', what: 'git push origin main', state: 'done', ok: true }, { tool: 'run', what: 'sleep 60', state: 'running' }],
       processes: [{ pid: 4242, cmd: 'python3 -m http.server 8000', ports: [8000] }] }, false);
     const rc = document.querySelector('.m-restart');
@@ -794,6 +802,8 @@ try {
     localStorage.removeItem('studio.test');
     return out;
   });
+  check('a plan shows what will show it is done', /Done when/i.test(prog.doneWhen) && prog.doneWhen.includes('the tests print OK'), prog.doneWhen);
+  check('red tests sent back to the agent say so, without the fix button', prog.fed.includes('Studio sent it what failed') && !prog.fedFix, prog.fed);
   check('Greek words still in the files after a run are listed for the user', prog.wordsLeft.includes('docs/README.md: «αλφάβητρο», «Μετρέπει»'), prog.wordsLeft);
   check('calls from before a stop show in the chat: finished, cut off, still running, and that Studio asks again',
     /git push origin main — finished/.test(prog.restart) && /sleep 60 — cut off while it ran/.test(prog.restart)

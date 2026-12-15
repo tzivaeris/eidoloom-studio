@@ -154,6 +154,12 @@ DEFAULT_CONFIG = {
     "trim_batch": 30000,          # older tool output is shortened this many characters at a time, so the prompt cache breaks rarely
     "keep_pictures": 4,           # tool pictures the model keeps seeing; older ones leave its copy of the chat 8 at a time (0: keep all)
     "verify_on_finish": True,
+    # Evidence before the end (2026-12-16, after Mori's "Harness, Loop and Graph": loop on evidence, not confidence)
+    "test_feedback": True,        # the project's tests, red when the model ends, go back to it once with what failed
+    "judge_check": True,          # an edit or delete weakening tests that were there before the run asks, even with Auto-apply
+    "done_check": True,           # a plan's "done when" lines need evidence from a command before the run ends
+    "stall_check": True,          # tests failing the same way after edits get a note to change approach
+    "repro_check": True,          # a bug fix in a project with tests is asked for a test that fails without the fix
     "backup_interval_h": 24,
     "backup_keep": 14,
     "mcp": True,
@@ -8153,6 +8159,16 @@ class Run:
         self.unattended = False               # a scheduled task or loop: asks are answered no at once
         self.refused = []                     # what such a run could not do without a yes
         self.changed = False                  # an edit or a command that looks like it writes files
+        self.edits = 0                        # file_changed events so far (the stall check: did anything change between failures)
+        self.tests_fed = False                # the tests were run before the end once (test_feedback)
+        self.checked = None                   # that run's result, reused at the end when nothing changed since
+        self.done_when = []                   # the plan's "done when" lines
+        self.done_noted = False
+        self.test_fail = None                 # (failure signature, edits then) of the latest failing test command
+        self.stall_notes = 0
+        self.saw_red = False                  # a test command failed in this run
+        self.tests_touched = False            # this run edited or wrote a test file
+        self.repro_noted = False
         self.use_branch = False
         self.branch = None
 
@@ -8185,6 +8201,9 @@ class Run:
             APP.stream_at = time.time()
         if type_ == "file_changed":
             self.files_made = getattr(self, "files_made", 0) + 1     # progress for progress_check
+            self.edits = getattr(self, "edits", 0) + 1
+            if isinstance(data.get("path"), str) and is_test_file(data["path"]):
+                self.tests_touched = True
             if isinstance(data.get("path"), str) and data["path"].lower().endswith(PAGE_FILES):
                 self.__dict__.setdefault("web_edited", set()).add(data["path"])     # page_check opens the page after this turn
                 self.page_edit_at = time.monotonic()                                  # visual_note: looked at since?
@@ -8464,7 +8483,10 @@ TOOLS.append({"name": "write_document", "description": "Create a Word (.docx) or
               "required": ["path"]})
 MAX_PLAN_STEPS, MAX_PLAN_STEP = 20, 120
 TOOLS.append({"name": "plan", "description": "Show the user your plan as a checklist, before you start a task with more than two steps. Call it again if the plan changes.",
-              "properties": {"steps": {"type": "array", "items": {"type": "string"}, "description": "Short step names, in order, in the user's language"}},
+              "properties": {"steps": {"type": "array", "items": {"type": "string"}, "description": "Short step names, in order, in the user's language"},
+                             "done_when": {"type": "array", "items": {"type": "string"},
+                                           "description": "Optional: what will show the task is done, each a check you can run "
+                                                          "(a test that fails now and will pass, a command and its expected output)"}},
               "required": ["steps"]})
 MAX_QUESTIONS, MAX_OPTIONS = 4, 6
 TOOLS.append({"name": "ask_user", "description": "Ask the user one to four questions, each with two to six short choices, when you need a decision only they "
@@ -8956,19 +8978,26 @@ def apply_edit(run, rel, path, old, new):
         guard_event(run, "blocked", "repeat_check", "uses_rejected_name", path=rel, auto_apply=bool(run.auto_apply), what=", ".join(names))
         run.emit("status", text="The model sent an edit using a name from a change you rejected; Studio did not show it and asked it to ask you.")
         return False, f"Not shown: {rel}", USES_NOTE.format(rel=rel, names=", ".join(names))
+    # An edit that makes tests from before the run check less asks even under Auto-apply (judge_check, 2026-12-16): the
+    # agent that writes the code should not quietly change the tests that judge it.
+    weak = judge_weakened(run, rel, old, new)
     # A change the user allowed again is still shown as a card under Auto-apply (the user's review of 0.3.0: Reject →
     # Auto-apply on → Allow again → the retry must still ask): Allow again lets it be shown, not applied.
-    if not run.auto_apply or again:
+    if not run.auto_apply or again or weak:
         extra = {"hunks": hunks} if (hunks := hunks_for_approval(old, new)) else {}
         if again:
             extra["warning"] = ALLOWED_AGAIN.format(rel=rel)
             guard_event(run, "triggered", "repeat_check", "allowed_again_shown", lapse=False, path=rel)
+        if weak:
+            extra["warning"] = ((extra.get("warning") or "") + " " + TESTS_WEAKENED_CARD.format(rel=rel, how="; ".join(weak))).strip()
+            guard_event(run, "triggered", "judge_check", "tests_weakened", path=rel, how="; ".join(weak), auto_apply=bool(run.auto_apply))
         run.last_parts = None
-        decision, note = run.ask(kind="edit", path=rel, old=old or "", new=new, change=describe_change(old, new), must_ask=again, **extra)
+        decision, note = run.ask(kind="edit", path=rel, old=old or "", new=new, change=describe_change(old, new), must_ask=again or bool(weak), **extra)
         if decision != "accept":
             run.rejected.append((rel, sig))
             run.rejected_cards[run.last_approval_id] = (rel, sig)
-            return False, f"Rejected {rel}", "The user rejected this change." + (f" Note: {note}" if note else "")
+            why = " It weakened the tests (" + "; ".join(weak) + "): fix the code, not the tests." if weak else ""
+            return False, f"Rejected {rel}", "The user rejected this change." + why + (f" Note: {note}" if note else "")
         if run.last_parts is not None and extra.get("hunks"):
             chosen = {i for i in run.last_parts if 0 <= i < len(extra["hunks"])}
             if not chosen:
@@ -9000,8 +9029,12 @@ def tool_delete_file(run, args):
     if old is None:
         raise ApiError(404, f"file not found: {rel}")
     change = describe_change(old, "")
-    if not run.auto_apply:
-        decision, note = run.ask(kind="edit", action="delete", path=rel, old=old, new="", change=change)
+    weak = judge_weakened(run, rel, old, "")
+    if weak:
+        guard_event(run, "triggered", "judge_check", "tests_deleted", path=rel, auto_apply=bool(run.auto_apply))
+    if not run.auto_apply or weak:
+        extra = {"warning": TESTS_WEAKENED_CARD.format(rel=rel, how="; ".join(weak))} if weak else {}
+        decision, note = run.ask(kind="edit", action="delete", path=rel, old=old, new="", change=change, must_ask=bool(weak), **extra)
         if decision != "accept":
             return False, f"Kept {rel}", "The user rejected deleting this file." + (f" Note: {note}" if note else "")
     cid = make_checkpoint(run.ws, {rel: old})
@@ -9492,7 +9525,14 @@ def tool_plan(run, args):
                                            "(«στο τέλος», not «Κατά final»).")
     revised = run.plan is not None
     run.plan, run.plan_noted = steps, False
-    run.emit("plan", steps=steps, revised=revised)
+    done = args.get("done_when")
+    if isinstance(done, str):
+        done = done.splitlines()
+    done = [re.sub(r"^\s*(\d+[.)]|[-*•])\s*", "", d).strip()[:MAX_PLAN_STEP * 2] for d in done if isinstance(d, str)] if isinstance(done, list) else []
+    done = [d for d in done if d][:MAX_PLAN_STEPS]
+    if done:
+        run.done_when, run.done_noted = done, False
+    run.emit("plan", steps=steps, revised=revised, **({"done_when": done} if done else {}))
     reply = (f"The user now sees your {'revised ' if revised else ''}plan of {len(steps)} steps. "
              f'Set progress to the step you are working on, such as "1/{len(steps)}".')
     return True, f"Plan: {len(steps)} steps", reply
@@ -10143,8 +10183,8 @@ def tool_write_file(run, args):
     path = resolve(run.ws, rel)
     refuse_git_folder(rel_posix(path, run.ws["path"]))
     old = current_text(path)
-    return with_spelling_note(run, with_docstring_note(run, with_lsp_note(with_check_note(with_mixed_note(apply_edit(run, rel_posix(path, run.ws["path"]), path, old, content), rel, content, old, run), rel, path, old, run), path, old, run),
-                                                       rel, path, old), rel, path, old)
+    return with_repro_note(run, rel_posix(path, run.ws["path"]), with_spelling_note(run, with_docstring_note(run, with_lsp_note(with_check_note(with_mixed_note(apply_edit(run, rel_posix(path, run.ws["path"]), path, old, content), rel, content, old, run), rel, path, old, run), path, old, run),
+                                                       rel, path, old), rel, path, old))
 
 
 # Quick checks after an edit (config `edit_checks`): only parsers, never the project's own code, so a typo shows in the
@@ -10877,8 +10917,9 @@ def tool_replace_in_file(run, args):
         raise ApiError(400, "old_text was not found (0 matches); read the file and copy the text exactly")
     if count > 1:
         raise ApiError(400, f"old_text matches {count} times; include more surrounding context to make it unique")
-    return with_spelling_note(run, with_docstring_note(run, with_lsp_note(with_check_note(with_mixed_note(apply_edit(run, rel_posix(path, run.ws["path"]), path, text, text.replace(old_text, new_text, 1)),
+    result = with_spelling_note(run, with_docstring_note(run, with_lsp_note(with_check_note(with_mixed_note(apply_edit(run, rel_posix(path, run.ws["path"]), path, text, text.replace(old_text, new_text, 1)),
                                                                                             rel, new_text, old_text, run), rel, path, text, run), path, text, run), rel, path, text), rel, path, text)
+    return with_repro_note(run, rel_posix(path, run.ws["path"]), result)
 
 
 WRITING_COMMAND_RE = re.compile(r">|\b(sed\s+-i|tee|mv|cp|rm|mkdir|touch|patch|git\s+apply|npm\s+(install|i)\b|pip\s+install)")
@@ -12029,7 +12070,7 @@ PLAN_REFUSAL = ("Plan mode is on, so files cannot be changed now. Nothing was ch
                 "the user approves it before any change is made.")
 PLAN_NOTE = ("Plan first is on for this message. Look around with the tools, but change nothing: file edits are refused, "
              "and commands that could change anything need the user's approval. When you know what to do, {how}: what you would "
-             "change in each step and why. Do not make the changes; the user approves or edits the plan first.")
+             "change in each step and why, and what will show it is done (a test or a command and its expected output). Do not make the changes; the user approves or edits the plan first.")
 
 
 def plan_note(run=None):
@@ -13602,6 +13643,8 @@ def admin_mcp_restart(req):
 # ---------------------------------------------------------------------------
 
 PLAN_OLD_RULE = "(b) For non-trivial tasks, write a short numbered plan before you start."
+DONE_RULE = (" For a change to code, also give done_when: the checks that will show it is done (a test that fails now and "
+             "will pass, a command and the output it should print), and end only with evidence for each.")
 PLAN_RULE = ("(b) For a task with more than two steps, call plan first with short step names, then work through them in order. "
              "Call plan again if the plan changes.")
 # 2026-12-09: the agent ran the project's tests, saw them pass and finished, never trying the cases the request named,
@@ -13700,7 +13743,8 @@ def prompt_sections(run):
     root = run.ws["path"]
     # Runs with the plan tool off keep the old wording, so the overnight results stay comparable.
     base = SYSTEM_PROMPT.replace(VERIFY_OLD_RULES, VERIFY_RULES) if APP.cfg.get("verify_rule", True) else SYSTEM_PROMPT
-    fixed = [base.replace(PLAN_OLD_RULE, PLAN_RULE) if tool_enabled("plan", run) and run.tools_enabled else base]
+    fixed = [base.replace(PLAN_OLD_RULE, PLAN_RULE + (DONE_RULE if APP.cfg.get("done_check", True) else ""))
+             if tool_enabled("plan", run) and run.tools_enabled else base]
     if sandboxed(run.ws):
         settings = sandbox_settings(run.ws)
         internet = {"off": "There is no internet access.",
@@ -16645,6 +16689,16 @@ def agent_loop(run):
                 history.append({"role": "user", "content": note})
                 save_session(run.session)
                 continue
+            if (note := done_note(run, result["content"])):
+                run.emit("status", text="Asking the model for evidence of each line of its plan's \u201cdone when\u201d…")
+                history.append({"role": "user", "content": note})
+                save_session(run.session)
+                continue
+            if (note := tests_note(run, result["content"])):
+                run.emit("status", text="The project's tests fail. Sending what failed back to the model…")
+                history.append({"role": "user", "content": note})
+                save_session(run.session)
+                continue
             if run.steered and run.tools_enabled:
                 # Steered mid-task, models often reply "Adding X now." without a call, which would end the run unfinished.
                 run.steered = False
@@ -16724,6 +16778,8 @@ def agent_loop(run):
                 journal_call(run, tc["id"], name, args, (ok, summ, out))
                 run.op_now = ""
                 progress_note = progress_check(run, name, args, getattr(run, "files_made", 0) + len(getattr(run, "command_made", None) or ()) > made_before)
+                if name == "run" and (stalled := stall_check(run, args.get("command") if isinstance(args.get("command"), str) else "", ok, out)):
+                    progress_note = (progress_note + "\n\n" + stalled) if progress_note else stalled
                 if progress_note:
                     aside = (aside + "\n\n" + progress_note) if aside else progress_note
                 key = (name, json.dumps(args, sort_keys=True))
@@ -16807,6 +16863,14 @@ def agent_loop(run):
                 finished = False
             elif (note := file_words_note(run, summary)):
                 run.emit("status", text="Misspelled Greek is still in the files. Asking the model about it…")
+                history.append({"role": "user", "content": note + " Call finish again."})
+                finished = False
+            elif (note := done_note(run, summary)):
+                run.emit("status", text="Asking the model for evidence of each line of its plan's \u201cdone when\u201d…")
+                history.append({"role": "user", "content": note + " Call finish again."})
+                finished = False
+            elif (note := tests_note(run, summary)):
+                run.emit("status", text="The project's tests fail. Sending what failed back to the model…")
                 history.append({"role": "user", "content": note + " Call finish again."})
                 finished = False
 
@@ -17853,6 +17917,232 @@ def run_files(run, before):
     return out
 
 
+# ---------------------------------------------------------------------------
+# Evidence before the end (2026-12-16, the user's request after Mori's "Harness, Loop and Graph": "don't loop on confidence,
+# loop on evidence"). Five checks: the project's tests run before a run ends and go back to the model once when red
+# (test_feedback); an edit or delete that weakens tests that were there before the run asks even with Auto-apply
+# (judge_check: the agent should not grade itself by editing its judge); a plan may name what will show the work is done,
+# and the run is asked for evidence of each line (done_check); tests failing the same way after edits get a note to change
+# approach (stall_check); and a bug fix in a project with tests is asked for a test that fails without the fix (repro_check).
+# They are reminders and one card, not walls: a command can still change a test without an edit card (command_edits off).
+# ---------------------------------------------------------------------------
+
+CODE_EXTS = (".py", ".js", ".mjs", ".cjs", ".jsx", ".ts", ".tsx", ".go", ".rs", ".java", ".kt", ".rb", ".php", ".c", ".cc",
+             ".cpp", ".h", ".hpp", ".cs", ".swift", ".scala", ".sh", ".lua", ".dart", ".ex", ".exs")
+TEST_FILE_RE = re.compile(r"(?:^|/)(?:tests?|spec|specs|__tests__|testing)/|(?:^|/)test_[^/]+$|_test\.[a-z]+$|"
+                          r"\.(?:test|spec)\.[a-z]+$|(?:^|/)conftest\.py$|(?:^|/)[^/]*Tests?\.(?:java|kt|cs|swift)$")
+ASSERT_RE = re.compile(r"\bassert\w*|\bexpect\s*\(|\bt\.(?:Error|Errorf|Fatal|Fatalf|Fail|FailNow)\b|\bassert_eq!|\bassert_ne!|"
+                       r"\bassert!|\.should\b|\braises\s*\(|\bcheck\s*\(|\brequire\.\w+\(")
+TEST_DEF_RE = re.compile(r"^\s*(?:async\s+)?def\s+test\w*|^\s*(?:it|test)(?:\.each\([^)]*\))?\s*\(|^\s*func\s+Test\w*\s*\(|"
+                         r"^\s*#\[(?:tokio::)?test\]|^\s*@Test\b", re.M)
+SKIP_RE = re.compile(r"\b(?:pytest\.mark\.(?:skip|skipif|xfail)|unittest\.skip\w*|pytest\.skip|self\.skipTest|"
+                     r"(?:it|test|describe)\.(?:skip|todo)|xit|xdescribe|xtest|t\.Skip\w*)\b|#\[ignore\]|@Disabled\b|@Ignore\b")
+
+
+def is_test_file(rel):
+    """A source file of the project's tests (tests/x.py, test_x.py, x_test.go, x.spec.ts, FooTest.java)."""
+    rel = (rel or "").replace(os.sep, "/")
+    return rel.lower().endswith(CODE_EXTS) and bool(TEST_FILE_RE.search(rel))
+
+
+def test_code(text):
+    """The lines of a test file without comments, so an assert turned into a comment no longer counts."""
+    out = []
+    for line in (text or "").splitlines():
+        bare = line.lstrip()
+        if bare.startswith(("//", "/*", "*", "--")) or (bare.startswith("#") and not bare.startswith("#[")):
+            continue
+        out.append(line)
+    return "\n".join(out)
+
+
+def tests_weakened(old, new):
+    """How an edit makes a test file prove less: fewer assertions, fewer tests, more skips. [] when it does not."""
+    was, now = test_code(old), test_code(new)
+    found = []
+    a, b = len(ASSERT_RE.findall(was)), len(ASSERT_RE.findall(now))
+    if b < a:
+        found.append(f"{a - b} fewer assertion{'s' if a - b > 1 else ''} ({a} → {b})")
+    a, b = len(TEST_DEF_RE.findall(was)), len(TEST_DEF_RE.findall(now))
+    if b < a:
+        found.append(f"{a - b} fewer test{'s' if a - b > 1 else ''} ({a} → {b})")
+    a, b = len(SKIP_RE.findall(was)), len(SKIP_RE.findall(now))
+    if b > a:
+        found.append(f"{b - a} more skipped or expected-to-fail mark{'s' if b - a > 1 else ''}")
+    return found
+
+
+def made_in_run(run, rel):
+    """True when this run created the file (an edit card or a command), so it was not part of the judge before the run."""
+    if rel in (getattr(run, "command_made", None) or ()):
+        return True
+    return any(ev.get("type") == "file_changed" and ev.get("path") == rel and ev.get("action") == "create" for ev in run.events)
+
+
+TESTS_WEAKENED_CARD = ("This change makes the project's tests in {rel} check less: {how}. A test changed to pass proves nothing "
+                       "about the code. Accept only if you asked for this or agree the test itself was wrong.")
+
+
+def judge_weakened(run, rel, old, new):
+    """The ways an edit or delete (new "") weakens a test file that was there before the run, or []."""
+    if not APP.cfg.get("judge_check", True) or old is None or not is_test_file(rel) or made_in_run(run, rel):
+        return []
+    if not new:
+        n = len(TEST_DEF_RE.findall(test_code(old))) or len(ASSERT_RE.findall(test_code(old)))
+        return [f"the file is deleted with its {n} test{'s' if n != 1 else ''}"] if n else []
+    return tests_weakened(old, new)
+
+
+TEST_FAILURE_RE = re.compile(r"FAIL|ERROR|Error|error:|assert|Assert|expected|Expected|got |!=|panicked|Traceback|not ok|✗|✕|×|"
+                             r"[Ff]ailed|failures?:")
+
+
+def failure_digest(output, limit=40):
+    """The lines of a test run that say what failed and what was expected, else its last lines."""
+    lines = [l.rstrip() for l in (output or "").splitlines() if l.strip()]
+    hits = [i for i, l in enumerate(lines) if TEST_FAILURE_RE.search(l)]
+    if not hits:
+        return "\n".join(lines[-limit:])
+    keep = sorted({j for i in hits for j in (i - 1, i, i + 1) if 0 <= j < len(lines)})
+    shown = [lines[j] for j in keep][-limit:]
+    return "\n".join(shown)
+
+
+def failure_signature(output):
+    """What failed, without times, addresses or temporary names, so two runs failing the same way compare equal."""
+    lines = [l for l in (output or "").splitlines() if TEST_FAILURE_RE.search(l)]
+    norm = []
+    for line in lines:
+        line = re.sub(r"\b\d+(?:\.\d+)?\s*(?:ms|s|sec|seconds)\b", "T", line)
+        line = re.sub(r"0x[0-9a-fA-F]+|/tmp/\S+|\bat \S+:\d+:\d+", "X", line)
+        line = re.sub(r"\bin \d+(?:\.\d+)?s\b", "", line)
+        norm.append(" ".join(line.split()))
+    return tuple(sorted(set(norm)))[:60]
+
+
+TESTS_RED_NOTE = ("Studio note: Studio ran the project's tests ({command}) before you end, and they fail ({summary}). What failed:\n"
+                  "```\n{failures}\n```\n"
+                  "Do not end on your own judgment that the work is done. Fix what fails and run the tests again; if a failure has "
+                  "nothing to do with this task (it failed before your changes too), show that with a command and say so in your "
+                  "summary. Do not edit, weaken or skip a test to make it pass unless the user asked for that.")
+
+
+def run_tests_now(run, why):
+    """Runs the project's test command under the usual approval rules. (command, ok, summary, output), or None when the
+    project has none or the user said no."""
+    command = detect_test_command(run.ws["path"])
+    if not command:
+        return None
+    if not run.auto_commands:
+        decision, _ = run.ask(kind="command", command=command, purpose="check")
+        if decision != "accept":
+            run.checked = {"declined": True, "command": command}
+            return None
+    run.emit("status", text=f"{why}: {command}")
+    ok, summary, output = run_online_if_allowed(run, command)
+    run.checked = {"command": command, "ok": ok, "summary": summary, "output": output[-4000:], "events": len(run.events)}
+    return command, ok, summary, output
+
+
+def tests_note(run, text=""):
+    """Before a run that changed files ends: the project's tests, and when they fail, a note with what failed (once a run)."""
+    if (not APP.cfg.get("test_feedback", True) or run.tests_fed or not run.changed or run.plan_mode or not run.tools_enabled
+            or run.stop or run.timeskip or run.unattended and not run.auto_commands):
+        return None
+    run.tests_fed = True
+    got = run_tests_now(run, "Running the tests before the run ends")
+    if not got or got[1]:
+        return None
+    command, _, summary, output = got
+    run.emit("check", status="failed", command=command, summary=summary, output=output[-4000:], claimed=True, fed=True)
+    guard_event(run, "triggered", "test_feedback", "tests_red", command=command)
+    return TESTS_RED_NOTE.format(command=command, summary=summary, failures=failure_digest(output)[-3000:])
+
+
+DONE_NOTE = ("Studio note: before you end, go through what your plan said would show the work is done, and give the evidence "
+             "for each line from a command you ran in this run (the command and what it printed), not your own judgment:\n{lines}\n"
+             "A line you have not shown yet: check it now. One you cannot show: say so plainly in your summary.")
+
+
+def done_note(run, text=""):
+    """Once before the end of a run whose plan named "done when" lines: evidence for each."""
+    if (not APP.cfg.get("done_check", True) or not run.done_when or run.done_noted or run.plan_mode or not run.tools_enabled
+            or not run.worked):
+        return None
+    run.done_noted = True
+    guard_event(run, "triggered", "done_check", "done_evidence", lapse=False, lines=len(run.done_when))
+    return DONE_NOTE.format(lines="\n".join(f"- {line}" for line in run.done_when))
+
+
+STALL_NOTE = ("Studio note: the tests fail exactly as they did before your last {n} change{s} ({command}). The changes did not "
+              "move the failure, so patching the same spot again is unlikely to work. Re-read the failure and the code it points "
+              "to and question your idea of its cause; then try a different approach, rewrite that part instead of patching it, "
+              "or ask the user. Do not make another small variation of the same fix.")
+STALL_NOTES_MAX = 2
+
+
+def looks_like_tests(command):
+    """A command that runs the project's tests (alone, after cd, or piped into tail)."""
+    for part in re.split(r"&&|\|\||;|\|", command or ""):
+        part = re.sub(r"^\s*(?:[A-Z_][A-Z0-9_]*=\S+\s+)*", "", part).strip()
+        if TEST_RUN_RE.match(part) or re.match(r"(?:(?:bash|sh)\s+)?\S*test\S*\.sh\b", part):
+            return True
+    return False
+
+
+def stall_check(run, command, ok, output):
+    """After a test command: a note when it fails the same way as the last failing one, with edits made in between."""
+    if not command or not looks_like_tests(command):
+        return None
+    if ok:
+        run.test_fail = None
+        return None
+    run.saw_red = True
+    if not APP.cfg.get("stall_check", True):
+        return None
+    sig = failure_signature(output)
+    before, run.test_fail = run.test_fail, (sig, run.edits)
+    if not sig or not before or before[0] != sig or run.edits <= before[1] or run.stall_notes >= STALL_NOTES_MAX:
+        return None
+    run.stall_notes += 1
+    n = run.edits - before[1]
+    guard_event(run, "triggered", "stall_check", "same_failure", edits=n)
+    return STALL_NOTE.format(n=n, s="" if n == 1 else "s", command=command.strip()[:200])
+
+
+BUG_RE = re.compile(r"\b(?:bugs?|fix(?:es|ed)?|broken|crash(?:es|ed)?|regression|doesn'?t work|does not work|isn'?t working|"
+                    r"not working|fails?|failing|wrong result|incorrect)\b|διόρθω|δεν δουλεύει|δε δουλεύει|δεν λειτουργ|χαλασμ|"
+                    r"χάλασε|σφάλμα|κρασάρ|σκάει|λάθος αποτέλεσμα|δεν βγάζει σωστ", re.I)
+REPRO_NOTE = ("Studio note: this looks like a bug fix, and the project has tests ({command}). Add a test that reproduces the "
+              "bug, and show it fails without your fix (for example: undo the fix with git stash, run that test, then git stash "
+              "pop) and passes with it. A test that already passes before the fix proves nothing.")
+
+
+def repro_wanted(run):
+    """The latest request reports a bug, in a project with tests."""
+    if not getattr(run, "session", None):
+        return None
+    asked = [t for t in user_requests(run) if t.strip()]
+    if not asked or not BUG_RE.search(asked[-1]):
+        return None
+    return detect_test_command(run.ws["path"])
+
+
+def with_repro_note(run, rel, result):
+    """After the first edit of a source file in a bug-fix run that has neither touched a test nor seen one fail: a note
+    asking for a failing test first (once a run)."""
+    ok = result[0] if isinstance(result, tuple) else False
+    if (not ok or not APP.cfg.get("repro_check", True) or run.repro_noted or run.tests_touched or run.saw_red or run.plan_mode
+            or not rel.lower().endswith(CODE_EXTS) or is_test_file(rel) or run.timeskip):
+        return result
+    command = repro_wanted(run)
+    if not command:
+        return result
+    run.repro_noted = True
+    guard_event(run, "triggered", "repro_check", "no_failing_test", path=rel)
+    return (result[0], result[1], result[2] + "\n\n" + REPRO_NOTE.format(command=command), *result[3:])
+
+
 def check_finished_run(run, reason):
     """Run the project's tests itself and show the result beside the model's claim. It is never sent to the model."""
     if not APP.cfg["verify_on_finish"] or not run.changed or run.stop or reason not in ("finished", "answered"):
@@ -17861,6 +18151,16 @@ def check_finished_run(run, reason):
     if not command:
         run.emit("check", status="none")
         return
+    done = run.checked
+    if done and done.get("command") == command:
+        if done.get("declined"):            # the user said no to the tests before the end: not asked twice
+            run.emit("check", status="skipped", command=command)
+            return
+        later = run.events[done.get("events", 0):]
+        if not any(ev.get("type") in ("file_changed", "tool_call") for ev in later):     # nothing happened since: the same result
+            run.emit("check", status="passed" if done["ok"] else "failed", command=command, summary=done["summary"],
+                     output=done["output"], claimed=reason == "finished")
+            return
     if not run.auto_commands:
         decision, _ = run.ask(kind="command", command=command, purpose="check")
         if decision != "accept":

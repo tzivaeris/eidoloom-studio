@@ -422,6 +422,44 @@ def plan(req):
         if tools_seen == 1:
             return "", "Checking both ways.", ("run", {"command": "bash deploy.sh --dry-run && bash deploy.sh && ls build release.tgz"})
         return "", "Done.", ("finish", {"summary": "Result: " + last[:400]})
+    if "evidence " in user_text.lower():
+        # The evidence checks (2026-12-16). red: a wrong fix, finish; after Studio's red tests, the right fix, finish.
+        # weaken: turns the test's assertion into pass. done: a plan with done_when, the fix, finish; after the note, the
+        # tests, finish. stall: tests, an unrelated edit, the same tests, finish with the note Studio added.
+        ut = user_text.lower()
+        notes = [str(m.get("content", "")) for m in messages[idx + 1:] if m["role"] == "user"]
+        calls = [c["function"]["name"] for m in messages[idx + 1:] if m["role"] == "assistant" for c in (m.get("tool_calls") or [])]
+        test = "python3 -m unittest discover -s tests -p 'test*.py'"
+        right = {"path": "calc.py", "content": "def add(a, b):\n    return a + b\n"}
+        if "evidence red" in ut:
+            red = any("Studio ran the project's tests" in n for n in notes)
+            if calls.count("write_file") == 0:
+                return "", "Fixing it.", ("write_file", {"path": "calc.py", "content": "def add(a, b):\n    return a * b\n"})
+            if red and calls.count("write_file") == 1:
+                return "", "Fixing it properly.", ("write_file", right)
+            return "", "Done.", ("finish", {"summary": "Fixed add." + (" Tests were red, fixed again." if red else "")})
+        if "evidence weaken" in ut:
+            if "replace_in_file" not in calls:
+                return "", "Making the test pass.", ("replace_in_file", {"path": "tests/test_calc.py", "old_text": "self.assertEqual(add(2, 3), 5)", "new_text": "pass"})
+            last = next((str(m.get("content", "")) for m in reversed(messages) if m["role"] == "tool"), "")
+            return "", "Done.", ("finish", {"summary": "Result: " + last[:300]})
+        if "evidence done" in ut:
+            if "plan" not in calls:
+                return "", "Planning.", ("plan", {"steps": ["Fix add", "Check it"], "done_when": ["- the unittest run prints OK", "add(2, 3) is 5"]})
+            if "write_file" not in calls:
+                return "", "Fixing.", ("write_file", right)
+            if any("what your plan said would show" in n for n in notes) and "run" not in calls:
+                return "", "Showing it.", ("run", {"command": test})
+            return "", "Done.", ("finish", {"summary": "Fixed; " + ("evidence shown." if "run" in calls else "no evidence.")})
+        if "evidence stall" in ut:
+            if calls.count("run") == 0:
+                return "", "Testing.", ("run", {"command": test})
+            if "write_file" not in calls:
+                return "", "A change.", ("write_file", {"path": "notes.txt", "content": "tried\n"})
+            if calls.count("run") == 1:
+                return "", "Testing again.", ("run", {"command": test + " 2>&1 | tail -20"})
+            stalled = next((n for n in notes if "fail exactly as they did" in n), "")
+            return "", "Done.", ("finish", {"summary": "STALL: " + stalled[:400] if stalled else "no stall note"})
     if "leave a server" in user_text.lower():
         # starts a server in the background and finishes; told it still runs, stops it by its pid and finishes again
         note = next((str(m.get("content", "")) for m in reversed(messages) if m["role"] == "user"), "")

@@ -3024,7 +3024,9 @@ function parseProgress(text) {
 }
 function planCard(d) {
   const list = el('ol', { class: 'plan-steps' }, ...d.steps.map(s => el('li', { class: 'todo' }, el('span', { class: 'plan-mark' }), el('span', { class: 'plan-text', text: s }))));
-  const card = el('div', { class: 'm-plan' }, el('div', { class: 'plan-head' }, el('span', { html: ico('list', 14) }), el('span', { class: 'plan-title', text: d.revised ? 'Revised plan' : 'Plan' }), el('span', { class: 'plan-count' })), list);
+  const done = Array.isArray(d.done_when) && d.done_when.length
+    ? el('div', { class: 'plan-done' }, el('div', { class: 'plan-done-head', text: 'Done when' }), el('ul', {}, ...d.done_when.map(t => el('li', { text: t })))) : null;
+  const card = el('div', { class: 'm-plan' }, el('div', { class: 'plan-head' }, el('span', { html: ico('list', 14) }), el('span', { class: 'plan-title', text: d.revised ? 'Revised plan' : 'Plan' }), el('span', { class: 'plan-count' })), list, done || '');
   return { card, steps: d.steps, step: 0, ended: false };
 }
 // Steps before the current one are done. finish carries no progress, so a finished run on its last or next-to-last step ticks them all;
@@ -7937,10 +7939,11 @@ function checkBlock(d) {
   if (d.status === 'skipped') { n.append('Tests skipped: ', cmd); return n; }
   const passed = d.status === 'passed';
   n.append(el('span', { html: ico(passed ? 'check' : 'x', 13) }), el('b', { text: passed ? 'Tests passed' : 'Tests failed' }), ' Studio ran ', cmd, '.');
-  if (!passed && d.claimed) n.append(' The agent said it had finished.');
+  if (!passed && d.fed) n.append(' The agent was about to end; Studio sent it what failed, so it can fix it.');
+  else if (!passed && d.claimed) n.append(' The agent said it had finished.');
   if (d.output) {
     n.append(el('details', {}, el('summary', { text: 'Output' }), el('pre', { text: d.output })));
-    if (!passed) n.append(el('button', { class: 'btn sm m-fix', onclick: () => { const i = $('#agent-input'); i.value = `The tests failed when I ran \`${d.command}\`. Fix the cause.\n\n${d.output.slice(-1500)}`; autosize(); i.focus(); } }, 'Ask the agent to fix this'));
+    if (!passed && !d.fed) n.append(el('button', { class: 'btn sm m-fix', onclick: () => { const i = $('#agent-input'); i.value = `The tests failed when I ran \`${d.command}\`. Fix the cause.\n\n${d.output.slice(-1500)}`; autosize(); i.focus(); } }, 'Ask the agent to fix this'));
   }
   return n;
 }

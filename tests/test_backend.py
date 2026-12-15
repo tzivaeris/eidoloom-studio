@@ -1994,7 +1994,9 @@ def test_improvements(c, projects, cfg_path):
         return run_agent(c, checked_ws, c.post("/api/agent/sessions", {"ws": checked_ws})[1]["id"], "Please rename the word", **kwargs)[1]
     events = checked_run(auto_apply=True, auto_commands=True)
     found = [e for e in events if e["type"] == "check"]
-    check("Studio runs the tests and reports failure beside the claim", len(found) == 1 and found[0]["status"] == "failed" and found[0]["claimed"] is True and "failing on purpose" in found[0]["output"], found)
+    check("Studio runs the tests and reports failure beside the claim, after sending the red tests back once",
+          len(found) == 2 and found[0].get("fed") and not found[1].get("fed") and found[1]["status"] == "failed"
+          and found[1]["claimed"] is True and "failing on purpose" in found[1]["output"], found)
     check("the run still ends normally", events[-1]["type"] == "done" and events[-1]["reason"] == "finished", events[-1])
     with open(os.path.join(checked, "README.md"), "w") as fh:
         fh.write("# Sample once\n")
@@ -8777,6 +8779,8 @@ def main():
             test_rule_checks(c, projects, gw_port)
         if not only or "test_repeat_and_stray" in only:
             test_repeat_and_stray(c, projects, gw_port)
+        if not only or "test_evidence" in only:
+            test_evidence(c, projects, gw_port)
         if not only or "test_script_ban" in only:
             test_script_ban(c, projects, gw_port)
         if not only or "test_synth" in only:
@@ -9105,6 +9109,112 @@ def test_rule_checks(c, projects, gw_port):
     check("a later run that changed files is asked once, with the user's requests listed", len(asked) == 1
           and "1. Rename Sample to Demo in the README" in asked[0]["last_user"] and "2. Do the same once more" in asked[0]["last_user"], [r["last_user"][:80] for r in sent])
     check("and then ends as usual", events[-1]["type"] == "done" and events[-1].get("reason") == "finished", [(e["type"], e.get("name"), str(e.get("summary") or e.get("text") or "")[:60]) for e in events if e["type"] in ("tool_call", "tool_result", "status", "done")])
+
+
+def test_evidence(c, projects, gw_port):
+    """The evidence checks of 2026-12-16 (after Mori's "Harness, Loop and Graph"): red tests go back to the model, tests are
+    not weakened without a card, a plan's done_when needs evidence, the same failure twice gets a note, a bug fix is
+    asked for a failing test first."""
+    print("evidence before the end: red tests, the judge, done when, stalls, a failing test first")
+    sys.path.insert(0, ROOT)
+    import studio as sm
+    check("test files are told from code", sm.is_test_file("tests/test_calc.py") and sm.is_test_file("pkg/calc_test.go")
+          and sm.is_test_file("src/a.spec.ts") and sm.is_test_file("src/FooTest.java") and not sm.is_test_file("calc.py")
+          and not sm.is_test_file("tests/data.json") and not sm.is_test_file("src/testing_utils.md"))
+    old = "def test_a():\n    assert f(1) == 2\n    assert f(2) == 3\n\ndef test_b():\n    assert g()\n"
+    check("an assert turned into a comment, a test removed and a skip added each count",
+          sm.tests_weakened(old, old.replace("    assert f(2) == 3", "    # assert f(2) == 3")) == ["1 fewer assertion (3 → 2)"]
+          and "1 fewer test (2 → 1)" in sm.tests_weakened(old, old.split("\n\ndef test_b")[0] + "\n")
+          and sm.tests_weakened(old, "import pytest\n@pytest.mark.skip\n" + old) == ["1 more skipped or expected-to-fail mark"],
+          sm.tests_weakened(old, old.replace("    assert f(2) == 3", "    # assert f(2) == 3")))
+    check("a test made stronger or changed in its values is not weakened",
+          sm.tests_weakened(old, old + "\ndef test_c():\n    assert h()\n") == [] and sm.tests_weakened(old, old.replace("== 3", "== 4")) == [])
+    check("JavaScript, Go and Rust tests are counted too",
+          sm.tests_weakened("it('a', () => { expect(x).toBe(1) })\n", "it.skip('a', () => { expect(x).toBe(1) })\n") != []
+          and sm.tests_weakened("func TestA(t *testing.T) {\n t.Errorf(\"x\")\n}\n", "func TestA(t *testing.T) {\n}\n") != []
+          and sm.tests_weakened("#[test]\nfn a() { assert_eq!(1, 1); }\n", "#[test]\n#[ignore]\nfn a() { assert_eq!(1, 1); }\n") != [])
+    sig = sm.failure_signature("FAIL: test_add (test_calc.T)\nAssertionError: 6 != 5\nRan 1 test in 0.001s\nFAILED (failures=1)\n")
+    check("a failure's signature leaves out times", sig == sm.failure_signature(
+        "FAIL: test_add (test_calc.T)\nAssertionError: 6 != 5\nRan 1 test in 0.093s\nFAILED (failures=1)\n") and sig, sig)
+    check("test commands are known after cd, with variables and piped into tail",
+          sm.looks_like_tests("cd app && python3 -m pytest -q 2>&1 | tail -5") and sm.looks_like_tests("CI=1 npm test")
+          and sm.looks_like_tests("bash run_tests.sh") and not sm.looks_like_tests("python3 app.py") and not sm.looks_like_tests("cat tests/x.py"))
+    check("bug reports are told from other requests", sm.BUG_RE.search("The login is broken") and sm.BUG_RE.search("διόρθωσε το σφάλμα")
+          and not sm.BUG_RE.search("Add a dark theme") and not sm.BUG_RE.search("Πρόσθεσε μια σελίδα"))
+
+    def project(name):
+        folder = os.path.join(projects, name)
+        os.makedirs(os.path.join(folder, "tests"))
+        with open(os.path.join(folder, "calc.py"), "w") as fh:
+            fh.write("def add(a, b):\n    return a - b\n")
+        with open(os.path.join(folder, "tests", "test_calc.py"), "w") as fh:
+            fh.write("import os, sys, unittest\nsys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))\n"
+                     "from calc import add\n\n\nclass T(unittest.TestCase):\n    def test_add(self):\n        self.assertEqual(add(2, 3), 5)\n")
+        ws = c.post("/api/workspace/open", {"path": folder})[1]["workspace"]["id"]
+        return folder, ws, c.post("/api/agent/sessions", {"ws": ws})[1]["id"]
+
+    def results(events, name=None):
+        return [e for e in events if e["type"] == "tool_result" and (name is None or e.get("name") == name)]
+
+    # 1 and 5: a wrong fix, the tests red before the end, the right fix; the first edit of the code asks for a failing test
+    folder, ws, sid = project("evidence-red")
+    events = run_agent(c, ws, sid, "evidence red: fix the bug in add", auto_apply=True, auto_commands=True)[1]
+    checks = [e for e in events if e["type"] == "check"]
+    done = events[-1]
+    check("red tests before the end go back to the model, which fixes the code and ends with them green",
+          [(e["status"], bool(e.get("fed"))) for e in checks] == [("failed", True), ("passed", False)]
+          and "Tests were red" in (done.get("summary") or "") and "a + b" in open(os.path.join(folder, "calc.py")).read(),
+          [(e["type"], e.get("status"), e.get("summary") or e.get("text")) for e in events if e["type"] in ("check", "status", "done")][-8:])
+    first = results(events, "write_file")[0]
+    check("the first edit of the code in a bug fix asks for a test that fails without the fix, once",
+          "Add a test that reproduces the bug" in (first.get("output") or "")
+          and sum("reproduces the bug" in str(r.get("output") or "") for r in results(events)) == 1
+          and any(e.get("case") == "no_failing_test" for e in events), first.get("output"))
+
+    # 2: weakening the test asks even with Auto-apply, says how, and a rejection says to fix the code
+    folder, ws, sid = project("evidence-weaken")
+    seen = []
+    events = run_agent(c, ws, sid, "evidence weaken", auto_apply=True, auto_commands=True,
+                       on_approval=lambda ev: (seen.append(ev), ("reject", ""))[1])[1]
+    card = next((ev for ev in seen if ev.get("kind") == "edit"), {})
+    check("an edit weakening a test from before the run asks even with Auto-apply, saying what it removes",
+          card.get("path") == "tests/test_calc.py" and "1 fewer assertion" in (card.get("warning") or "") and card.get("must_ask"), card)
+    check("the test file is kept and the model is told to fix the code, not the tests",
+          "self.assertEqual(add(2, 3), 5)" in open(os.path.join(folder, "tests", "test_calc.py")).read()
+          and "fix the code, not the tests" in (results(events, "replace_in_file")[0].get("output") or ""))
+    # a test the run wrote itself is its own: changing it asks nothing more
+    run = types.SimpleNamespace(events=[{"type": "file_changed", "path": "tests/test_new.py", "action": "create"}], command_made=set())
+    saved, sm.APP = sm.APP, types.SimpleNamespace(cfg={})
+    try:
+        check("a test file the run made is not the judge", sm.judge_weakened(run, "tests/test_new.py", old, "") == []
+              and sm.judge_weakened(run, "tests/test_old.py", old, "") == ["the file is deleted with its 2 tests"])
+    finally:
+        sm.APP = saved
+
+    # 3: done_when on the plan card, evidence asked once before the end
+    folder, ws, sid = project("evidence-done")
+    events = run_agent(c, ws, sid, "evidence done", auto_apply=True, auto_commands=True)[1]
+    plan = next((e for e in events if e["type"] == "plan"), {})
+    check("a plan's done_when is shown without list marks", plan.get("done_when") == ["the unittest run prints OK", "add(2, 3) is 5"], plan)
+    check("before the end the model is asked for evidence of each line, and runs a command for it",
+          "evidence shown" in (events[-1].get("summary") or "") and any(e.get("case") == "done_evidence" for e in events), events[-1])
+
+    # 4: the same failure after an edit gets a note
+    folder, ws, sid = project("evidence-stall")
+    events = run_agent(c, ws, sid, "evidence stall", auto_apply=True, auto_commands=True)[1]
+    summary = next((e.get("output") for e in events if e["type"] == "tool_result" and e.get("name") == "finish"), "") or ""
+    check("tests failing the same way after a change get a note to change approach",
+          "STALL" in summary and "1 change" in summary and any(e.get("case") == "same_failure" for e in events), summary)
+
+    # without auto-run the tests before the end ask, and a no is not asked again at the end
+    folder, ws, sid = project("evidence-ask")
+    asked = []
+    events = run_agent(c, ws, sid, "evidence red: fix it", auto_apply=True, auto_commands=False,
+                       on_approval=lambda ev: (asked.append(ev), ("reject", ""))[1])[1]
+    checks = [e for e in events if e["type"] == "check"]
+    check("without auto-run the tests ask once; a no skips them before the end and at the end",
+          sum(1 for ev in asked if ev.get("kind") == "command" and ev.get("purpose") == "check") == 1
+          and [e["status"] for e in checks] == ["skipped"], [(ev.get("kind"), ev.get("purpose")) for ev in asked])
 
 
 def test_repeat_and_stray(c, projects, gw_port):
