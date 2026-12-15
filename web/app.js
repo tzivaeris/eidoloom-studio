@@ -1708,7 +1708,7 @@ async function paneGreek(box) {
    and another address with its key. Saving writes gateway and gateway_key into studio.config.json and takes effect at
    once (/api/admin/model_server). An empty key box keeps the saved key. */
 async function reloadModels() {
-  try { S.config = await GET('/api/config'); S.models = (await GET('/api/models')).models || []; } catch (e) { errToast(e, 'Could not load models'); }
+  try { S.config = await GET('/api/config'); configButtons(); S.models = (await GET('/api/models')).models || []; } catch (e) { errToast(e, 'Could not load models'); }
   renderModels(); if (!S.active) renderWelcome();
 }
 function modelServerCard(onSaved) {
@@ -5694,7 +5694,14 @@ function showAndroid(t) {
     onchange: () => useDevice(target.value) });
   const connect = el('button', { class: 'btn sm ad-connect', title: 'Connect your phone over Wireless debugging', onclick: () => connectPhone() },
     el('span', { html: ico('plus', 13) }), el('span', { class: 'ad-long', text: ' Phone' }));
-  const bar = el('div', { class: 'preview-bar live-bar ad-bar' }, el('span', { class: 'live-port ad-label', html: ico('mobile', 13) }, device), target, connect, typed, state, power);
+  // The live view's quality (screenrecord's size and bit rate, frames a second): Low for a slow Wi-Fi or a tunnel.
+  const quality = el('select', { class: 'dlg-input ad-quality', 'aria-label': 'Live view quality',
+    title: 'Live view quality: Low is quickest over a slow Wi-Fi or a tunnel (360 wide, 1 Mbit/s, 15 frames a second), High is sharpest (720 wide, 8 Mbit/s, 30)',
+    onchange: async () => {
+      seq = 0;
+      try { paint(await POST('/api/android/device', { action: 'quality', quality: quality.value })); } catch (e) { errToast(e, 'Android'); }
+    } }, ...[['low', 'Low'], ['medium', 'Medium'], ['high', 'High']].map(([v, t]) => el('option', { value: v, text: t })));
+  const bar = el('div', { class: 'preview-bar live-bar ad-bar' }, el('span', { class: 'live-port ad-label', html: ico('mobile', 13) }, device), target, connect, quality, typed, state, power);
   // The full-size screen as a PNG file (the frames shown here are half size).
   const shot = el('a', { class: 'ad-key', title: 'Save a screenshot (full size)', 'aria-label': 'Save a screenshot', html: ico('camera', 16),
     href: '/api/android/screenshot', download: '' });
@@ -5723,14 +5730,58 @@ function showAndroid(t) {
     const at = el('input', { class: 'dlg-input', placeholder: '192.168.1.20:41543', 'aria-label': 'Phone address', spellcheck: 'false' });
     const msg = el('div', { class: 'ad-connect-msg' });
     const go = el('button', { class: 'btn primary', text: 'Connect' });
+    // The QR way (Android Studio's): the phone scans a code naming a service and password, announces itself on the
+    // network under that name, and Studio pairs and connects without typing anything.
+    const qrBox = el('div', { class: 'ad-qr' }), qrMsg = el('div', { class: 'ad-qr-msg' });
+    let qrName = '', qrTimer = null;
+    const qrStop = () => { if (qrTimer) clearTimeout(qrTimer); qrTimer = null; };
+    const qrProg = el('div', { class: 'ad-qr-prog hidden' }, el('div', { class: 'ad-qr-fill' }), el('span', { class: 'ad-qr-step' }));
+    const qrBar = (pct, words) => {
+      qrProg.classList.toggle('hidden', pct == null);
+      if (pct == null) return;
+      qrProg.firstChild.style.width = pct + '%'; qrProg.lastChild.textContent = words;
+    };
+    const qrPoll = async () => {
+      qrTimer = null;
+      if (!document.body.contains(qrBox)) return;
+      try {
+        const d = await POST('/api/android/device', { action: 'qr_poll', name: qrName });
+        const st = d.qr.state, q = d.qr;
+        if (st === 'connected') { qrBar(null); devices(d); seq = 0; paint(d); closeOverlay(entry); toast('Connected to ' + (d.device || 'the phone')); return; }
+        if (st === 'failed') { qrBar(null); qrMsg.textContent = q.error || 'Pairing failed.'; return; }
+        if (st === 'expired') { qrBar(null); qrMsg.textContent = 'The code expired. Press Show a QR code again.'; qrBox.replaceChildren(); return; }
+        // the steps as a bar: scanned and pairing (a few seconds), then connecting (usually under half a minute)
+        if (st === 'waiting') { qrBar(null); qrMsg.textContent = `Waiting for the phone to scan it… (${Math.floor(q.left / 60)}:${String(q.left % 60).padStart(2, '0')} left)`; }
+        else {
+          if (st === 'pairing') { qrBox.replaceChildren(); qrBar(Math.min(30, 5 + q.elapsed * 3), `Scanned. Pairing… ${Math.round(q.elapsed)} s`); }
+          else qrBar(Math.min(95, 30 + q.elapsed * 2.2), `Paired. Connecting… ${Math.round(q.elapsed)} s (usually under half a minute)`);
+          qrMsg.textContent = '';
+        }
+      } catch (e) { qrBar(null); qrMsg.textContent = e.message; return; }
+      qrTimer = setTimeout(qrPoll, 1000);
+    };
+    const qrBtn = el('button', { class: 'btn primary', text: 'Show a QR code', onclick: async () => {
+      qrStop(); qrMsg.textContent = '';
+      try {
+        const [d] = await Promise.all([POST('/api/android/device', { action: 'qr' }), loadQr()]);
+        const q = window.qrcode(0, 'M'); q.addData(d.text); q.make();
+        qrBox.innerHTML = q.createSvgTag({ cellSize: 5, margin: 3, scalable: true });
+        qrName = d.name; qrMsg.textContent = 'Waiting for the phone to scan it…';
+        qrTimer = setTimeout(qrPoll, 1000);
+      } catch (e) { qrMsg.textContent = 'No QR code: ' + e.message + '. Use the pairing code below.'; }
+    } });
     const body = el('div', { class: 'ad-connect-form' },
       el('p', { text: 'On the phone (Android 11 or newer, on the same network as this server): Settings → Developer options → Wireless debugging → on.' }),
+      el('label', { text: 'With a QR code: Wireless debugging → Pair device with QR code, then scan this' }),
+      el('div', { class: 'ad-row ad-qr-row' }, qrBtn), qrBox, qrProg, qrMsg,
+      el('label', { class: 'ad-or', text: 'Or with a pairing code' }),
       el('label', { text: '1. Pair device with pairing code: the address and the code it shows' }), el('div', { class: 'ad-row' }, pairAt, code),
       el('small', { text: 'Pairing is needed once per phone; leave these empty for a phone paired before.' }),
       el('label', { text: '2. IP address & port, on the Wireless debugging screen itself' }), at,
       el('small', { text: 'The agent installs apps on the phone only after you agree each time, and looks at or taps only the app it launched.' }),
       msg, el('div', { class: 'ad-row' }, go));
     const entry = modal('Connect a phone', body);
+    new MutationObserver((_, obs) => { if (!document.body.contains(body)) { qrStop(); obs.disconnect(); } }).observe(document.body, { childList: true, subtree: true });
     go.onclick = async () => {
       go.disabled = true; msg.textContent = '';
       try {
@@ -5753,6 +5804,7 @@ function showAndroid(t) {
   const paint = d => {
     running = d.state === 'ready';
     onPhone = d.target === 'phone';
+    if (d.quality && document.activeElement !== quality) quality.value = d.quality;
     power.classList.toggle('hidden', onPhone);
     state.textContent = { ready: 'Running', booting: 'Starting…', failed: 'Did not start', off: 'Stopped' }[d.state] || d.state || '';
     state.className = 'bv-state ' + (d.state === 'booting' ? 'busy' : d.state === 'failed' ? 'bad' : '');
@@ -7101,6 +7153,18 @@ document.addEventListener('selectionchange', () => {
   quoteBtn.style.top = Math.max(6, r.top - quoteBtn.offsetHeight - 6) + 'px';
 });
 msgsEl.addEventListener('scroll', () => quoteBtn.classList.add('hidden'));
+/* QR codes (pairing a phone over Wireless debugging) by qrcode-generator, fetched when first needed; its AMD mark is
+   hidden as for KaTeX below, so it sets window.qrcode instead of registering with Monaco's loader. */
+let qrLoading = null;
+function loadQr() {
+  if (!qrLoading) {
+    const amdDefine = typeof window.define === 'function' ? window.define : null, amdMark = amdDefine && amdDefine.amd;
+    if (amdDefine) amdDefine.amd = undefined;
+    qrLoading = loadScript('https://cdn.jsdelivr.net/npm/qrcode-generator@1.4.4/qrcode.js')
+      .finally(() => { if (amdDefine) amdDefine.amd = amdMark; }).catch(e => { qrLoading = null; throw e; });
+  }
+  return qrLoading;
+}
 /* Math is drawn with KaTeX, fetched the first time a reply has some; without it the formula stays as written. */
 let katexLoading = null;
 function loadKatex() {
@@ -8933,14 +8997,27 @@ async function syncCatchUp() {
   let act = null; try { act = await GET('/api/agent/active', { ws: S.ws.id }); } catch { return; }
   if (act && act.run && A.run !== act.run) syncApply({ type: 'run_started', ws: S.ws.id, session: act.session || A.session, run: act.run });
 }
+// What the settings show or hide; again whenever they are read once more.
+function configButtons() { $('#act-android').classList.toggle('hidden', !(isAdmin() && S.config.android)); }
+function configLater() {
+  setTimeout(async () => {
+    try { S.config = await GET('/api/config'); configButtons(); codexUsageInit(); effortChip(); }
+    catch (e) { if (e.status !== 401) configLater(); }
+  }, 5000);
+}
 async function bootApp() {
   $('#app').classList.remove('hidden');
   setToggle($('#tg-apply'), S.autoApply); setToggle($('#tg-cmd'), S.autoCmd); setPlanMode(S.planMode);
   setWrap(S.wrap); setMinimap(S.minimap);
-  try { S.config = await GET('/api/config'); } catch (e) { if (e.status === 401) return; S.config = {}; }
+  // A page opened while Studio restarts gets an error page from the proxy for a few seconds: ask again rather than
+  // carrying on with no settings, which hid the admin-only buttons (the phone) until a reload.
+  for (let i = 0; ; i++) {
+    try { S.config = await GET('/api/config'); break; }
+    catch (e) { if (e.status === 401) return; if (i >= 4) { S.config = {}; configLater(); break; } await sleep(1500); }
+  }
   try { S.models = (await GET('/api/models')).models || []; } catch (e) { if (e.status === 401) return; S.models = []; errToast(e, 'Could not load models'); }
   renderModels();
-  $('#act-android').classList.toggle('hidden', !(isAdmin() && S.config.android));
+  configButtons();
   codexUsageInit();
   effortChip();
   await prefsLoad();

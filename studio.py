@@ -9645,6 +9645,9 @@ def tool_android(run, args):
             hub.stop()
             return True, "Emulator stopped", "The Android emulator was stopped."
         if action == "logcat":
+            if hub.is_phone() and getattr(hub, "launched", {}).get("pkg") != getattr(run, "android_pkg", None):
+                guard_event(run, "blocked", "android", "phone_other_app")
+                return False, "Not your app", "On the user's phone, logcat reads only the app you launched in this run, from when it started: launch it first."
             text = hub.logcat(to_int(args.get("lines"), 200, lo=10, hi=2000), str(args.get("filter") or ""))
             return True, f"logcat · {text.count(chr(10))} lines", text or "(empty)"
         done, before, point = "", None, None
@@ -9702,6 +9705,18 @@ def android_screen(run, hub, done, before=None, point=None):
     # The elements (uiautomator), the screenshot and the pixels are separate reads; during an animation they showed
     # different moments (a model's chess overhaul, 2026-12-14: a list naming the old position beside a picture of the
     # new one). They are read again until the pixels before and after agree, at most ANDROID_SETTLE_TRIES times.
+    if getattr(hub, "is_phone", lambda: False)():
+        # On the user's phone the screen is read only while the run's own app is in front, also after the run's own tap:
+        # a tap that left the app (or the user switching apps meanwhile) must not hand the model the home screen or another
+        # app (2026-12-15: the Wi-Fi trial got MIUI's home screen, 37 elements, after tapping «Νέα παρτίδα»).
+        try:
+            front = hub.foreground()
+        except android.AndroidError:
+            front = ""
+        mine = getattr(run, "android_pkg", None)
+        if not mine or front.split("/")[0] != mine:
+            guard_event(run, "blocked", "android", "phone_other_app")
+            return False, "Not your app", ((done + " ") if done else "") + ANDROID_PHONE_APP_ONLY.format(front=front.split("/")[0] or "another app")
     settled = False
     for _ in range(ANDROID_SETTLE_TRIES):
         first = hub.pixels()
@@ -13065,15 +13080,22 @@ def android_device(req):
             audit("android.pair", user=req.current_user["username"], address=str(req.body.get("address"))[:80])
         elif action == "connect":
             address = str(req.body.get("address") or "").strip()
-            hub.connect(address)
+            hub.connect_and_use(address)
             audit("android.connect", user=req.current_user["username"], address=address[:80])
-            if not hub.is_phone():
-                with contextlib.suppress(android.AndroidError):
-                    hub.use(address)
         elif action == "disconnect":
             hub.disconnect(str(req.body.get("serial") or ""))
+        elif action == "quality":             # the live view's quality: low, medium or high
+            hub.set_quality(str(req.body.get("quality") or ""))
+        elif action == "qr":                  # a QR code the phone scans (Pair device with QR code); the page polls qr_poll
+            return hub.qr_start()
+        elif action == "qr_poll":
+            out = hub.qr_poll(str(req.body.get("name") or ""))
+            if out["state"] == "connected" and not out.get("audited"):
+                hub.qr["audited"] = True
+                audit("android.connect", user=req.current_user["username"], address=out.get("serial", "")[:80], by="qr")
+            return {**hub.status(devices=True), "qr": out}
         else:
-            raise ApiError(400, "action is use, pair, connect or disconnect")
+            raise ApiError(400, "action is use, pair, connect, disconnect, quality, qr or qr_poll")
     except android.AndroidError as e:
         raise ApiError(400, str(e))
     return hub.status(devices=True)

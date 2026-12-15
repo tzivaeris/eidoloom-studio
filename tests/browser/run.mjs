@@ -656,10 +656,36 @@ try {
 
   section('android: the activity bar button, the device picker, connecting a phone');
   check('an admin sees the Android button', await page.locator('#act-android').isVisible());
+  {
+    // Opened while Studio restarts: the proxy's error page for the first two reads of the settings.
+    const late = await page.context().newPage(); let fails = 2;
+    await late.route(/\/api\/config/, route => fails-- > 0 ? route.fulfill({ status: 502, contentType: 'text/html', body: '<html>Bad gateway</html>' }) : route.continue());
+    await late.goto(page.url());
+    await late.waitForSelector('#act-android:not(.hidden)', { timeout: 10000 }).catch(() => {});
+    check('a page opened while Studio restarts still shows the Android button', await late.locator('#act-android').isVisible());
+    await late.close();
+  }
   await page.locator('#act-android').click();
   await page.waitForSelector('.ad .ad-target option', { timeout: 8000 }).catch(() => {});
   check('it opens the Android tab, the emulator chosen', (await page.locator('.ad-target').inputValue().catch(() => 'x')) === ''
         && (await page.locator('.ad-target option').first().innerText()) === 'Emulator');
+  await page.locator('.ad-connect').click();
+  // the QR way: the page shows a code, the phone (here the test, through the fake adb's mDNS) announces it, Studio pairs and connects
+  const qrAnswer = page.waitForResponse(r => r.url().includes('/api/android/device') && r.request().postData()?.includes('"qr"'), { timeout: 10000 });
+  await page.locator('.ad-connect-form button:has-text("Show a QR code")').click();
+  const qr = await (await qrAnswer).json();
+  await page.waitForSelector('.ad-qr svg', { timeout: 10000 }).catch(() => {});
+  check('Connect a phone shows a QR code for Wireless debugging', await page.locator('.ad-qr svg').count() === 1
+        && /Waiting for the phone/.test(await page.locator('.ad-connect-form').innerText()));
+  const fakeState = JSON.parse(fs.readFileSync(androidState, 'utf8'));
+  fakeState.mdns = [[qr.name, '_adb-tls-pairing._tcp', '192.168.1.30:40001'], ['adb-FAKE1-abc', '_adb-tls-connect._tcp', '192.168.1.30:40002']];
+  fakeState.mdns_password = qr.text.split(';P:')[1].replace(/;+$/, '');
+  fs.writeFileSync(androidState, JSON.stringify(fakeState));
+  await page.waitForSelector('.ad-connect-form', { state: 'detached', timeout: 10000 }).catch(() => {});
+  await page.waitForFunction(() => (document.querySelector('.ad-target')?.value || '') === '192.168.1.30:40002', null, { timeout: 8000 }).catch(() => {});
+  check('once the phone scans it, Studio pairs, connects and chooses the phone', (await page.locator('.ad-target').inputValue()) === '192.168.1.30:40002');
+  await page.locator('.ad-target').selectOption('');
+  await page.waitForFunction(() => !document.querySelector('.ad-power')?.classList.contains('hidden'), null, { timeout: 8000 }).catch(() => {});
   await page.locator('.ad-connect').click();
   const adErrors = errors.length;
   await page.locator('.ad-connect-form input[aria-label="Pairing address"]').fill('192.168.1.20:37099');
@@ -679,6 +705,11 @@ try {
   await page.locator('.ad-target').selectOption('');
   await page.waitForFunction(() => !document.querySelector('.ad-power')?.classList.contains('hidden'), null, { timeout: 8000 }).catch(() => {});
   check('choosing the emulator again brings Start back', await page.locator('.ad-power').isVisible());
+  await page.locator('.ad-quality').selectOption('low');
+  await page.waitForTimeout(800);
+  const view = JSON.parse(fs.readFileSync(path.join(tmp, 'app', 'data', 'android', 'view.json'), 'utf8'));
+  check('the live view quality can be chosen and is kept', view.quality === 'low' && (await page.locator('.ad-quality').inputValue()) === 'low', view);
+  await page.locator('.ad-quality').selectOption('medium');
   check('the pairing code is not in the Studio log', !fs.readFileSync(path.join(tmp, 'studio.log'), 'utf8').includes('123456'));
   await page.locator('.tab.active .t-close').click().catch(() => {});
 

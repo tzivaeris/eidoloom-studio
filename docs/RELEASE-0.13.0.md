@@ -89,10 +89,19 @@ always tells it not to.
   screen shows in about 0.75 s.
 - **The Android button** in the activity bar opens the tab.
 - **Your own phone.** The tab's device list chooses the emulator or a phone that adb sees, over USB or over Wireless
-  debugging. **+ Phone** pairs a phone (Android 11 or newer, on the same network) with the address and 6-digit code it
-  shows; the code goes to adb on its standard input and is not logged. On your phone:
+  debugging. **+ Phone** pairs a phone (Android 11 or newer, on the same network) in one of two ways:
+  - **Show a QR code**, scanned with the phone's *Pair device with QR code*; a progress bar follows the pairing and the
+    connection (about 30 s), and Studio then chooses the phone by itself;
+  - the pairing address and 6-digit code the phone shows, then its connect address. The code goes to adb on its
+    standard input and is not logged.
+
+  If the phone is listed but cannot be reached, the tab says so: most often the router keeps Wi-Fi devices apart from
+  wired ones (client or AP isolation, a guest network). A phone announced under two names shows once. On your phone:
   - installing and launching always ask, even with auto-run on;
   - the agent may look at and tap only the app it installed or launched in that chat;
+  - a screen read finds only that app: if it is no longer in front, after a tap that left it or because you switched
+    apps, the agent is told so and sees nothing else;
+  - the log and crashes it reads are that app's alone, since it was launched;
   - stop ends that app, not the phone;
   - while a phone is connected, any command of the agent's that uses adb (other than `adb devices`) or installs with
     Gradle asks too, since adb reaches the whole phone.
@@ -100,8 +109,14 @@ always tells it not to.
   In a trial over USB, a model with vision installed a chess app on an Android 16 phone, started a new game and played
   e2-e4 e7-e5 by tapping, in 2.4 minutes. Some phones need more than USB debugging: Xiaomi phones also need *Install via
   USB* and *USB debugging (Security settings)*, and Linux needs a udev rule for the phone's maker: the Android item's setup script
-  in Tools & setup adds Ubuntu's rules for most makers (`android-sdk-platform-tools-common`). Pairing over Wi-Fi has
-  been tested only against a stand-in adb so far.
+  in Tools & setup adds Ubuntu's rules for most makers (`android-sdk-platform-tools-common`). Over Wi-Fi the same model
+  played the same moves in 12 minutes, and pairing by QR code and by code both worked on a real phone.
+- **Live view quality.** Low, Medium or High beside the device list sets the view's size, bit rate and frame rate; Low
+  is the quickest over a slow Wi-Fi or a tunnel. The tab now shows the screen as it settles: before, the last change
+  often showed only after the next one, and on a phone over Wi-Fi up to half a minute late; now about 3 to 4 s there,
+  and 0.3 s on the emulator.
+- **Settings read again.** A page opened while Studio restarts asks for its settings again, so admin parts such as the
+  Android button no longer stay hidden until a reload.
 - **Drawing on a second card.** The emulator draws in software by default. With `android_gpu` "host" and
   `android_gpu_device` (a PCI address), it draws on that card, so a second card can keep the model's card free.
 - **Not leftovers.** Gradle's, CMake's, Maven's, Cargo's and sbt's own `build/` and `target/` folders are the build.

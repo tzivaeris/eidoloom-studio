@@ -17,7 +17,9 @@ The app runs inside Android's virtual machine, not on this machine; adb only rea
 import json
 import os
 import re
+import secrets
 import shutil
+import socket
 import subprocess
 import threading
 import time
@@ -31,6 +33,9 @@ IDLE_S = 30 * 60                    # an emulator nobody used for this long stop
 FRAME_W = 540
 FRAME_FPS = 24                      # the live view's frame rate; ffmpeg repeats a still screen, and repeats are dropped
 FRAME_Q = 8                         # JPEG quality (2 best .. 31): about 42 KB a frame at 540x1200
+# The live view's quality, chosen in the Android tab (2026-12-15, the user's request: a phone over a slow Wi-Fi lagged).
+# width of the frames, screenrecord's bit rate, frames a second, JPEG quality; "medium" is what it was before.
+QUALITIES = {"low": (360, 1_000_000, 15, 12), "medium": (FRAME_W, 4_000_000, FRAME_FPS, FRAME_Q), "high": (720, 8_000_000, 30, 5)}
 KEYS = {"back": 4, "home": 3, "enter": 66, "tab": 61, "delete": 67, "backspace": 67, "recents": 187, "menu": 82,
         "up": 19, "down": 20, "left": 21, "right": 22, "escape": 111, "space": 62, "power": 26, "volume_up": 24,
         "volume_down": 25, "search": 84}
@@ -208,6 +213,34 @@ def screen_key(elements):
 
 ADDRESS_RE = re.compile(r"^[A-Za-z0-9.\-]{1,253}:\d{1,5}$")     # a phone's wireless-debugging address, host:port
 PAIR_CODE_RE = re.compile(r"^\d{6}$")
+QR_S = 180                          # a QR code for pairing is good for this long
+QR_ALPHABET = "abcdefghijkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+
+
+def mdns_list(text):
+    """`adb mdns services` as [{name, type, address}]."""
+    # A name may hold spaces: a phone announced again while an old announcement lingers is renamed "adb-XXXX-yyy (2)"
+    # (2026-12-15: QR pairing went through but the connect address was never found, since the line was split on spaces).
+    out = []
+    for line in text.splitlines():
+        m = re.match(r"\s*(.+?)\s+(_adb-tls-[\w-]+\._tcp)\.?\s+(\S+)\s*$", line)
+        if m and ADDRESS_RE.match(m.group(3)):
+            out.append({"name": m.group(1), "type": m.group(2), "address": m.group(3)})
+    return out
+
+
+def reach_problem(address, timeout=4.0):
+    """Why this server cannot open a connection to host:port, or "" when it can. adb's own message for this is
+    "protocol fault (couldn't read status message)", which says nothing (2026-12-15: the user's router kept Wi-Fi
+    devices from wired ones, so the phone was seen by mDNS but not reachable)."""
+    host, port = address.rsplit(":", 1)
+    try:
+        socket.create_connection((host, int(port)), timeout=timeout).close()
+        return ""
+    except OSError as e:
+        return (f"Studio's server cannot reach {address} ({e.strerror or e}). The phone and this server must be on the same "
+                "network, and the router must not keep Wi-Fi devices apart from the others (client or AP isolation, a guest "
+                "network). A USB cable works without the network.")
 
 
 def device_list(text):
@@ -227,6 +260,12 @@ class AndroidHub:
 
     def __init__(self, home, data_dir, fake=None, gpu="software", gpu_device=""):
         self.home, self.data_dir = os.path.expanduser(home), data_dir
+        try:
+            self.quality = json.load(open(os.path.join(data_dir, "android", "view.json"))).get("quality", "medium")
+        except (OSError, ValueError, AttributeError):
+            self.quality = "medium"
+        if self.quality not in QUALITIES:
+            self.quality = "medium"
         self.gpu, self.gpu_device = gpu, gpu_device  # "host" draws on a graphics card; gpu_device picks one by PCI address
         self.fake = fake                         # tests: a folder of fake adb and emulator scripts
         self.lock = threading.RLock()
@@ -271,13 +310,22 @@ class AndroidHub:
             code, out = self.adb_plain("devices", "-l", timeout=15)
         except AndroidError:
             return []
-        return [d for d in device_list(out) if not d["serial"].startswith("emulator-")] if code == 0 else []
+        if code != 0:
+            return []
+        found = [d for d in device_list(out) if not d["serial"].startswith("emulator-")]
+        # A phone paired over Wi-Fi is often listed twice: by the address it was connected at, and by the name adb's mDNS
+        # connected it under ("adb-<serial>-xyz._adb-tls-connect._tcp"). The address is kept (2026-12-15, the user's phone).
+        plain = {(d["model"], d["state"]) for d in found if not d["serial"].endswith("._adb-tls-connect._tcp")}
+        return [d for d in found if not (d["serial"].endswith("._adb-tls-connect._tcp") and (d["model"], d["state"]) in plain)]
 
-    def pair(self, address, code):
+    def pair(self, address, code, qr=False):
         """Pairs with a phone's Wireless debugging (Developer options → Wireless debugging → Pair device with pairing code).
         The code goes to adb on its standard input, never on a command line."""
-        if not ADDRESS_RE.match(address or "") or not PAIR_CODE_RE.match(code or ""):
+        if not ADDRESS_RE.match(address or "") or not (PAIR_CODE_RE.match(code or "") or (qr and re.fullmatch(r"\w{6,32}", code or ""))):
             raise AndroidError("pairing needs the address shown on the phone (such as 192.168.1.20:37099) and its 6-digit code")
+        why = "" if self.fake else reach_problem(address)
+        if why:
+            raise AndroidError(why)
         rc, out = self.adb_plain("pair", address, data=code + "\n", timeout=30)
         if rc != 0 or "Successfully paired" not in out:
             raise AndroidError("pairing failed: " + (out[-300:] or "no answer"))
@@ -286,10 +334,86 @@ class AndroidHub:
     def connect(self, address):
         if not ADDRESS_RE.match(address or ""):
             raise AndroidError("connect needs the phone's address and port as Wireless debugging shows it, such as 192.168.1.20:41543")
+        why = "" if self.fake else reach_problem(address)
+        if why:
+            raise AndroidError(why)
         rc, out = self.adb_plain("connect", address, timeout=20)
         if rc != 0 or not re.search(r"connected to|already connected", out):
             raise AndroidError("could not connect: " + (out[-300:] or "no answer"))
         return out
+
+    def connect_and_use(self, address):
+        """Connect, then work on that phone. Right after `adb connect` the phone can be listed as offline for a moment,
+        or only under its mDNS name; choosing it at once failed silently and the tab stayed on the emulator although the
+        phone said it was connected (2026-12-15, the user's phone). It waits up to 10 s for it to be ready."""
+        before = {d["serial"] for d in self.devices()}
+        self.connect(address)
+        end = time.time() + 10
+        while True:
+            ready = [d["serial"] for d in self.devices() if d["state"] == "device"]
+            pick = address if address in ready else next((s for s in ready if s not in before and not s.startswith("emulator-")), None)
+            if pick:
+                self.use(pick)
+                return pick
+            if time.time() > end:
+                raise AndroidError(f"connected to {address}, but the phone is not ready yet (allow debugging on the phone if it asks); choose it in the list once it shows")
+            time.sleep(0.5)
+
+    def mdns(self):
+        try:
+            code, out = self.adb_plain("mdns", "services", timeout=10)
+        except AndroidError:
+            return []
+        return mdns_list(out) if code == 0 else []
+
+    def qr_start(self):
+        """A QR code for Wireless debugging → Pair device with QR code: the phone reads a service name and password, then
+        announces itself by mDNS under that name, and adb pairs with it (Android Studio's way)."""
+        name = "studio-" + "".join(secrets.choice(QR_ALPHABET) for _ in range(6))
+        password = "".join(secrets.choice(QR_ALPHABET) for _ in range(12))
+        self.qr = {"name": name, "password": password, "at": time.time(), "state": "waiting", "error": ""}
+        return {"name": name, "text": f"WIFI:T:ADB;S:{name};P:{password};;", "seconds": QR_S}
+
+    def qr_poll(self, name):
+        """Where a QR pairing stands: waiting (the phone has not scanned it), pairing, connecting, then connected, or
+        failed/expired. Pairing and connecting run in a thread, so each poll answers at once and the page can show the
+        step and its time (2026-12-15: «Paired. Connecting…» sat still for about 30 s and looked stuck)."""
+        qr = getattr(self, "qr", None)
+        if not qr or qr["name"] != name:
+            raise AndroidError("this QR code is no longer the current one; make a new one")
+        if qr["state"] == "waiting":
+            if time.time() - qr["at"] > QR_S:
+                qr["state"] = "expired"
+            else:
+                mine = next((s for s in self.mdns() if s["name"] == name and s["type"] == "_adb-tls-pairing._tcp"), None)
+                if mine:
+                    qr.update(state="pairing", since=time.time(), address=mine["address"])
+                    threading.Thread(target=self.qr_finish, args=(qr,), daemon=True).start()
+        out = {k: v for k, v in qr.items() if k != "password"}
+        out["elapsed"] = round(time.time() - qr.get("since", qr["at"]), 1)
+        out["left"] = max(0, round(QR_S - (time.time() - qr["at"]))) if qr["state"] == "waiting" else None
+        return out
+
+    def qr_finish(self, qr):
+        try:
+            self.pair(qr["address"], qr["password"], qr=True)
+            host = qr["address"].rsplit(":", 1)[0]
+            qr.update(state="connecting", since=time.time())
+            # the phone then announces its connect port under its own name, from the same address
+            for _ in range(30):
+                conn = next((s for s in self.mdns() if s["type"] == "_adb-tls-connect._tcp" and s["address"].rsplit(":", 1)[0] == host), None)
+                if conn:
+                    break
+                time.sleep(1)
+            else:
+                raise AndroidError("the phone paired but did not announce its connect address; type it in step 2 below")
+            self.connect(conn["address"])
+            phone = next((d["serial"] for d in self.devices() if d["state"] == "device"
+                          and (d["serial"] == conn["address"] or d["serial"].startswith(conn["name"]))), conn["address"])
+            self.use(phone)
+            qr.update(state="connected", serial=phone)
+        except AndroidError as e:
+            qr.update(state="failed", error=str(e))
 
     def disconnect(self, serial):
         if self.target == serial:
@@ -459,7 +583,8 @@ class AndroidHub:
         out = {"available": self.available(), "state": self.live(), "error": "" if self.is_phone() else self.error,
                "serial": self.serial(), "since": None if self.is_phone() else (self.booted_at if self.running() else None),
                "target": "phone" if self.is_phone() else "emulator", "emulator": self.state if (self.running() or self.state == "failed") else "off",
-               "device": ((phone or {}).get("model") or self.target) if self.is_phone() else device_label((self.paths() or {}).get("avd", ""))}
+               "device": ((phone or {}).get("model") or self.target) if self.is_phone() else device_label((self.paths() or {}).get("avd", "")),
+               "quality": self.quality}
         if devices:
             out["phones"] = self.devices()
         return out
@@ -491,7 +616,12 @@ class AndroidHub:
     def launch(self, pkg):
         """Start the app's launcher activity, after clearing the crash log, so crashes after this are the app's."""
         self.ready()
-        self.adb("logcat", "-b", "crash", "-c", timeout=15)
+        if self.is_phone():
+            # the user's phone: its logs are theirs, so nothing is cleared; crashes and logcat are read for this app's uid
+            # from the moment it started (2026-12-15: launch had cleared the phone's crash log, logcat read every app's)
+            self.launched = {"pkg": pkg, "uid": self.app_uid(pkg), "since": self.adb("shell", "date", "+%s.%N", timeout=10).strip()[:14]}
+        else:
+            self.adb("logcat", "-b", "crash", "-c", timeout=15)
         self.adb("shell", "am", "force-stop", pkg, timeout=15)
         line = self.adb("shell", "cmd", "package", "resolve-activity", "--brief", "-c", "android.intent.category.LAUNCHER", pkg, timeout=15)
         activity = line.strip().splitlines()[-1] if line.strip() else ""
@@ -502,16 +632,30 @@ class AndroidHub:
             raise AndroidError(out.strip()[-300:])
         return activity
 
+    def app_uid(self, pkg):
+        out = self.adb("shell", "pm", "list", "packages", "-U", pkg, timeout=15)
+        m = re.search(r"^package:" + re.escape(pkg) + r"\s+uid:(\d+)", out, re.M)
+        if not m:
+            raise AndroidError(f"{pkg} is not installed")
+        return m.group(1)
+
+    def own_log(self):
+        """On a phone, the logcat options that keep to the launched app: its uid, since it started."""
+        mine = getattr(self, "launched", None)
+        if not mine:
+            raise AndroidError("on the user's phone the log is read only for the app launched in this run; launch it first")
+        return [f"--uid={mine['uid']}", "-T", mine["since"]]
+
     def crashes(self):
         """What the crash buffer holds since the app was launched (a Java exception's stack, a native crash)."""
         try:
-            text = self.adb("logcat", "-b", "crash", "-d", timeout=15)
+            text = self.adb("logcat", "-b", "crash", "-d", *(self.own_log() if self.is_phone() else []), timeout=15)
         except AndroidError:
             return ""
         return text.strip()[-3000:]
 
     def logcat(self, lines=200, filt=""):
-        args = ["logcat", "-d", "-t", str(max(10, min(2000, lines)))]
+        args = ["logcat", "-d", "-t", str(max(10, min(2000, lines)))] + (self.own_log() if self.is_phone() else [])
         if filt:
             args += filt.split()
         return self.adb(*args, timeout=20)[-12000:]
@@ -587,8 +731,8 @@ class AndroidHub:
     REFRESH_FOR = 1.4          # seconds of screenshots, back to back (about 0.25 s each), after an input
 
     def refresh_soon(self, delay=0.0):
-        if time.time() - self.watchers > 20 or self.fake or not shutil.which("ffmpeg"):
-            return                                  # nobody is looking at the tab
+        if time.time() - self.watchers > 20 or self.fake or not shutil.which("ffmpeg") or self.is_phone():
+            return                                  # nobody is looking at the tab (a phone: settle_loop shows the result)
         self.refresh_gen = getattr(self, "refresh_gen", 0) + 1
         gen = self.refresh_gen
 
@@ -607,13 +751,21 @@ class AndroidHub:
     def snapshot_jpeg(self):
         """The screen now as a JPEG the size of the stream's frames (raw screencap plus ffmpeg: about 0.25 s)."""
         try:
+            if self.is_phone():
+                # a phone's raw screen is 13 MB: 10 s over a Wi-Fi where its PNG (about 2 MB) took 3.4 s (2026-12-15)
+                png = self.adb("exec-out", "screencap", "-p", timeout=20, text=False)
+                if not png.startswith(b"\x89PNG"):
+                    return b""
+                r = subprocess.run([shutil.which("ffmpeg"), "-loglevel", "error", "-f", "png_pipe", "-i", "-", "-vf", f"scale={self.view()[0]}:-2",
+                                    "-q:v", str(self.view()[3]), "-f", "image2pipe", "-vcodec", "mjpeg", "-"], input=png, capture_output=True, timeout=15)
+                return r.stdout if r.stdout.startswith(b"\xff\xd8") else b""
             raw = self.adb("exec-out", "screencap", timeout=15, text=False)
             w, h = int.from_bytes(raw[0:4], "little"), int.from_bytes(raw[4:8], "little")
             head = len(raw) - w * h * 4
             if w <= 0 or h <= 0 or head not in (12, 16):
                 return b""
             r = subprocess.run([shutil.which("ffmpeg"), "-loglevel", "error", "-f", "rawvideo", "-pix_fmt", "rgba", "-s", f"{w}x{h}",
-                                "-i", "-", "-vf", f"scale={FRAME_W}:-2", "-q:v", str(FRAME_Q), "-f", "image2pipe", "-vcodec", "mjpeg", "-"],
+                                "-i", "-", "-vf", f"scale={self.view()[0]}:-2", "-q:v", str(self.view()[3]), "-f", "image2pipe", "-vcodec", "mjpeg", "-"],
                                input=raw[head:], capture_output=True, timeout=15)
             return r.stdout if r.stdout.startswith(b"\xff\xd8") else b""
         except (AndroidError, OSError, subprocess.TimeoutExpired):
@@ -663,13 +815,64 @@ class AndroidHub:
             if not self.size:
                 self.size = self.size_of_screen()
             w, h = self.size
-            fh = (FRAME_W * h // w) // 2 * 2
-            # screenrecord ends after 3 minutes; stream_loop starts it again while someone watches
-            cmd = (f"'{p['adb']}' -s {self.serial()} exec-out screenrecord --output-format=h264 --size {FRAME_W}x{fh} --bit-rate 4000000 - "
-                   f"| '{ffmpeg}' -loglevel error -f h264 -i - -vf fps={FRAME_FPS} -q:v {FRAME_Q} -f image2pipe -vcodec mjpeg -")
-            self.stream = subprocess.Popen(["bash", "-c", cmd], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL,
-                                           env=self.env(), start_new_session=True)
+            fw, rate, fps, q = self.view()
+            fh = (fw * h // w) // 2 * 2
+            # screenrecord ends after 3 minutes; stream_loop starts it again while someone watches.
+            # adb's bytes pass through Python on their way to ffmpeg, so a quiet stream can be noticed: ffmpeg's h264
+            # reader hands a frame over only when the next one starts, and a still screen sends no next one, so the
+            # tab showed the screen one change behind (2026-12-15, the user: a pawn's final square appeared only after
+            # the next move). When adb has been quiet for SETTLE_AFTER, a screenshot is sent as the frame (settle_loop).
+            src = subprocess.Popen([p["adb"], "-s", self.serial(), "exec-out", "screenrecord", "--output-format=h264",
+                                    "--size", f"{fw}x{fh}", "--bit-rate", str(rate), "-"],
+                                   stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL, env=self.env(), start_new_session=True)
+            # passthrough, not an fps filter: the filter held one more frame back, waiting for the next one's time
+            self.stream = subprocess.Popen([ffmpeg, "-loglevel", "error", "-f", "h264", "-i", "-", "-fps_mode", "passthrough", "-q:v", str(q),
+                                            "-f", "image2pipe", "-vcodec", "mjpeg", "-"],
+                                           stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=self.env(), start_new_session=True)
+            self.stream_src, self.stream_bytes_at, self.settled_at, self.snap_at, self.bursts = src, 0.0, 0.0, 0.0, []
+            threading.Thread(target=self.pump_stream, args=(src, self.stream), daemon=True).start()
             threading.Thread(target=self.read_stream, args=(self.stream,), daemon=True).start()
+            threading.Thread(target=self.settle_loop, args=(self.stream,), daemon=True).start()
+
+    SETTLE_AFTER = 0.35        # seconds without bytes from screenrecord before the screen counts as still
+
+    def pump_stream(self, src, sink):
+        try:
+            while True:
+                chunk = src.stdout.read1(65536)
+                if not chunk:
+                    break
+                now = time.time()
+                if now - self.stream_bytes_at > 0.05:        # a new burst: one encoded frame, more or less
+                    self.bursts = (self.bursts + [now])[-4:]
+                self.stream_bytes_at = now
+                sink.stdin.write(chunk)
+                sink.stdin.flush()
+        except (OSError, ValueError):
+            pass
+        try:
+            sink.stdin.close()
+        except OSError:
+            pass
+
+    def settle_loop(self, proc):
+        """Once the screen has gone still, show it as it is now (see start_stream)."""
+        while proc is self.stream and proc.poll() is None:
+            time.sleep(0.1)
+            last = self.stream_bytes_at
+            if last > self.settled_at and time.time() - last >= self.SETTLE_AFTER:
+                self.settled_at = last
+                taken = time.time()
+                jpeg = self.snapshot_jpeg()
+                # A phone's status bar (a network speed meter, the clock) changes every second or so, so the stream is
+                # rarely quiet for the 3 s a snapshot takes over Wi-Fi; keeping a snapshot only when nothing came
+                # meanwhile showed the board 25-30 s late (2026-12-15). It is the screen as of `taken`, newer than any
+                # frame the stream had then; read_stream drops stream frames that show an older moment.
+                if jpeg and jpeg != self.frame:
+                    with self.frames:
+                        self.snap_at = taken
+                        self.frame, self.seq = jpeg, self.seq + 1
+                        self.frames.notify_all()
 
     def read_stream(self, proc):
         buf = b""
@@ -685,7 +888,9 @@ class AndroidHub:
                     buf = buf[start:] if start > 0 else buf
                     break
                 jpeg = buf[start:end + 2]
-                if jpeg != self.frame:           # a still screen comes again as the same bytes: no new frame to send
+                # ffmpeg hands over a frame when the next one starts: this one is from the burst before the latest
+                shows = self.bursts[-2] if len(self.bursts) >= 2 else time.time()
+                if jpeg != self.frame and shows > getattr(self, "snap_at", 0.0):   # older than the snapshot shown: skip
                     with self.frames:
                         self.frame, self.seq = jpeg, self.seq + 1
                         self.frames.notify_all()
@@ -698,11 +903,13 @@ class AndroidHub:
             self.watch()
 
     def stop_stream(self):
-        if self.stream and self.stream.poll() is None:
-            try:
-                os.killpg(self.stream.pid, 15)
-            except OSError:
-                pass
+        for proc in (getattr(self, "stream_src", None), self.stream):     # screenrecord and ffmpeg, each in its own group
+            if proc and proc.poll() is None:
+                try:
+                    os.killpg(proc.pid, 15)
+                except OSError:
+                    pass
+        self.stream_src = None
         self.stream = None
 
     def wait_frame(self, after, timeout=10.0):
@@ -727,6 +934,22 @@ class AndroidHub:
                 self.frames.wait(min(1.0, end - time.time()))
             return (self.seq, self.frame) if self.seq > after else (self.seq, None)
 
+    def view(self):
+        return QUALITIES[self.quality]
+
+    def set_quality(self, quality):
+        """Low, medium or high for the live view; the stream starts again at the new size and kept for next time."""
+        if quality not in QUALITIES:
+            raise AndroidError("quality is low, medium or high")
+        self.quality = quality
+        folder = os.path.join(self.data_dir, "android")
+        os.makedirs(folder, exist_ok=True)
+        with open(os.path.join(folder, "view.json"), "w") as fh:
+            json.dump({"quality": quality}, fh)
+        self.stop_stream()
+        with self.frames:
+            self.frame, self.seq = None, self.seq + 1
+
     def frame_scale(self):
         """Device pixels per frame pixel, for the tab's taps."""
         if not self.size:
@@ -734,4 +957,4 @@ class AndroidHub:
                 self.size = self.size_of_screen()
             except AndroidError:
                 return 2.0
-        return self.size[0] / FRAME_W
+        return self.size[0] / self.view()[0]

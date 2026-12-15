@@ -2,6 +2,11 @@
 """A fake adb for Studio's Android tests: one emulator whose state lives in $FAKE_ANDROID_STATE (a JSON file)."""
 import json, os, sys, base64
 state_file = os.environ.get("FAKE_ANDROID_STATE") or os.path.join(os.path.dirname(os.path.abspath(__file__)), "state.json")
+import fcntl
+# one adb at a time: Studio's threads (a QR pairing beside the page's polls) run several, and an unlocked
+# read-change-write lost the pairing now and then
+lock = open(state_file + ".lock", "a")
+fcntl.flock(lock, fcntl.LOCK_EX)
 try:
     st = json.load(open(state_file))
 except (OSError, ValueError):
@@ -20,10 +25,16 @@ PNG = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4
 def save():
     json.dump(st, open(state_file, "w"))
 if args[:2] == ["devices", "-l"]:
-    out = "List of devices attached\n" + "".join(f"{p}\tdevice product:panther model:Pixel_7 device:panther transport_id:3\n" for p in st["phones"])
+    # "offline_calls": a phone just connected is listed offline for that many listings, as a real one can be
+    off = st.get("offline_calls", 0)
+    if off:
+        st["offline_calls"] = off - 1
+    out = "List of devices attached\n" + "".join(f"{p}\t{'offline' if off else 'device'} product:panther model:Pixel_7 device:panther transport_id:3\n" for p in st["phones"])
+elif args[:2] == ["mdns", "services"]:
+    out = "List of discovered mdns services\n" + "".join(f"{n}\t{t}\t{a}\n" for n, t, a in st.get("mdns", []))
 elif args[:1] == ["pair"]:
     code = sys.stdin.readline().strip()
-    if code != "123456":
+    if code not in ("123456", st.get("mdns_password")):
         sys.stderr.write("Failed: Wrong password or connection was dropped.\n"); sys.exit(1)
     st["paired"].append(args[1].split(":")[0]); out = f"Successfully paired to {args[1]} [guid=adb-1234]\n"
 elif args[:1] == ["connect"]:
@@ -36,7 +47,12 @@ elif args[:1] == ["disconnect"]:
 elif args[:1] == ["get-state"]:
     out = "device\n"
 elif args[:3] == ["shell", "pm", "list"]:
-    out = "package:com.android.chrome\npackage:gr.example.my_app\n"
+    if "-U" in args:
+        out = f"package:{args[-1]} uid:10123\n" if args[-1].startswith("gr.example.") else ""
+    else:
+        out = "package:com.android.chrome\npackage:gr.example.my_app\n"
+elif args[:2] == ["shell", "date"]:
+    out = "1797330000.123456789\n"
 elif args[:2] == ["shell", "wm"]:
     out = "Physical size: 1080x2400\n"
 elif args[:2] == ["shell", "getprop"]:
@@ -64,6 +80,8 @@ elif args[:2] == ["exec-out", "screencap"]:
     sys.stdout.buffer.write(PNG); sys.exit(0)
 elif args[:3] == ["shell", "input", "tap"]:
     st["taps"].append([int(args[3]), int(args[4])]); st.setdefault("tapped_on", []).append(serial)
+    if st.get("tap_leaves"):                  # the tap takes the phone back to its home screen
+        st["front"] = "com.miui.home/.launcher.Launcher"
 elif args[:3] == ["shell", "input", "text"]:
     st["typed"].append(args[3])
 elif args[:3] == ["shell", "input", "keyevent"]:
@@ -71,6 +89,7 @@ elif args[:3] == ["shell", "input", "keyevent"]:
 elif args[:3] == ["shell", "input", "swipe"]:
     st.setdefault("swipes", []).append(args[3:])
 elif args[:1] == ["logcat"]:
+    st.setdefault("logcat_args", []).append(args)
     out = (st["crash"] + "\n") if "crash" in args and "-d" in args and st["crash"] else ("" if "-c" in args or "crash" in args else "12-13 04:00:00.000 I/Hello: started\n")
     if "-c" in args:
         st["crash"] = ""

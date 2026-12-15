@@ -108,6 +108,25 @@ def test_settle():
     check("settle: a screen that never holds still is named", "still changing" in out and never.reads == 2 * sm.ANDROID_SETTLE_TRIES, out)
 
 
+def test_mdns_list():
+    text = ("List of discovered mdns services\nadb-FAKE0-QYZ5x3 (2)\t_adb-tls-connect._tcp\t192.168.1.40:43453\n"
+            "adb-FAKE0-QYZ5x3\t_adb-tls-connect._tcp\t192.168.1.41:41887\nstudio-ab12cd _adb-tls-pairing._tcp. 192.168.1.40:40001\n")
+    check("mdns: names with spaces (a phone announced again) are read whole",
+          android.mdns_list(text) == [{"name": "adb-FAKE0-QYZ5x3 (2)", "type": "_adb-tls-connect._tcp", "address": "192.168.1.40:43453"},
+                                      {"name": "adb-FAKE0-QYZ5x3", "type": "_adb-tls-connect._tcp", "address": "192.168.1.41:41887"},
+                                      {"name": "studio-ab12cd", "type": "_adb-tls-pairing._tcp", "address": "192.168.1.40:40001"}], android.mdns_list(text))
+
+
+def test_device_list():
+    listed = ("List of devices attached\n192.168.1.40:41887    device product:tokay model:Pixel_9 device:tokay transport_id:4\n"
+              "adb-FAKE0PHONE0SERIAL-QYZ5x3._adb-tls-connect._tcp device product:tokay model:Pixel_9 device:tokay transport_id:3\n"
+              "adb-OTHER-a._adb-tls-connect._tcp device product:x model:Pixel_8 device:x transport_id:5\n")
+    hub = android.AndroidHub("~/nowhere", tempfile.mkdtemp(), fake=FAKE)
+    hub.adb_plain = lambda *a, **k: (0, listed)
+    check("devices: a phone listed by address and by its mDNS name shows once, by address; another stays",
+          [d["serial"] for d in hub.devices()] == ["192.168.1.40:41887", "adb-OTHER-a._adb-tls-connect._tcp"], hub.devices())
+
+
 def test_hub(state):
     os.environ["FAKE_ANDROID_STATE"] = state
     hub = android.AndroidHub("~/nowhere", tempfile.mkdtemp(), fake=FAKE)
@@ -209,6 +228,17 @@ def test_studio(state):
                     check("route: input refuses " + why, False)
                 except Exception as e:                       # StudioError 400
                     check("route: input refuses " + why, "400" in str(getattr(e, "status", "")) or "400" in str(e), e)
+            out = st.call("POST", "/api/android/device", {"action": "quality", "quality": "low"})
+            frame = st.call("GET", "/api/android/frame?after=0&now=1")
+            check("route: the view's quality is kept and changes the frames' scale", out.get("quality") == "low" and abs(frame.get("scale", 0) - 1080 / 360) < 0.01,
+                  (out.get("quality"), frame.get("scale")))
+            check("route: and it is remembered", json.load(open(os.path.join(work, "data", "data", "android", "view.json")))["quality"] == "low")
+            try:
+                st.call("POST", "/api/android/device", {"action": "quality", "quality": "ultra"})
+                check("route: an unknown quality is refused", False)
+            except Exception as e:
+                check("route: an unknown quality is refused", "low, medium or high" in str(e), e)
+            st.call("POST", "/api/android/device", {"action": "quality", "quality": "medium"})
             phone_tests(st, ws, model, state)
             out = st.call("POST", "/api/android/power", {"action": "stop"})
             check("route: power stop", out["state"] == "off", out)
@@ -234,8 +264,9 @@ def phone_tests(st, ws, model, state):
         except Exception as e:
             check("phone: refuses " + why, "400" in str(getattr(e, "status", "")) or "400" in str(e), e)
     st.call("POST", "/api/android/device", {"action": "pair", "address": "192.168.1.20:37099", "code": "123456"})
+    sj = json.load(open(state)); sj["offline_calls"] = 3; json.dump(sj, open(state, "w"))   # offline for a moment, as a real one
     out = st.call("POST", "/api/android/device", {"action": "connect", "address": address})
-    check("phone: connecting makes it the device", out.get("target") == "phone" and out.get("serial") == address and out.get("state") == "ready"
+    check("phone: connecting makes it the device (also when it is listed offline for a moment first)", out.get("target") == "phone" and out.get("serial") == address and out.get("state") == "ready"
           and out.get("device") == "Pixel 7" and [p["serial"] for p in out.get("phones", [])] == [address], out)
     events, cards = [], []
 
@@ -246,9 +277,19 @@ def phone_tests(st, ws, model, state):
     sj = json.load(open(state))
     check("phone: install asks even with auto-run, naming the phone", len(cards) == 1 and cards[0].get("must_ask") is True
           and "own phone" in (cards[0].get("command") or "") and "Pixel 7" in (cards[0].get("command") or ""), cards)
+    check("phone: launching clears no log on the phone, and crashes are read for the app's uid since it started",
+          not any("-c" in a for a in sj.get("logcat_args", [])[-4:]) and any("--uid=10123" in a and "1797330000.123" in a for a in sj.get("logcat_args", [])[-4:]),
+          sj.get("logcat_args", [])[-4:])
     check("phone: the app went to the phone and the tap too", sj["installed_on"][-1] == address and sj["tapped_on"][-1] == address, sj)
     results = [e for e in events if e.get("type") == "tool_result"]
     check("phone: the screen says it is the phone", any("On screen of the phone" in str(r.get("output", "")) for r in results), [r.get("summary") for r in results])
+    sj = json.load(open(state)); sj["tap_leaves"] = True; json.dump(sj, open(state, "w"))
+    events = []
+    st.send(ws, "tap the android button", model).wait(on_approval=lambda ev: "accept", on_event=events.append)
+    tap = [e for e in events if e.get("type") == "tool_result"][1:2]
+    check("phone: a tap that leaves the app does not hand over the screen it left for", tap and tap[0].get("summary") == "Not your app"
+          and "Press me" not in tap[0].get("output", "") and "com.miui.home" in tap[0].get("output", ""), tap)
+    sj = json.load(open(state)); sj["tap_leaves"] = False; json.dump(sj, open(state, "w"))
     events = []
     st.send(ws, "look at the android screen", model).wait(on_approval=lambda ev: "accept", on_event=events.append)
     first = next((e for e in events if e.get("type") == "tool_result"), {})
@@ -263,6 +304,32 @@ def phone_tests(st, ws, model, state):
     st.send(ws, "list the phone's packages", model).wait(on_approval=lambda ev: (cards.append(ev), "reject")[1], on_event=events.append)
     check("phone: an adb command asks even with auto-run while a phone is connected", len(cards) == 1 and cards[0].get("must_ask") is True
           and "own phone" in json.dumps(cards[0]), cards)
+    # pairing by QR code: Studio makes the code, the phone (here the test) announces the name by mDNS, Studio pairs and connects
+    qr = st.call("POST", "/api/android/device", {"action": "qr"})
+    check("qr: a code for Wireless debugging", qr["text"].startswith("WIFI:T:ADB;S:" + qr["name"] + ";P:") and qr["name"].startswith("studio-"), qr)
+    poll = st.call("POST", "/api/android/device", {"action": "qr_poll", "name": qr["name"]})
+    check("qr: waiting until the phone scans it", poll["qr"]["state"] == "waiting" and "password" not in poll["qr"], poll["qr"])
+    password = qr["text"].split(";P:")[1].rstrip(";")
+    sj = json.load(open(state))
+    sj["mdns"] = [[qr["name"], "_adb-tls-pairing._tcp", "192.168.1.30:40001"], ["adb-FAKE1-abc", "_adb-tls-connect._tcp", "192.168.1.30:40002"]]
+    sj["mdns_password"] = password
+    json.dump(sj, open(state, "w"))
+    steps = []
+    for _ in range(40):
+        poll = st.call("POST", "/api/android/device", {"action": "qr_poll", "name": qr["name"]})
+        steps.append(poll["qr"]["state"])
+        if poll["qr"]["state"] in ("connected", "failed"):
+            break
+        time.sleep(0.25)
+    check("qr: the steps show while it pairs and connects (each poll answers at once)", steps[0] in ("pairing", "connecting") and "elapsed" in poll["qr"], steps)
+    check("qr: once the phone announces itself, Studio pairs, connects and chooses it", poll["qr"]["state"] == "connected"
+          and poll.get("serial") == "192.168.1.30:40002" and poll.get("target") == "phone", poll)
+    try:
+        st.call("POST", "/api/android/device", {"action": "qr_poll", "name": "studio-other"})
+        check("qr: an old code is refused", False)
+    except Exception as e:
+        check("qr: an old code is refused", "no longer the current one" in str(e), e)
+    st.call("POST", "/api/android/device", {"action": "disconnect", "serial": "192.168.1.30:40002"})
     out = st.call("POST", "/api/android/device", {"action": "use", "serial": ""})
     check("phone: back to the emulator", out.get("target") == "emulator" and out.get("serial") == "emulator-5580", out)
     out = st.call("POST", "/api/android/device", {"action": "disconnect", "serial": address})
@@ -281,6 +348,8 @@ if __name__ == "__main__":
     state = os.path.join(tempfile.mkdtemp(), "state.json")
     test_parsing()
     test_settle()
+    test_mdns_list()
+    test_device_list()
     test_hub(state)
     test_studio(state)
     print(f"{passed} passed, {len(failed)} failed" + ("" if not failed else ": " + ", ".join(failed)))

@@ -10,6 +10,7 @@
   --bg-active: #37373d;
   --bg-elev: #252526;
   --border: #2b2b2b;
+  --qr-ground: #ffffff;           /* a QR code's light ground, the same in every theme so phones can read it */
   --border-strong: #3c3c3c;
   --fg: #cccccc;
   --fg-dim: #9d9d9d;
@@ -2527,12 +2528,24 @@ html.phone .msrv-form { grid-template-columns: 1fr; }
 .bv-state.bad { color: var(--err); }
 .ad-target { width: auto; max-width: 15em; min-width: 0; flex: 0 1 auto; padding: 2px 6px; height: 26px; }
 .ad-connect { white-space: nowrap; }
+.ad-quality { width: auto; flex: 0 0 auto; padding: 2px 6px; height: 26px; }
 .ad-connect-form { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
 .ad-connect-form p { margin: 0; }
 .ad-connect-form small { color: var(--fg-dim); }
 .ad-row { display: flex; gap: 8px; justify-content: flex-end; }
 .ad-row .dlg-input { flex: 1; min-width: 0; }
-.ad-connect-msg { min-height: 1.2em; color: var(--fg-dim); }
+.ad-connect-msg, .ad-qr-msg { min-height: 1.2em; color: var(--fg-dim); }
+.ad-qr-row { justify-content: flex-start; }
+.ad-qr:empty { display: none; }
+.ad-qr { align-self: center; width: min(220px, 70vw); padding: 8px; background: var(--qr-ground); border-radius: 8px; }
+.ad-qr svg { display: block; width: 100%; height: auto; }
+.ad-qr-prog { position: relative; height: 22px; border-radius: 6px; background: var(--bg-elev); border: 1px solid var(--border); overflow: hidden; }
+.ad-qr-fill { position: absolute; inset: 0 auto 0 0; width: 0; background: repeating-linear-gradient(-45deg, var(--accent), var(--accent) 8px,
+  color-mix(in srgb, var(--accent) 70%, transparent) 8px, color-mix(in srgb, var(--accent) 70%, transparent) 16px);
+  background-size: 22px 22px; animation: ad-qr-move 0.8s linear infinite; transition: width 0.9s ease; }
+.ad-qr-step { position: relative; display: block; text-align: center; line-height: 20px; font-size: 12px; color: var(--fg-bright); }
+@keyframes ad-qr-move { to { background-position: 22px 0; } }
+.ad-or { margin-top: 6px; padding-top: 8px; border-top: 1px solid var(--border); color: var(--fg-dim); }
 html.phone .ad-long { display: none; }
 
 /* A chat's tool set (Tools chip, /tools choose) */
