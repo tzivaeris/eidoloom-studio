@@ -240,6 +240,7 @@ def test_studio(state):
             except Exception as e:
                 check("route: an unknown quality is refused", "low, medium or high" in str(e), e)
             st.call("POST", "/api/android/device", {"action": "quality", "quality": "medium"})
+            shape_tests(st, ws, model, state, folder)
             phone_tests(st, ws, model, state)
             out = st.call("POST", "/api/android/power", {"action": "stop"})
             check("route: power stop", out["state"] == "off", out)
@@ -288,6 +289,53 @@ def sandbox_tests(st, model, state, work):
     check("sandbox: the APK went in by its path in the container", "Pressed 1 times" in res["summary"] or sj.get("installed"), sj.get("installed"))
     out = st.call("POST", "/api/android/power", {"ws": ws, "action": "stop"})
     check("sandbox: stopping its emulator", out["state"] == "off", out)
+
+
+def shape_tests(st, ws, model, state, folder):
+    """Turning the screen, the emulator's GPS position (a point, a route, a GPX file) and its devices (a tablet's screen
+    size on the same device, or another device), by the agent and by the tab."""
+    open(os.path.join(folder, "walk.gpx"), "w").write(
+        '<?xml version="1.0"?><gpx xmlns="http://www.topografix.com/GPX/1/1"><trk><trkseg>'
+        '<trkpt lat="40.6264" lon="22.9484"/><trkpt lat="40.6274" lon="22.9484"/><trkpt lat="40.6274" lon="22.9500"/>'
+        '</trkseg></trk></gpx>')
+    events = []
+    res = st.send(ws, "turn and move the android app", model).wait(on_event=events.append)
+    parts = res["summary"].split(" || ")
+    sj = json.load(open(state))
+    check("tool: rotate turns the screen to landscape", len(parts) == 5 and "now landscape" in parts[0] and "(2400x1080)" in parts[0]
+          and sj.get("user_rotation") == "1" and sj.get("accelerometer_rotation") == "0", parts[:1])
+    check("tool: location sets the emulator's GPS position", "40.626400, 22.948400" in parts[1] and [40.6264, 22.9484] in sj.get("geo", []), parts[1:2])
+    check("tool: a GPX file moves it along the track", "along 3 points" in parts[2] and "36 km/h" in parts[2], parts[2:3])
+    check("tool: a size makes the same device a tablet's screen, turned as before", "1600x2560 pixels at 320 dpi" in parts[3]
+          and sj.get("wm_size") == "1600x2560" and sj.get("wm_density") == "320" and "(2560x1600)" in parts[3], parts[3:4])
+    check("tool: a profile restarts the emulator as that device and says to install again", "Pixel Tablet" in parts[4] and "install the app again" in parts[4]
+          and open(state + ".avd").read().strip() == "studio-36-tablet", parts[4:5])
+    status = st.call("GET", "/api/android/status")
+    check("route: status names the device and lists the others", status["profile"] == "tablet" and [p[0] for p in status["profiles"]] == ["phone", "small", "tablet", "fold"]
+          and status["screen_size"] == "" and status["location"] is None, {k: status.get(k) for k in ("profile", "screen_size", "location")})
+    check("route: and the choice is remembered", json.load(open(os.path.join(os.path.dirname(folder), "data", "data", "android", "view.json")))["device"] == "tablet")
+    n = len(json.load(open(state))["geo"])
+    out = st.call("POST", "/api/android/device", {"action": "location", "route": [[40.6264, 22.9484], [40.6274, 22.9484], [40.6274, 22.95]], "speed_kmh": 300})
+    check("route: a route moves the position", out["moving"] is True, out.get("moving"))
+    time.sleep(4.5)
+    geo = json.load(open(state))["geo"][n:]
+    check("route: once a second along the route, ending on its last point", len(geo) >= 4 and geo[-1] == [40.6274, 22.95]
+          and st.call("GET", "/api/android/status")["moving"] is False, geo)
+    st.call("POST", "/api/android/device", {"action": "location", "lat": 37.9755, "lon": 23.7348})
+    out = st.call("POST", "/api/android/device", {"action": "rotate", "orientation": "turn"})
+    sj = json.load(open(state))
+    check("route: the tab sets a position and turns the screen", sj["geo"][-1] == [37.9755, 23.7348] and out["location"] == [37.9755, 23.7348], out.get("location"))
+    for body, why in (({"action": "location", "lat": 91, "lon": 0}, "a latitude past 90"), ({"action": "profile", "profile": "watch"}, "an unknown device"),
+                      ({"action": "screen", "size": "99x99"}, "a tiny screen")):
+        try:
+            st.call("POST", "/api/android/device", body)
+            check("route: refuses " + why, False)
+        except Exception as e:
+            check("route: refuses " + why, "400" in str(getattr(e, "status", "")) or "400" in str(e), e)
+    out = st.call("POST", "/api/android/device", {"action": "profile", "profile": "phone"})
+    time.sleep(1.5)
+    check("route: back to the phone device", out["profile"] == "phone" and open(state + ".avd").read().strip() == "studio-36", out.get("profile"))
+    sj = json.load(open(state)); sj["user_rotation"] = "0"; sj["wm_size"] = ""; json.dump(sj, open(state, "w"))
 
 
 def phone_tests(st, ws, model, state):

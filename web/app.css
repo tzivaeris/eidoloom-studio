@@ -2507,7 +2507,11 @@ html.phone .msrv-form { grid-template-columns: 1fr; }
 .ad-phone { position: relative; padding: 9px; border-radius: 46px; background: var(--ad-body);
   box-shadow: 0 0 0 2px var(--ad-rim), 0 0 0 3px var(--ad-rim-dark), 0 24px 48px -12px var(--ad-shadow), inset 0 0 0 1px rgba(255,255,255,.06); }
 .ad-screen { position: relative; overflow: hidden; border-radius: 37px; background: #000; aspect-ratio: 1080 / 2400; line-height: 0;
-  height: min(100cqh - 96px, (100cqw - 48px) * 2.2); max-height: 1400px; }
+  height: min(100cqh - 96px, (100cqw - 48px) / var(--ad-r, .45)); max-height: 1400px; }
+.ad-phone.wide { border-radius: 40px; }      /* turned, or a tablet: --ad-r is the screen's width over its height */
+.ad-phone.wide .ad-side { display: none; }
+.ad-profile { width: auto; max-width: 13em; min-width: 0; flex: 0 1 auto; padding: 2px 6px; height: 26px; }
+.ad-where.on { color: var(--plan); }
 .ad-img { display: block; width: 100%; height: 100%; object-fit: contain; user-select: none; touch-action: none; cursor: pointer; }
 .ad-cam { position: absolute; top: 1.2%; left: 50%; width: 3.2%; aspect-ratio: 1; min-width: 7px; transform: translateX(-50%); border-radius: 50%;
   background: radial-gradient(circle at 35% 35%, #2a3550 0 22%, #05070c 40%); box-shadow: 0 0 0 1.5px #000; pointer-events: none; }

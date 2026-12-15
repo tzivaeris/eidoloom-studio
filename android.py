@@ -26,6 +26,15 @@ import time
 import xml.etree.ElementTree as ET
 
 AVD_NAME = "studio-36"
+SYSTEM_IMAGE = "system-images;android-36;google_apis;x86_64"
+# The emulator's devices (2026-12-15, the user's request: phones and tablets to choose from): one AVD each, made the first
+# time it is chosen from the same Android 16 image, so nothing is downloaded. key: (label, avdmanager's device id, AVD name)
+DEVICES = {"phone": ("Pixel 7", "pixel_7", AVD_NAME), "small": ("Small phone", "small_phone", AVD_NAME + "-small"),
+           "tablet": ("Pixel Tablet", "pixel_tablet", AVD_NAME + "-tablet"), "fold": ("Pixel Fold", "pixel_fold", AVD_NAME + "-fold")}
+ORIENTATIONS = ("portrait", "landscape", "turn")
+SIZE_RE = re.compile(r"^(\d{3,4})x(\d{3,4})$")
+ROUTE_STEP_S = 1.0                  # a route moves the emulator's position once a second
+MAX_ROUTE = 5000                    # points in a route
 SYS_PCI = os.environ.get("STUDIO_SYS_PCI", "/sys/bus/pci/devices")   # tests point it at a fake folder
 PORT = 5580                         # the emulator's console port; adb sees it as emulator-5580
 BOOT_S = 240
@@ -63,10 +72,10 @@ def found_sdk(home):
 ANDROID_VERSIONS = {36: "16", 35: "15", 34: "14", 33: "13", 32: "12L", 31: "12", 30: "11", 29: "10"}
 
 
-def device_label(avd_dir):
+def device_label(avd_dir, name=AVD_NAME):
     """What the emulator is, for the tab's header: "Pixel 7 · Android 16", from the AVD's config.ini; "" when unknown."""
     try:
-        with open(os.path.join(avd_dir, AVD_NAME + ".avd", "config.ini"), encoding="utf-8", errors="replace") as fh:
+        with open(os.path.join(avd_dir, name + ".avd", "config.ini"), encoding="utf-8", errors="replace") as fh:
             conf = dict(line.strip().split("=", 1) for line in fh if "=" in line)
     except OSError:
         return ""
@@ -85,6 +94,63 @@ def build_env(paths):
     return {"ANDROID_HOME": paths["sdk"], "ANDROID_SDK_ROOT": paths["sdk"], "JAVA_HOME": paths["jdk"],
             "GRADLE_USER_HOME": os.path.join(paths["home"], "gradle-home"),
             "PATH": ":".join(p for p in extra if p) + ":" + os.environ.get("PATH", "")}
+
+
+def check_point(lat, lon):
+    try:
+        lat, lon = float(lat), float(lon)
+    except (TypeError, ValueError):
+        raise AndroidError("latitude and longitude are numbers, such as 40.6401, 22.9444")
+    if not (-90 <= lat <= 90 and -180 <= lon <= 180) or lat != lat or lon != lon:
+        raise AndroidError("latitude is -90 to 90 and longitude -180 to 180")
+    return lat, lon
+
+
+def gpx_points(text):
+    """The track, route or way points of a GPX file, in order, as (lat, lon)."""
+    if re.search(r"<!DOCTYPE|<!ENTITY", text[:4000], re.I):
+        raise AndroidError("a GPX file with a DOCTYPE is refused")
+    try:
+        root = ET.fromstring(text)
+    except ET.ParseError as e:
+        raise AndroidError(f"not a GPX file: {e}")
+    pts = []
+    for tag in ("trkpt", "rtept", "wpt"):
+        pts = [n for n in root.iter() if n.tag.rsplit("}", 1)[-1] == tag]
+        if pts:
+            break
+    out = [check_point(n.get("lat"), n.get("lon")) for n in pts[:MAX_ROUTE]]
+    if not out:
+        raise AndroidError("the GPX file has no track, route or way points")
+    return out
+
+
+def distance_m(a, b):
+    """Metres between two points (haversine)."""
+    import math
+    la1, lo1, la2, lo2 = map(math.radians, (*a, *b))
+    h = math.sin((la2 - la1) / 2) ** 2 + math.cos(la1) * math.cos(la2) * math.sin((lo2 - lo1) / 2) ** 2
+    return 2 * 6371000 * math.asin(min(1.0, math.sqrt(h)))
+
+
+def route_steps(points, speed_kmh, step_s=ROUTE_STEP_S):
+    """Where a device moving along points at speed_kmh is every step_s seconds, ending on the last point."""
+    step = max(0.1, speed_kmh / 3.6 * step_s)
+    out, left = [points[0]], step
+    for a, b in zip(points, points[1:]):
+        d = distance_m(a, b)
+        pos = 0.0
+        while d - pos >= left:
+            pos += left
+            f = pos / d
+            out.append((a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f))
+            left = step
+        left -= d - pos
+        if len(out) > 100000:
+            raise AndroidError("that route at that speed has too many steps; choose a higher speed")
+    if out[-1] != points[-1]:
+        out.append(points[-1])
+    return out
 
 
 BAR_RE = re.compile(r"action_?bar|tool_?bar|app_?bar|status_?bar|navigation_?bar", re.I)
@@ -267,11 +333,14 @@ class AndroidHub:
         self.container, self.folder, self.prepare = container, folder, prepare
         self.avd_dir = avd_dir                   # where the container's emulator device lies on this machine (its home)
         try:
-            self.quality = json.load(open(os.path.join(data_dir, "android", "view.json"))).get("quality", "medium")
-        except (OSError, ValueError, AttributeError):
-            self.quality = "medium"
-        if self.quality not in QUALITIES:
-            self.quality = "medium"
+            saved = json.load(open(os.path.join(data_dir, "android", "view.json")))
+            saved = saved if isinstance(saved, dict) else {}
+        except (OSError, ValueError):
+            saved = {}
+        self.quality = saved.get("quality") if saved.get("quality") in QUALITIES else "medium"
+        self.device = saved.get("device") if saved.get("device") in DEVICES else "phone"     # which emulator device
+        self.screen_size = ""                    # an override of the screen's size (wm size), "" none; lost at a restart
+        self.location, self.route = None, None   # the position set last; a route moving along (its thread's id)
         self.gpu, self.gpu_device = gpu, gpu_device  # "host" draws on a graphics card; gpu_device picks one by PCI address
         self.fake = fake                         # tests: a folder of fake adb and emulator scripts
         self.lock = threading.RLock()
@@ -537,7 +606,8 @@ class AndroidHub:
                 os.makedirs(os.path.dirname(self.logfile), exist_ok=True)
                 # software (default): Android draws on the processor, so the graphics card stays the model's;
                 # host: it draws on the card config android_gpu_device names (a second, small card)
-                argv = [p["emulator"], "-avd", AVD_NAME, "-no-window", "-no-audio", "-no-snapshot", "-no-boot-anim",
+                self.make_avd()
+                argv = [p["emulator"], "-avd", self.avd_name(), "-no-window", "-no-audio", "-no-snapshot", "-no-boot-anim",
                         *self.gpu_args(), "-port", str(PORT)]
                 self.proc = subprocess.Popen(self.cmd(argv), stdout=open(self.logfile, "ab"), stderr=subprocess.STDOUT,
                                              stdin=subprocess.DEVNULL, env=self.env(), start_new_session=True)
@@ -553,17 +623,165 @@ class AndroidHub:
                 time.sleep(0.5)
             raise AndroidError(f"Android did not finish booting in {BOOT_S} s")
 
+    def avd_name(self):
+        return DEVICES[self.device][2]
+
+    def make_avd(self):
+        """The chosen device's AVD, made from the installed Android 16 image the first time (a few seconds, no download)."""
+        _, hw, name = DEVICES[self.device]
+        if self.fake:
+            return
+        script = ('a="${ANDROID_AVD_HOME:-$HOME/.android/avd}"; [ -f "$a/$1.ini" ] && exit 0; mkdir -p "$a"; '
+                  'echo no | avdmanager create avd -n "$1" -k "$2" -d "$3" --force >/dev/null')
+        if self.container:
+            argv = self.cmd(["sh", "-c", script, "_", name, SYSTEM_IMAGE, hw])
+        else:
+            p = self.paths()
+            if os.path.exists(os.path.join(p["avd"], name + ".ini")):
+                return
+            tool = os.path.join(p["sdk"], "cmdline-tools", "latest", "bin", "avdmanager")
+            argv = ["sh", "-c", script.replace("avdmanager", '"$4"'), "_", name, SYSTEM_IMAGE, hw, tool]
+        try:
+            r = subprocess.run(argv, capture_output=True, text=True, timeout=180, env=self.env())
+        except subprocess.TimeoutExpired:
+            raise AndroidError("making the emulator's device took longer than 3 minutes")
+        if r.returncode != 0:
+            raise AndroidError(f"could not make the {DEVICES[self.device][0]} device: " + (r.stderr or r.stdout).strip()[-300:])
+
+    def save_view(self):
+        folder = os.path.join(self.data_dir, "android")
+        os.makedirs(folder, exist_ok=True)
+        with open(os.path.join(folder, "view.json"), "w") as fh:
+            json.dump({"quality": self.quality, "device": self.device}, fh)
+
+    def set_device(self, key):
+        """Another emulator device (a phone, a small phone, a tablet, a foldable): the emulator restarts as that device,
+        which takes about half a minute; the caller starts it again (or it starts when next used)."""
+        if key not in DEVICES:
+            raise AndroidError("device is " + ", ".join(DEVICES))
+        if self.is_phone():
+            raise AndroidError("a connected phone is what it is; choose the emulator first")
+        if key == self.device:
+            return False
+        was = self.running()
+        self.stop()
+        self.device, self.screen_size, self.size = key, "", None
+        self.save_view()
+        return was
+
+    def set_screen(self, size="", density=0):
+        """The screen's size (such as 1600x2560) and density in dpi, or "" to put both back: the same emulator shows
+        apps as another screen would, at once, without a restart (Android 600 dp wide and over counts as a tablet)."""
+        self.ready()
+        if size:
+            m = SIZE_RE.match(size)
+            if not m or not all(320 <= int(v) <= 4000 for v in m.groups()):
+                raise AndroidError("size is width x height in pixels, such as 1600x2560, each 320 to 4000")
+            self.adb("shell", "wm", "size", size, timeout=15)
+            if density:
+                if not 120 <= int(density) <= 640:
+                    raise AndroidError("density is 120 to 640 dpi")
+                self.adb("shell", "wm", "density", str(int(density)), timeout=15)
+        else:
+            self.adb("shell", "wm", "size", "reset", timeout=15)
+            self.adb("shell", "wm", "density", "reset", timeout=15)
+        self.screen_size = size
+        self.shape_changed()
+
+    def rotate(self, orientation):
+        """Portrait, landscape, or turn (the other one), with automatic rotation off so it stays."""
+        if orientation not in ORIENTATIONS:
+            raise AndroidError("orientation is portrait, landscape or turn")
+        self.ready()
+        w, h = self.size_of_screen()
+        if orientation == "turn":
+            orientation = "portrait" if w > h else "landscape"
+        if (orientation == "landscape") == (w > h):
+            return orientation
+        current = self.adb("shell", "settings", "get", "system", "user_rotation", timeout=10).strip()
+        c = int(current) % 4 if current.isdigit() else 0
+        turned = next(r for r in ((c + 1) % 4, (c + 3) % 4) if r in (0, 1))     # never upside down
+        self.adb("shell", "settings", "put", "system", "accelerometer_rotation", "0", timeout=10)
+        self.adb("shell", "settings", "put", "system", "user_rotation", str(turned), timeout=10)
+        end, nw, nh = time.time() + 4, w, h
+        while time.time() < end:                 # the turn takes a moment; wait for the new shape
+            nw, nh = self.size_of_screen()
+            if (nw > nh) == (orientation == "landscape"):
+                self.shape_changed()
+                return orientation
+            time.sleep(0.3)
+        # The app in front fixes its orientation (a phone's home screen is portrait only): Android keeps the setting
+        # and turns as soon as an app that can turn comes to the front.
+        self.shape_changed()
+        return (f"{orientation} asked, but the app in front keeps its own orientation, so the screen stays {nw}x{nh}; "
+                "an app that allows turning will show turned")
+
+    def shape_changed(self):
+        """The screen's shape changed: the live view starts again at the new size."""
+        self.size = None
+        self.stop_stream()
+        with self.frames:
+            self.frame, self.seq = None, self.seq + 1
+        self.refresh_soon(0.5)
+
+    def set_location(self, lat, lon, keep_route=False):
+        """The emulator's GPS position (the emulator only: a phone's position is the phone's own)."""
+        if self.is_phone():
+            raise AndroidError("the position can be set on the emulator only, not on a phone")
+        lat, lon = check_point(lat, lon)
+        self.ready()
+        if not keep_route:
+            self.route = None
+        self.adb("emu", "geo", "fix", f"{lon:.6f}", f"{lat:.6f}", timeout=15)
+        self.location = (lat, lon)
+        return self.location
+
+    def start_route(self, points, speed_kmh=5.0):
+        """Move the emulator's position along points at speed_kmh (5 walking, 50 driving), one step a second, in the
+        background; a new position or route, or stopping the emulator, ends it. Returns (steps, seconds, metres)."""
+        if self.is_phone():
+            raise AndroidError("the position can be set on the emulator only, not on a phone")
+        if not 2 <= len(points) <= MAX_ROUTE:
+            raise AndroidError(f"a route has 2 to {MAX_ROUTE} points")
+        if not 0.5 <= float(speed_kmh) <= 1000:
+            raise AndroidError("speed is 0.5 to 1000 km/h")
+        points = [check_point(*p) for p in points]
+        steps = route_steps(points, float(speed_kmh))
+        self.set_location(*steps[0])
+        rid = object()
+        self.route = rid
+
+        def run():
+            for pt in steps[1:]:
+                time.sleep(ROUTE_STEP_S)
+                if self.route is not rid or not self.running():
+                    return
+                try:
+                    self.adb("emu", "geo", "fix", f"{pt[1]:.6f}", f"{pt[0]:.6f}", timeout=10)
+                    self.location = pt
+                except AndroidError:
+                    return
+            if self.route is rid:
+                self.route = None
+        threading.Thread(target=run, daemon=True).start()
+        metres = sum(distance_m(a, b) for a, b in zip(points, points[1:]))
+        return len(steps), (len(steps) - 1) * ROUTE_STEP_S, metres
+
     def start_in_container(self):
-        """The folder's container is up, can use /dev/kvm, and has its emulator device (made on first use)."""
+        """The folder's container is up and can use /dev/kvm (make_avd then makes its device, on first use)."""
         if self.prepare:
             self.prepare()
+        # An emulator started before Studio restarted lives on in the container (a docker exec's program is the
+        # container's, not Studio's), and a second one on the same device refuses to start; this hub has no hold on it.
+        subprocess.run(self.cmd(["sh", "-c", "pkill -f 'qemu-system|emulator/emulator' && sleep 2; true"]), capture_output=True, timeout=30)
         try:
-            r = subprocess.run(self.cmd(["sh", "-c", "test -r /dev/kvm -a -w /dev/kvm && studio-avd"]), capture_output=True, text=True, timeout=120)
+            r = subprocess.run(self.cmd(["sh", "-c", "test -r /dev/kvm -a -w /dev/kvm"]), capture_output=True, text=True, timeout=120)
         except subprocess.TimeoutExpired:
             raise AndroidError("making the emulator's device took longer than 2 minutes")
         if r.returncode != 0:
             raise AndroidError("the folder's sandbox cannot run the emulator: " + ((r.stderr or r.stdout).strip()[-300:]
                                or "no /dev/kvm in it (is this the Android image, and is KVM on here?)"))
+        self.make_avd()
 
     def watch_boot(self, proc):
         end = time.time() + BOOT_S
@@ -595,6 +813,7 @@ class AndroidHub:
             if not self.is_phone():
                 self.stop_stream()
             proc, self.proc, self.state = self.proc, None, "off"
+            self.route, self.location, self.screen_size = None, None, ""
         if proc and proc.poll() is None:
             try:
                 self.adb("emu", "kill", timeout=10)
@@ -631,8 +850,11 @@ class AndroidHub:
         out = {"available": self.available(), "state": self.live(), "error": "" if self.is_phone() else self.error,
                "serial": self.serial(), "since": None if self.is_phone() else (self.booted_at if self.running() else None),
                "target": "phone" if self.is_phone() else "emulator", "emulator": self.state if (self.running() or self.state == "failed") else "off",
-               "device": ((phone or {}).get("model") or self.target) if self.is_phone() else device_label(self.avd_dir if self.container else (self.paths() or {}).get("avd", "")),
-               "quality": self.quality}
+               "device": ((phone or {}).get("model") or self.target) if self.is_phone() else (
+                   device_label(self.avd_dir if self.container else (self.paths() or {}).get("avd", ""), self.avd_name()) or DEVICES[self.device][0] + " · Android 16"),
+               "quality": self.quality, "profile": self.device, "profiles": [[k, v[0]] for k, v in DEVICES.items()],
+               "location": list(self.location) if self.location else None, "moving": self.route is not None,
+               "screen_size": self.screen_size}
         if devices:
             out["phones"] = self.devices()
         return out
@@ -848,6 +1070,13 @@ class AndroidHub:
         self.refresh_soon()
 
     def size_of_screen(self):
+        """The screen's size as it is shown now: turned in landscape, and after a size override."""
+        try:
+            cur = re.search(r"\bcur=(\d+)x(\d+)", self.adb("shell", "dumpsys", "window", "displays", timeout=10))
+            if cur:
+                return int(cur.group(1)), int(cur.group(2))
+        except AndroidError:
+            pass
         out = self.adb("shell", "wm", "size", timeout=10)
         m = re.findall(r"(\d+)x(\d+)", out)
         return (int(m[-1][0]), int(m[-1][1])) if m else (1080, 2400)
@@ -997,10 +1226,7 @@ class AndroidHub:
         if quality not in QUALITIES:
             raise AndroidError("quality is low, medium or high")
         self.quality = quality
-        folder = os.path.join(self.data_dir, "android")
-        os.makedirs(folder, exist_ok=True)
-        with open(os.path.join(folder, "view.json"), "w") as fh:
-            json.dump({"quality": quality}, fh)
+        self.save_view()
         self.stop_stream()
         with self.frames:
             self.frame, self.seq = None, self.seq + 1

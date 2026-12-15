@@ -680,6 +680,14 @@ try {
   await page.waitForSelector('.ad .ad-target option', { timeout: 8000 }).catch(() => {});
   check('it opens the Android tab, the emulator chosen', (await page.locator('.ad-target').inputValue().catch(() => 'x')) === ''
         && (await page.locator('.ad-target option').first().innerText()) === 'Emulator');
+  await page.waitForSelector('.ad-profile option', { timeout: 8000 }).catch(() => {});
+  check('the tab lists the emulator\'s devices, a tablet\'s screen size too, and has the turn and GPS keys',
+        (await page.locator('.ad-profile option').allInnerTexts()).join('|') === 'Pixel 7|Small phone|Pixel Tablet|Pixel Fold|Tablet screen (same device)|Its own screen size'
+        && await page.locator('.ad-turn').count() === 1 && await page.locator('.ad-where').count() === 1);
+  await page.evaluate(() => document.querySelector('.ad-where').click());     // the dock is dimmed while the emulator is off
+  await page.waitForSelector('.dialog input[aria-label="Latitude, longitude"]', { timeout: 5000 }).catch(() => {});
+  check('the pin opens a GPS position window with places', await page.locator('.dialog select[aria-label="Places"] option').count() >= 5);
+  await page.keyboard.press('Escape');
   await page.locator('.ad-connect').click();
   // the QR way: the page shows a code, the phone (here the test, through the fake adb's mDNS) announces it, Studio pairs and connects
   const qrAnswer = page.waitForResponse(r => r.url().includes('/api/android/device') && r.request().postData()?.includes('"qr"'), { timeout: 10000 });

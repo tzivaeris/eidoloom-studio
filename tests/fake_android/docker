@@ -5,6 +5,11 @@ mounted at /work)."""
 import json, os, subprocess, sys
 here = os.path.dirname(os.path.abspath(__file__))
 state_file = (os.environ.get("FAKE_ANDROID_STATE") or os.path.join(here, "state.json")) + ".docker.json"
+import fcntl
+# one docker at a time while the state is read and written (adb, the emulator and Studio's threads run several at once,
+# and an unlocked read-change-write lost the container now and then); released before running anything
+lock = open(state_file + ".lock", "a")
+fcntl.flock(lock, fcntl.LOCK_EX)
 try:
     st = json.load(open(state_file))
 except (OSError, ValueError):
@@ -13,6 +18,8 @@ args = sys.argv[1:]
 st["log"].append(args[:3])
 def save():
     json.dump(st, open(state_file, "w"))
+    fcntl.flock(lock, fcntl.LOCK_UN)
+    lock.close()
 def done(code=0, out=""):
     save()
     sys.stdout.write(out)
@@ -44,9 +51,9 @@ if args[:1] == ["exec"]:
         sys.exit(1)                          # "cannot tell": the container is kept
     if argv[0] in ("adb", "emulator"):
         os.execv(os.path.join(here, argv[0]), [argv[0], *[a.replace("/work/", work + "/") for a in argv[1:]]])
-    if argv[0] == "pkill":
+    if argv[0] == "pkill" or (argv[:2] == ["sh", "-c"] and "pkill" in argv[2]):
         sys.exit(0)
-    if argv[:2] == ["sh", "-c"] and "studio-avd" in argv[2]:
+    if argv[:2] == ["sh", "-c"] and "/dev/kvm" in argv[2]:
         sys.exit(0 if "/dev/kvm" in " ".join(box["args"]) or not os.path.exists("/dev/kvm") else 1)
     if argv[:2] == ["sh", "-c"] and "dump packagename" in argv[2]:
         os.execv(os.path.join(here, "build-tools", "36.0.0", "aapt2"), ["aapt2", "dump", "packagename", argv[-1].replace("/work/", work + "/")])

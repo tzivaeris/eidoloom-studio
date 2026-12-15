@@ -48,6 +48,7 @@ Special cases:
   - "push it": runs git push origin main, then finishes with the command's result
   - "tap the android button": installs app.apk (crashy.apk when the message says crash), taps "Press me", finishes with the screen
   - "list the phone's packages": runs `adb shell pm list packages` (asks even with auto-run while a phone is connected)
+  - "turn and move the android app": android rotate, location (a point, then walk.gpx), device size, then the tablet profile
   - "look at the android screen": one android screen call, then finishes with its result
   - "try the android app": builds with gradle, installs app/build/outputs/apk/debug/app-debug.apk, taps "Πάτα με",
     then finishes with the screen it saw
@@ -472,6 +473,17 @@ def plan(req):
         if tools_seen < len(steps):
             return "", "Next step.", steps[tools_seen]
         return "", "Done.", ("finish", {"summary": "Screen: " + last[:600]})
+    if "turn and move the android app" in user_text.lower():
+        # rotate, a position, a route from a GPX file, a tablet's screen size, then the tablet device; every result in the summary
+        results = [str(x["content"])[:300] for x in messages[idx + 1:] if x["role"] == "tool"]
+        steps = [("android", {"action": "rotate", "orientation": "landscape", "wait_ms": 0}),
+                 ("android", {"action": "location", "lat": 40.6264, "lon": 22.9484, "wait_ms": 0}),
+                 ("android", {"action": "location", "gpx": "walk.gpx", "speed_kmh": 36, "wait_ms": 0}),
+                 ("android", {"action": "device", "size": "1600x2560", "density": 320, "wait_ms": 0}),
+                 ("android", {"action": "device", "profile": "tablet", "wait_ms": 0})]
+        if tools_seen < len(steps):
+            return "", "Next step.", steps[tools_seen]
+        return "", "Done.", ("finish", {"summary": " || ".join(results)})
     if "list the phone's packages" in user_text.lower():
         last = next((str(m.get("content", "")) for m in reversed(messages) if m["role"] == "tool"), "")
         if tools_seen == 0:

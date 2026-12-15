@@ -8418,10 +8418,25 @@ TOOLS.append({"name": "android", "description": "Run and try the Android app thi
               "Actions: install (apk: the APK's path in the project; installs and starts it), launch (package), screen, "
               "tap (x and y, or text: the words of a button or field), type (text, into the focused field; plain ASCII only), "
               "key (key: back, home, enter, tab, delete, up, down, left, right, recents), swipe (x, y, x2, y2), "
+              "rotate (orientation: portrait, landscape or turn; try that the app keeps its state when turned), "
+              "location (the emulator's GPS position: lat and lon; or route, a list of [lat, lon], or gpx, a GPX file in the project, "
+              "moving at speed_kmh, default 5), "
+              "device (profile: phone (Pixel 7), small (a small phone), tablet (Pixel Tablet) or fold (Pixel Fold), a separate emulator "
+              "device, so install the app again; or size such as 1600x2560 with density in dpi to show the same emulator as another "
+              "screen at once, reset_size to put it back), "
               "logcat (lines, filter such as 'MyTag:D *:S'), stop. "
               "When the user has chosen their own phone in the Android tab, the actions go to that phone instead: installing and "
               "launching always ask them, you see and use only the app you launched, and stop stops that app.",
-              "properties": {"action": {"type": "string", "enum": ["install", "launch", "screen", "tap", "type", "key", "swipe", "logcat", "stop"]},
+              "properties": {"action": {"type": "string", "enum": ["install", "launch", "screen", "tap", "type", "key", "swipe", "rotate", "location", "device", "logcat", "stop"]},
+                             "orientation": {"type": "string", "enum": ["portrait", "landscape", "turn"]},
+                             "lat": {"type": "number"}, "lon": {"type": "number"},
+                             "route": {"type": "array", "items": {"type": "array", "items": {"type": "number"}}, "description": "location: [[lat, lon], ...] to move along"},
+                             "gpx": {"type": "string", "description": "location: a .gpx file in the project to move along"},
+                             "speed_kmh": {"type": "number", "description": "location: speed along a route, default 5 (walking)"},
+                             "profile": {"type": "string", "enum": ["phone", "small", "tablet", "fold"]},
+                             "size": {"type": "string", "description": "device: screen size such as 1600x2560"},
+                             "density": {"type": "integer", "description": "device: dpi with size, such as 320"},
+                             "reset_size": {"type": "boolean"},
                              "apk": {"type": "string", "description": "install: path of the .apk in the project"},
                              "package": {"type": "string", "description": "launch: the app's id, such as com.example.app"},
                              "text": {"type": "string", "description": "tap: the words on what to tap; type: the text"},
@@ -9717,10 +9732,37 @@ ANDROID_PHONE_APP_ONLY = ("On the user's phone you may only look at and use the 
                           "{front} is in front now. Launch your app (action launch) first; the rest of the phone is not yours to read or touch.")
 
 
+ANDROID_ACTIONS = ("install", "launch", "screen", "tap", "type", "key", "swipe", "rotate", "location", "device", "logcat", "stop")
+ANDROID_NEW_DEVICE = ("The emulator now runs as {label}, a separate device: apps installed on the other one are not on it, "
+                      "so install the app again (action install) before trying it.")
+
+
+def android_location(run, hub, args):
+    """The emulator's GPS position: a point, a route of points or a GPX file's track moving at speed_kmh, or stop."""
+    if args.get("route") is None and not args.get("gpx"):
+        lat, lon = hub.set_location(args.get("lat"), args.get("lon"))
+        return f"The emulator's position is now {lat:.6f}, {lon:.6f}."
+    if args.get("gpx"):
+        path = resolve(run.ws, need_str(args, "gpx"))
+        if not os.path.isfile(path) or os.path.getsize(path) > 20_000_000:
+            raise ApiError(404, f"no GPX file at {args['gpx']} (at most 20 MB)")
+        with open(path, encoding="utf-8", errors="replace") as fh:
+            points = android.gpx_points(fh.read())
+    else:
+        route = args.get("route")
+        if not isinstance(route, list) or not all(isinstance(p, (list, tuple)) and len(p) == 2 for p in route):
+            raise ApiError(400, "route is a list of [latitude, longitude] points")
+        points = route
+    steps, seconds, metres = hub.start_route(points, args.get("speed_kmh") or 5)
+    return (f"The emulator's position moves along {len(points)} points ({metres / 1000:.2f} km) at {float(args.get('speed_kmh') or 5):g} km/h, "
+            f"one step a second, for about {seconds / 60:.1f} minutes; it started at {points[0][0]}, {points[0][1]}. "
+            "Look at the screen (action screen, with wait_ms) to see the app follow it; a new location stops it.")
+
+
 def tool_android(run, args):
     action = str(args.get("action") or "")
-    if action not in ("install", "launch", "screen", "tap", "type", "key", "swipe", "logcat", "stop"):
-        raise ApiError(400, "action must be install, launch, screen, tap, type, key, swipe, logcat or stop")
+    if action not in ANDROID_ACTIONS:
+        raise ApiError(400, "action must be " + ", ".join(ANDROID_ACTIONS[:-1]) + " or " + ANDROID_ACTIONS[-1])
     if not android_here(run):
         raise ApiError(400, "Android needs a folder on the Sandbox's Android image (Sandbox settings → Android), or an admin's folder "
                             "with the Sandbox off, on a machine with Tools & setup → Android apps and emulator")
@@ -9735,7 +9777,7 @@ def tool_android(run, args):
                                  (ANDROID_PHONE_NOTE if phone else ANDROID_SANDBOX_NOTE if hub.container else ANDROID_APP_NOTE), must_ask=phone)
         if decision != "accept":
             return False, "Not done", f"The user rejected android {action}." + (f" Note: {note}" if note else "")
-    if phone and action in ("screen", "tap", "type", "key", "swipe"):
+    if phone and action in ("screen", "tap", "type", "key", "swipe", "rotate"):
         try:
             front = hub.foreground()
         except android.AndroidError:
@@ -9803,6 +9845,28 @@ def tool_android(run, args):
         elif action == "swipe":
             hub.swipe(*(to_int(args.get(k), 0) for k in ("x", "y", "x2", "y2")))
             done = "Swiped."
+        elif action == "rotate":
+            turned = hub.rotate(str(args.get('orientation') or 'turn'))
+            done = f"The screen is now {turned}." if turned in android.ORIENTATIONS else f"Turning the screen: {turned}."
+        elif action == "location":
+            if phone:
+                return False, "Emulator only", "The position can be set on the emulator only; on the user's phone it is the phone's own."
+            done = android_location(run, hub, args)
+        elif action == "device":
+            if phone:
+                return False, "Emulator only", "The user's phone is the device here; the emulator's devices apply only when the emulator is chosen."
+            if args.get("size") or args.get("reset_size"):
+                hub.set_screen("" if args.get("reset_size") else str(args.get("size")), to_int(args.get("density"), 0))
+                done = (f"The screen is now {args['size']} pixels" + (f" at {args['density']} dpi" if args.get("density") else "")
+                        + " (the same emulator; reset_size puts it back)." if not args.get("reset_size") else "The screen's own size and density are back.")
+            else:
+                key = str(args.get("profile") or "")
+                if key not in android.DEVICES:
+                    raise ApiError(400, "device needs profile (" + ", ".join(android.DEVICES) + "), or size such as 1600x2560 (with density), or reset_size")
+                hub.set_device(key)
+                run.emit("status", text=f"Starting the emulator as {android.DEVICES[key][0]}…")
+                hub.ready()
+                done = ANDROID_NEW_DEVICE.format(label=android.DEVICES[key][0])
         else:
             hub.ready()
         time.sleep(to_int(args.get("wait_ms"), 800, lo=0, hi=10000) / 1000)
@@ -13202,7 +13266,7 @@ def android_device(req):
     hub, action = android_hub_for(req), req.field("action")
     if not hub.available():
         raise ApiError(409, "the Android SDK is not installed (Tools & setup → Android)")
-    if hub.container and action not in ("use", "quality"):
+    if hub.container and action not in ("use", "quality", "profile", "rotate", "location", "screen"):
         raise ApiError(400, "a sandboxed folder has its own emulator only; phones connect in an admin's folder with the Sandbox off")
     try:
         if action == "use":
@@ -13218,6 +13282,22 @@ def android_device(req):
             hub.disconnect(str(req.body.get("serial") or ""))
         elif action == "quality":             # the live view's quality: low, medium or high
             hub.set_quality(str(req.body.get("quality") or ""))
+        elif action == "profile":             # another emulator device: phone, small, tablet, fold (it restarts)
+            if hub.set_device(str(req.body.get("profile") or "")):
+                hub.start(wait=False)
+        elif action == "rotate":
+            if hub.live() != "ready":
+                raise ApiError(409, "Android is not running")
+            hub.rotate(str(req.body.get("orientation") or "turn"))
+        elif action == "screen":              # the same emulator as another screen size, or "" back
+            hub.set_screen(str(req.body.get("size") or ""), to_int(req.body.get("density"), 0))
+        elif action == "location":            # lat, lon; or route [[lat, lon]...] with speed_kmh; or stop
+            if req.body.get("stop"):
+                hub.route = None
+            elif isinstance(req.body.get("route"), list):
+                hub.start_route(req.body["route"], req.body.get("speed_kmh") or 5)
+            else:
+                hub.set_location(req.body.get("lat"), req.body.get("lon"))
         elif action == "qr":                  # a QR code the phone scans (Pair device with QR code); the page polls qr_poll
             return hub.qr_start()
         elif action == "qr_poll":
@@ -13227,7 +13307,7 @@ def android_device(req):
                 audit("android.connect", user=req.current_user["username"], address=out.get("serial", "")[:80], by="qr")
             return {**hub.status(devices=True), "qr": out}
         else:
-            raise ApiError(400, "action is use, pair, connect, disconnect, quality, qr or qr_poll")
+            raise ApiError(400, "action is use, pair, connect, disconnect, quality, profile, rotate, screen, location, qr or qr_poll")
     except android.AndroidError as e:
         raise ApiError(400, str(e))
     return hub.status(devices=True)

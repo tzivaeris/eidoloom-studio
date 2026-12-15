@@ -76,6 +76,8 @@ const P = {
   users: '<circle cx="9" cy="8" r="3.5"/><path d="M2.5 20a6.5 6.5 0 0 1 13 0"/><path d="M16 4.7a3.5 3.5 0 0 1 0 6.6"/><path d="M18.5 14.5a6.5 6.5 0 0 1 3 5.5"/>',
   user: '<circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/>',
   branch: '<circle cx="6" cy="5" r="2.5"/><circle cx="6" cy="19" r="2.5"/><circle cx="18" cy="7" r="2.5"/><path d="M6 7.5v9"/><path d="M18 9.5c0 4-6 3-12 7"/>',
+  rotate: '<path d="M3 12a9 9 0 0 1 15.5-6.2L21 8"/><path d="M21 3v5h-5"/><rect x="8" y="10" width="8" height="11" rx="1.5"/>',
+  pin: '<path d="M12 21s-7-6.2-7-11.5a7 7 0 0 1 14 0C19 14.8 12 21 12 21z"/><circle cx="12" cy="9.5" r="2.5"/>',
   camera: '<path d="M4 8h3l2-3h6l2 3h3a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V9a1 1 0 0 1 1-1z"/><circle cx="12" cy="13.5" r="3.5"/>',
   download: '<path d="M12 4v11"/><path d="m7 11 5 5 5-5"/><path d="M5 20h14"/>',
   upload: '<path d="M12 16V5"/><path d="m7 9 5-5 5 5"/><path d="M5 20h14"/>',
@@ -5713,12 +5715,49 @@ function showAndroid(t) {
       try { paint(await POST('/api/android/device', { ...mine, action: 'quality', quality: quality.value })); } catch (e) { errToast(e, 'Android'); }
     } }, ...[['low', 'Low'], ['medium', 'Medium'], ['high', 'High']].map(([v, t]) => el('option', { value: v, text: t })));
   if (mine.ws) { connect.classList.add('hidden'); target.title = "This folder's own emulator, in its sandbox"; }     // no phones in a sandbox
-  const bar = el('div', { class: 'preview-bar live-bar ad-bar' }, el('span', { class: 'live-port ad-label', html: ico('mobile', 13) }, device), target, connect, quality, typed, state, power);
+  // The emulator's device: a phone, a small phone, a tablet or a foldable (each its own device, so the emulator restarts),
+  // or the same device shown as a tablet's screen (wm size, at once).
+  const profile = el('select', { class: 'dlg-input ad-profile', 'aria-label': 'Emulator device',
+    title: 'The emulator\'s device. Another device restarts the emulator (about half a minute) and has its own apps; "Tablet screen" shows the same device at a tablet\'s size at once.',
+    onchange: async () => {
+      const v = profile.value;
+      seq = 0; img.classList.add('hidden');
+      try {
+        paint(await POST('/api/android/device', v.startsWith('size:') ? { ...mine, action: 'screen', size: v.slice(5) === 'own' ? '' : '1600x2560', density: 320 }
+                                                                        : { ...mine, action: 'profile', profile: v }));
+      } catch (e) { errToast(e, 'Android'); }
+    } });
+  const bar = el('div', { class: 'preview-bar live-bar ad-bar' }, el('span', { class: 'live-port ad-label', html: ico('mobile', 13) }, device), target, profile, connect, quality, typed, state, power);
   // The full-size screen as a PNG file (the frames shown here are half size).
   const shot = el('a', { class: 'ad-key', title: 'Save a screenshot (full size)', 'aria-label': 'Save a screenshot', html: ico('camera', 16),
     href: '/api/android/screenshot' + (mine.ws ? '?ws=' + encodeURIComponent(mine.ws) : ''), download: '' });
+  const turn = el('button', { class: 'ad-key ad-turn', title: 'Turn the screen (portrait / landscape)', 'aria-label': 'Turn the screen', html: ico('rotate', 16),
+    onclick: async () => { try { seq = 0; paint(await POST('/api/android/device', { ...mine, action: 'rotate', orientation: 'turn' })); } catch (e) { errToast(e, 'Android'); } } });
+  const where = el('button', { class: 'ad-key ad-where', title: 'Set the emulator\'s GPS position', 'aria-label': 'GPS position', html: ico('pin', 16), onclick: () => setPosition() });
   const dock = el('div', { class: 'ad-dock' }, key('undo', 'Back', 'back'), key('home', 'Home', 'home'), key('layers', 'Recent apps', 'recents'),
-    el('span', { class: 'ad-sep' }), shot);
+    el('span', { class: 'ad-sep' }), turn, where, shot);
+  // The emulator's GPS position (the emulator only): a place from the list or typed as "latitude, longitude".
+  let last = {};
+  const setPosition = () => {
+    const places = [['Θεσσαλονίκη, Λευκός Πύργος', 40.626446, 22.948426], ['Αθήνα, Σύνταγμα', 37.975534, 23.734855], ['London, Trafalgar Square', 51.508039, -0.128069],
+                    ['Paris, Notre-Dame', 48.852968, 2.349902], ['New York, Times Square', 40.758, -73.985538], ['Tokyo, Shibuya Crossing', 35.659482, 139.700554]];
+    const at = el('input', { class: 'dlg-input', placeholder: '40.626446, 22.948426', 'aria-label': 'Latitude, longitude', spellcheck: 'false',
+      value: last.location ? last.location.map(v => v.toFixed(6)).join(', ') : '' });
+    const pick = el('select', { class: 'dlg-input', 'aria-label': 'Places', onchange: () => { if (pick.value) at.value = pick.value; } },
+      el('option', { value: '', text: 'A place…' }), ...places.map(([n, la, lo]) => el('option', { value: `${la}, ${lo}`, text: n })));
+    const msg = el('div', { class: 'ad-connect-msg', text: last.moving ? 'It is moving along a route now; setting a position stops it.' : '' });
+    const go = el('button', { class: 'btn primary', text: 'Set position' });
+    const body = el('div', { class: 'ad-connect-form' },
+      el('p', { text: 'Apps on the emulator read this as the GPS position. The agent can also move it along a route or a GPX file.' }),
+      pick, at, msg, el('div', { class: 'ad-row' }, go));
+    const entry = modal('GPS position', body);
+    go.onclick = async () => {
+      const m = at.value.match(/^\s*(-?\d+(?:\.\d+)?)\s*[, ]\s*(-?\d+(?:\.\d+)?)\s*$/);
+      if (!m) { msg.textContent = 'Write latitude, longitude, such as 40.6264, 22.9484.'; return; }
+      try { paint(await POST('/api/android/device', { ...mine, action: 'location', lat: +m[1], lon: +m[2] })); closeOverlay(entry); toast('Position set'); }
+      catch (e) { msg.textContent = e.message; }
+    };
+  };
   // A phone drawn around the emulator's screen: body, rim, side keys and a camera hole; the dock of keys sits under it.
   const screen = el('div', { class: 'ad-screen' }, img, veil, el('span', { class: 'ad-cam' }));
   const phone = el('div', { class: 'ad-phone' }, el('span', { class: 'ad-side ad-power-key' }), el('span', { class: 'ad-side ad-volume' }), screen);
@@ -5816,6 +5855,16 @@ function showAndroid(t) {
   const paint = d => {
     running = d.state === 'ready';
     onPhone = d.target === 'phone';
+    last = d;
+    if (d.profiles && !profile.options.length)
+      profile.replaceChildren(...d.profiles.map(([v, label]) => el('option', { value: v, text: label })),
+        el('option', { value: 'size:tablet', text: 'Tablet screen (same device)' }), el('option', { value: 'size:own', text: 'Its own screen size' }));
+    if (d.profile && document.activeElement !== profile) profile.value = d.screen_size ? 'size:tablet' : d.profile;
+    profile.classList.toggle('hidden', onPhone || !d.profiles);
+    where.classList.toggle('hidden', onPhone);
+    where.classList.toggle('on', !!d.location);
+    where.title = d.location ? `GPS position: ${d.location.map(v => v.toFixed(5)).join(', ')}${d.moving ? ' (moving)' : ''}` : 'Set the emulator\'s GPS position';
+    phone.classList.toggle('wide', !!(d.screen && d.screen[0] > d.screen[1]));
     if (d.quality && document.activeElement !== quality) quality.value = d.quality;
     power.classList.toggle('hidden', onPhone);
     state.textContent = { ready: 'Running', booting: 'Starting…', failed: 'Did not start', off: 'Stopped' }[d.state] || d.state || '';
@@ -5825,7 +5874,7 @@ function showAndroid(t) {
     img.classList.toggle('hidden', !running || !seq);
     dock.classList.toggle('off', !running);
     if (d.device) device.textContent = d.device;
-    if (d.screen && d.screen[0] && d.screen[1]) screen.style.aspectRatio = d.screen[0] + ' / ' + d.screen[1];
+    if (d.screen && d.screen[0] && d.screen[1]) { screen.style.aspectRatio = d.screen[0] + ' / ' + d.screen[1]; screen.style.setProperty('--ad-r', d.screen[0] / d.screen[1]); }
     veil.textContent = !d.available ? 'The Android SDK is not installed here: Account & settings → Tools & setup → Android.'
       : d.state === 'failed' ? 'The emulator did not start: ' + (d.error || '')
       : d.state === 'booting' ? 'Android is starting (about half a minute)…'

@@ -2,6 +2,8 @@
 # A fake emulator: says it booted after a moment, then waits to be stopped.
 state="${FAKE_ANDROID_STATE:-$(dirname "$0")/state.json}"
 echo $$ > "$state.pid"
+# which device it was started as (-avd NAME)
+while [ $# -gt 0 ]; do [ "$1" = -avd ] && echo "$2" > "$state.avd"; shift; done
 rm -f "$state.booted"
 trap 'rm -f "$state.booted" "$state.pid"; exit 0' TERM INT
 sleep 0.5; touch "$state.booted"

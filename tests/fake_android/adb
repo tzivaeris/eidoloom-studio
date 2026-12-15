@@ -53,8 +53,30 @@ elif args[:3] == ["shell", "pm", "list"]:
         out = "package:com.android.chrome\npackage:gr.example.my_app\n"
 elif args[:2] == ["shell", "date"]:
     out = "1797330000.123456789\n"
+elif args[:4] == ["shell", "dumpsys", "window", "displays"]:
+    # the shape now: the device's own (a tablet is wide), a size override, and the rotation
+    avd = open(state_file + ".avd").read().strip() if os.path.exists(state_file + ".avd") else "studio-36"
+    w, h = (2560, 1600) if "tablet" in avd else (1080, 2400)
+    if st.get("wm_size"):
+        w, h = map(int, st["wm_size"].split("x"))
+    if int(st.get("user_rotation", 0)) % 2:
+        w, h = h, w
+    out = f"  Display: mDisplayId=0\n    init={w}x{h} 420dpi cur={w}x{h} app={w}x{h}\n"
+elif args[:3] == ["shell", "settings", "put"]:
+    st[args[4]] = args[5]
+elif args[:3] == ["shell", "settings", "get"]:
+    out = str(st.get(args[4], 0)) + "\n"
 elif args[:2] == ["shell", "wm"]:
-    out = "Physical size: 1080x2400\n"
+    if args[2:4] == ["size", "reset"]:
+        st["wm_size"] = ""
+    elif args[2:3] == ["size"] and len(args) > 3:
+        st["wm_size"] = args[3]
+    elif args[2:3] == ["density"] and len(args) > 3:
+        st["wm_density"] = args[3]
+    else:
+        out = "Physical size: 1080x2400\n"
+elif args[:3] == ["emu", "geo", "fix"]:
+    st.setdefault("geo", []).append([float(args[4]), float(args[3])]); out = "OK\n"
 elif args[:2] == ["shell", "getprop"]:
     out = "1\n" if os.path.exists(state_file + ".booted") else "\n"
 elif args[:1] == ["install"]:
