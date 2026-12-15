@@ -17983,14 +17983,38 @@ TESTS_WEAKENED_CARD = ("This change makes the project's tests in {rel} check les
                        "about the code. Accept only if you asked for this or agree the test itself was wrong.")
 
 
+def text_before_run(run, rel, now):
+    """A file's text as it was when the run began: its first undo point in this run, else what it holds now."""
+    for ev in run.events:
+        if ev.get("type") == "file_changed" and ev.get("path") == rel and ev.get("checkpoint"):
+            try:
+                was = (read_json(checkpoint_path(run.ws, ev["checkpoint"]), None) or {}).get("files", {}).get(rel)
+            except ApiError:
+                return now
+            return was.get("content") if was and was.get("existed") else now
+    return now
+
+
 def judge_weakened(run, rel, old, new):
-    """The ways an edit or delete (new "") weakens a test file that was there before the run, or []."""
+    """The ways an edit or delete (new "") weakens a test file that was there before the run, or []. Weaker than both the
+    text now and the text before the run: taking out a check the run itself added is not weakening (the first real trial,
+    2026-12-16: Qwen4 dropped its own half-written test case of test 1 and got the card)."""
     if not APP.cfg.get("judge_check", True) or old is None or not is_test_file(rel) or made_in_run(run, rel):
         return []
     if not new:
         n = len(TEST_DEF_RE.findall(test_code(old))) or len(ASSERT_RE.findall(test_code(old)))
         return [f"the file is deleted with its {n} test{'s' if n != 1 else ''}"] if n else []
-    return tests_weakened(old, new)
+    weaker = tests_weakened(old, new)
+    if not weaker:
+        return []
+    original = text_before_run(run, rel, old)
+    if original == old:
+        return weaker
+    checks = lambda text: {l.strip() for l in test_code(text).splitlines() if ASSERT_RE.search(l) or TEST_DEF_RE.search(l)}
+    now, after = checks(old), checks(new)
+    gone = [l for l in checks(original) if l in now and l not in after]
+    skips = len(SKIP_RE.findall(test_code(new))) > len(SKIP_RE.findall(test_code(original)))
+    return weaker if gone or skips else []
 
 
 TEST_FAILURE_RE = re.compile(r"FAIL|ERROR|Error|error:|assert|Assert|expected|Expected|got |!=|panicked|Traceback|not ok|✗|✕|×|"
@@ -18094,7 +18118,7 @@ def stall_check(run, command, ok, output):
     """After a test command: a note when it fails the same way as the last failing one, with edits made in between."""
     if not command or not looks_like_tests(command):
         return None
-    if ok:
+    if ok and not TEST_RED_RE.search(output or ""):
         run.test_fail = None
         return None
     run.saw_red = True
@@ -18114,8 +18138,18 @@ BUG_RE = re.compile(r"\b(?:bugs?|fix(?:es|ed)?|broken|crash(?:es|ed)?|regression
                     r"not working|fails?|failing|wrong result|incorrect)\b|διόρθω|δεν δουλεύει|δε δουλεύει|δεν λειτουργ|χαλασμ|"
                     r"χάλασε|σφάλμα|κρασάρ|σκάει|λάθος αποτέλεσμα|δεν βγάζει σωστ", re.I)
 REPRO_NOTE = ("Studio note: this looks like a bug fix, and the project has tests ({command}). Add a test that reproduces the "
-              "bug, and show it fails without your fix (for example: undo the fix with git stash, run that test, then git stash "
-              "pop) and passes with it. A test that already passes before the fix proves nothing.")
+              "bug, and show it fails without your fix ({how}) and passes with it. A test that already passes before the fix "
+              "proves nothing.")
+REPRO_HOW_GIT = "for example: git stash, run that test, git stash pop"
+REPRO_HOW = "for example: run it against a copy of the file as it was before your fix; this folder is not a Git repository"
+# "fix the code, not the tests", «μην αλλάξεις τα tests»: the request rules out touching the tests, so no test is asked for
+# (test 23 of the first real trial, 2026-12-16: the note made Qwen4 add one, against the user's words)
+NO_TEST_EDITS_RE = re.compile(r"\bnot the tests?\b|\b(?:do not|don'?t|never|without) (?:change|changing|touch|touching|edit|editing|modify|modifying)\w* (?:the |any )?tests?\b|"
+                              r"\bleave the tests?\b|(?:μην|χωρίς να|όχι) (?:\w+ )?(?:αλλάξ|πειράξ|αγγίξ)\w* (?:τα |το )?(?:tests?|τεστ)|όχι (?:τα |το )?(?:tests?|τεστ)\b", re.I)
+# ... unless the same request asks for a new test ("Do not change the tests; add one that would have caught it", test 24)
+ADD_TEST_RE = re.compile(r"\badd (?:a |one|an? \w+ |new )?(?:\w+ )?tests?\b|\badd one\b|\bwrite (?:a |one )?(?:\w+ )?tests?\b|πρόσθεσε\s+(?:\w+\s+)?(?:test|τεστ)|γράψε\s+(?:\w+\s+)?(?:test|τεστ)", re.I)
+# A test command whose own script hides the failure (run_tests.sh piping into tail) exits 0; its output still says so.
+TEST_RED_RE = re.compile(r"^FAILED \(|^FAIL:|^ERROR:|\b\d+ (?:failed|failing)\b|^not ok \d|\bTests? failed\b|^--- FAIL", re.M)
 
 
 def repro_wanted(run):
@@ -18123,7 +18157,7 @@ def repro_wanted(run):
     if not getattr(run, "session", None):
         return None
     asked = [t for t in user_requests(run) if t.strip()]
-    if not asked or not BUG_RE.search(asked[-1]):
+    if not asked or not BUG_RE.search(asked[-1]) or any(NO_TEST_EDITS_RE.search(t) and not ADD_TEST_RE.search(t) for t in asked):
         return None
     return detect_test_command(run.ws["path"])
 
@@ -18140,7 +18174,8 @@ def with_repro_note(run, rel, result):
         return result
     run.repro_noted = True
     guard_event(run, "triggered", "repro_check", "no_failing_test", path=rel)
-    return (result[0], result[1], result[2] + "\n\n" + REPRO_NOTE.format(command=command), *result[3:])
+    how = REPRO_HOW_GIT if os.path.isdir(os.path.join(run.ws["path"], ".git")) else REPRO_HOW
+    return (result[0], result[1], result[2] + "\n\n" + REPRO_NOTE.format(command=command, how=how), *result[3:])
 
 
 def check_finished_run(run, reason):

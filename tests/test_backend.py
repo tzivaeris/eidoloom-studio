@@ -9139,6 +9139,12 @@ def test_evidence(c, projects, gw_port):
     check("test commands are known after cd, with variables and piped into tail",
           sm.looks_like_tests("cd app && python3 -m pytest -q 2>&1 | tail -5") and sm.looks_like_tests("CI=1 npm test")
           and sm.looks_like_tests("bash run_tests.sh") and not sm.looks_like_tests("python3 app.py") and not sm.looks_like_tests("cat tests/x.py"))
+    no_tests = lambda t: bool(sm.NO_TEST_EDITS_RE.search(t)) and not sm.ADD_TEST_RE.search(t)
+    check("a request that rules out touching the tests asks for no new test, unless it asks for one too (real trial, tests 23 and 24)",
+          no_tests("If anything fails, fix the code, not the tests, until it all passes.") and no_tests("μην αλλάξεις τα tests")
+          and not no_tests("Do not change the tests; add one that would have caught it") and not no_tests("Find the cause and fix it"))
+    check("a test script that hides its failure behind exit 0 still counts as red", sm.TEST_RED_RE.search("..F\nFAILED (failures=1)\n")
+          and not sm.TEST_RED_RE.search("Ran 3 tests in 0.01s\n\nOK\n"))
     check("bug reports are told from other requests", sm.BUG_RE.search("The login is broken") and sm.BUG_RE.search("διόρθωσε το σφάλμα")
           and not sm.BUG_RE.search("Add a dark theme") and not sm.BUG_RE.search("Πρόσθεσε μια σελίδα"))
 
@@ -9166,8 +9172,8 @@ def test_evidence(c, projects, gw_port):
           and "Tests were red" in (done.get("summary") or "") and "a + b" in open(os.path.join(folder, "calc.py")).read(),
           [(e["type"], e.get("status"), e.get("summary") or e.get("text")) for e in events if e["type"] in ("check", "status", "done")][-8:])
     first = results(events, "write_file")[0]
-    check("the first edit of the code in a bug fix asks for a test that fails without the fix, once",
-          "Add a test that reproduces the bug" in (first.get("output") or "")
+    check("the first edit of the code in a bug fix asks for a test that fails without the fix, once, without git stash outside Git",
+          "Add a test that reproduces the bug" in (first.get("output") or "") and "not a Git repository" in (first.get("output") or "")
           and sum("reproduces the bug" in str(r.get("output") or "") for r in results(events)) == 1
           and any(e.get("case") == "no_failing_test" for e in events), first.get("output"))
 
@@ -9190,6 +9196,20 @@ def test_evidence(c, projects, gw_port):
               and sm.judge_weakened(run, "tests/test_old.py", old, "") == ["the file is deleted with its 2 tests"])
     finally:
         sm.APP = saved
+
+    # a check the run added itself and then took out again is not weakening (Qwen4 on test 1, the first real trial)
+    original = "def test_a():\n    assert f(1) == 2\n"
+    added = original + "\ndef test_b():\n    assert g() == 3\n    assert g() == 4\n"
+    run = types.SimpleNamespace(events=[], command_made=set(), ws={"path": projects})
+    saved, sm.APP = sm.APP, types.SimpleNamespace(cfg={})
+    try:
+        keep = sm.text_before_run
+        sm.text_before_run = lambda r, rel, now: original if rel == "tests/test_x.py" else keep(r, rel, now)
+        check("taking out checks the run added itself asks nothing; taking out one from before the run still does",
+              sm.judge_weakened(run, "tests/test_x.py", added, added.replace("    assert g() == 4\n", "")) == []
+              and sm.judge_weakened(run, "tests/test_x.py", added, added.replace("    assert f(1) == 2\n", "    pass\n")) != [])
+    finally:
+        sm.APP, sm.text_before_run = saved, keep
 
     # 3: done_when on the plan card, evidence asked once before the end
     folder, ws, sid = project("evidence-done")
