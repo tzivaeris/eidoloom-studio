@@ -9749,12 +9749,10 @@ def android_location(run, hub, args):
         with open(path, encoding="utf-8", errors="replace") as fh:
             points = android.gpx_points(fh.read())
     else:
-        route = args.get("route")
-        if not isinstance(route, list) or not all(isinstance(p, (list, tuple)) and len(p) == 2 for p in route):
-            raise ApiError(400, "route is a list of [latitude, longitude] points")
-        points = route
-    steps, seconds, metres = hub.start_route(points, args.get("speed_kmh") or 5)
-    return (f"The emulator's position moves along {len(points)} points ({metres / 1000:.2f} km) at {float(args.get('speed_kmh') or 5):g} km/h, "
+        points = args.get("route")
+    speed = args.get("speed_kmh") if args.get("speed_kmh") is not None else 5
+    steps, seconds, metres = hub.start_route(points, speed)
+    return (f"The emulator's position moves along {len(points)} points ({metres / 1000:.2f} km) at {android.speed_number(speed):g} km/h, "
             f"one step a second, for about {seconds / 60:.1f} minutes; it started at {points[0][0]}, {points[0][1]}. "
             "Look at the screen (action screen, with wait_ms) to see the app follow it; a new location stops it.")
 
@@ -9856,7 +9854,7 @@ def tool_android(run, args):
             if phone:
                 return False, "Emulator only", "The user's phone is the device here; the emulator's devices apply only when the emulator is chosen."
             if args.get("size") or args.get("reset_size"):
-                hub.set_screen("" if args.get("reset_size") else str(args.get("size")), to_int(args.get("density"), 0))
+                hub.set_screen("" if args.get("reset_size") else str(args.get("size")), args.get("density") or 0)
                 done = (f"The screen is now {args['size']} pixels" + (f" at {args['density']} dpi" if args.get("density") else "")
                         + " (the same emulator; reset_size puts it back)." if not args.get("reset_size") else "The screen's own size and density are back.")
             else:
@@ -13290,12 +13288,12 @@ def android_device(req):
                 raise ApiError(409, "Android is not running")
             hub.rotate(str(req.body.get("orientation") or "turn"))
         elif action == "screen":              # the same emulator as another screen size, or "" back
-            hub.set_screen(str(req.body.get("size") or ""), to_int(req.body.get("density"), 0))
+            hub.set_screen(str(req.body.get("size") or ""), req.body.get("density") or 0)
         elif action == "location":            # lat, lon; or route [[lat, lon]...] with speed_kmh; or stop
             if req.body.get("stop"):
                 hub.route = None
-            elif isinstance(req.body.get("route"), list):
-                hub.start_route(req.body["route"], req.body.get("speed_kmh") or 5)
+            elif req.body.get("route") is not None:
+                hub.start_route(req.body["route"], req.body["speed_kmh"] if req.body.get("speed_kmh") is not None else 5)
             else:
                 hub.set_location(req.body.get("lat"), req.body.get("lon"))
         elif action == "qr":                  # a QR code the phone scans (Pair device with QR code); the page polls qr_poll

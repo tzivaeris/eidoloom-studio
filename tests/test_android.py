@@ -289,6 +289,44 @@ def sandbox_tests(st, model, state, work):
     check("sandbox: the APK went in by its path in the container", "Pressed 1 times" in res["summary"] or sj.get("installed"), sj.get("installed"))
     out = st.call("POST", "/api/android/power", {"ws": ws, "action": "stop"})
     check("sandbox: stopping its emulator", out["state"] == "off", out)
+    users_apart(st, ws)
+
+
+def users_apart(st, admin_ws):
+    """Two users, each with a folder on the Android image: neither reaches the other's emulator (status, screen, input,
+    power, settings) nor the machine's own, through any route."""
+    from eidoloom_sdk import Studio as Client
+    people = {}
+    for name in ("ana", "ben"):
+        token = st.call("POST", "/api/admin/invites", {"role": "user"})["token"]
+        c = Client(st.url)
+        c.call("POST", "/api/auth/signup", {"token": token, "username": name, "password": name + " password 123"})
+        home = c.call("GET", "/api/config")["workspace_roots"][0]
+        os.makedirs(os.path.join(home, "phoneapp"), exist_ok=True)
+        ws = c.open_folder(os.path.join(home, "phoneapp"))
+        image = c.call("GET", "/api/config")["android_image"]
+        c.call("POST", "/api/workspace/sandbox", {"ws": ws, "enabled": True, "image": image, "network": "off"})
+        people[name] = (c, ws)
+    (ana, ana_ws), (ben, ben_ws) = people["ana"], people["ben"]
+    check("users: each reaches their own folder's emulator", ana.call("GET", f"/api/android/status?ws={ana_ws}")["sandboxed"] is True
+          and ben.call("GET", f"/api/android/status?ws={ben_ws}")["sandboxed"] is True)
+    tries = [("GET", f"/api/android/status?ws={ana_ws}", None), ("GET", f"/api/android/frame?ws={ana_ws}&after=0&now=1", None),
+             ("GET", f"/api/android/screenshot?ws={ana_ws}", None),
+             ("POST", "/api/android/input", {"ws": ana_ws, "events": [{"type": "tap", "x": 1, "y": 1}]}),
+             ("POST", "/api/android/power", {"ws": ana_ws, "action": "start"}),
+             ("POST", "/api/android/device", {"ws": ana_ws, "action": "location", "lat": 1, "lon": 1}),
+             ("POST", "/api/android/device", {"ws": admin_ws, "action": "rotate"}),
+             ("GET", "/api/android/status", None), ("POST", "/api/android/input", {"events": [{"type": "key", "key": "home"}]})]
+    refused = []
+    for method, path, body in tries:
+        try:
+            ben.call(method, path, body)
+            refused.append((path, "answered"))
+        except Exception as e:
+            code = str(getattr(e, "status", ""))
+            refused.append((path, code if code in ("403", "404") else "other " + code + " " + str(e)[:80]))
+    check("users: another user's emulator, an admin's folder and the machine's emulator are refused by every route",
+          all(r[1] in ("403", "404") for r in refused), refused)
 
 
 def shape_tests(st, ws, model, state, folder):
@@ -334,6 +372,30 @@ def shape_tests(st, ws, model, state, folder):
             check("route: refuses " + why, "400" in str(getattr(e, "status", "")) or "400" in str(e), e)
     out = st.call("POST", "/api/android/device", {"action": "profile", "profile": "phone"})
     time.sleep(1.5)
+    sj = json.load(open(state)); before = (sj.get("wm_size"), sj.get("wm_density"))
+    for body, why in (({"action": "screen", "size": "1600x2560", "density": 9999}, "a density out of range"),
+                      ({"action": "screen", "size": "1600x2560", "density": "lots"}, "a density that is not a number")):
+        try:
+            st.call("POST", "/api/android/device", body)
+            check("route: refuses " + why, False)
+        except Exception as e:
+            sj = json.load(open(state))
+            check("route: refuses " + why + ", and changes neither the size nor the density", ("400" in str(getattr(e, "status", "")) or "400" in str(e))
+                  and (sj.get("wm_size"), sj.get("wm_density")) == before, (e, (sj.get("wm_size"), sj.get("wm_density"))))
+    route = [[40.6264, 22.9484], [40.6274, 22.9484]]
+    for speed in ("fast", float("nan"), float("inf"), -5, True):
+        try:
+            st.call("POST", "/api/android/device", {"action": "location", "route": route, "speed_kmh": speed})
+            check(f"route: refuses the speed {speed!r}", False)
+        except Exception as e:
+            check(f"route: refuses the speed {speed!r} as a bad request", "400" in str(getattr(e, "status", "")) or "400" in str(e), e)
+    for bad, why in (([[40.6, 22.9]], "one point"), ([[40.6, 22.9], "x"], "a point that is not a pair"), ("north", "a route that is not a list"),
+                     ([[40.6, 22.9]] * 5001, "too many points"), ([[float("nan"), 22.9], [40.6, 22.9]], "a NaN latitude")):
+        try:
+            st.call("POST", "/api/android/device", {"action": "location", "route": bad, "speed_kmh": 5})
+            check("route: refuses " + why, False)
+        except Exception as e:
+            check("route: refuses " + why + " as a bad request", "400" in str(getattr(e, "status", "")) or "400" in str(e), e)
     check("route: back to the phone device", out["profile"] == "phone" and open(state + ".avd").read().strip() == "studio-36", out.get("profile"))
     check("route: and the tab draws a phone again at once, before any frame of it", out.get("screen") == [1080, 2400], out.get("screen"))
     sj = json.load(open(state)); sj["user_rotation"] = "0"; sj["wm_size"] = ""; json.dump(sj, open(state, "w"))

@@ -23,6 +23,7 @@ import socket
 import subprocess
 import threading
 import time
+import math
 import xml.etree.ElementTree as ET
 
 AVD_NAME = "studio-36"
@@ -100,12 +101,27 @@ def build_env(paths):
 
 def check_point(lat, lon):
     try:
+        if isinstance(lat, bool) or isinstance(lon, bool):
+            raise ValueError
         lat, lon = float(lat), float(lon)
     except (TypeError, ValueError):
         raise AndroidError("latitude and longitude are numbers, such as 40.6401, 22.9444")
-    if not (-90 <= lat <= 90 and -180 <= lon <= 180) or lat != lat or lon != lon:
+    if not (math.isfinite(lat) and math.isfinite(lon) and -90 <= lat <= 90 and -180 <= lon <= 180):
         raise AndroidError("latitude is -90 to 90 and longitude -180 to 180")
     return lat, lon
+
+
+def speed_number(value):
+    """A route's speed in km/h: a finite number from 0.5 to 1000 ("fast", NaN, infinity and booleans refused)."""
+    if isinstance(value, bool):
+        raise AndroidError("speed is a number of km/h from 0.5 to 1000")
+    try:
+        speed = float(value)
+    except (TypeError, ValueError):
+        raise AndroidError("speed is a number of km/h from 0.5 to 1000")
+    if not math.isfinite(speed) or not 0.5 <= speed <= 1000:
+        raise AndroidError("speed is a number of km/h from 0.5 to 1000")
+    return speed
 
 
 def gpx_points(text):
@@ -129,7 +145,6 @@ def gpx_points(text):
 
 def distance_m(a, b):
     """Metres between two points (haversine)."""
-    import math
     la1, lo1, la2, lo2 = map(math.radians, (*a, *b))
     h = math.sin((la2 - la1) / 2) ** 2 + math.cos(la1) * math.cos(la2) * math.sin((lo2 - lo1) / 2) ** 2
     return 2 * 6371000 * math.asin(min(1.0, math.sqrt(h)))
@@ -674,16 +689,19 @@ class AndroidHub:
     def set_screen(self, size="", density=0):
         """The screen's size (such as 1600x2560) and density in dpi, or "" to put both back: the same emulator shows
         apps as another screen would, at once, without a restart (Android 600 dp wide and over counts as a tablet)."""
-        self.ready()
+        # every value is checked before anything changes on the device (a bad density once left the size changed)
         if size:
-            m = SIZE_RE.match(size)
+            m = SIZE_RE.match(str(size))
             if not m or not all(320 <= int(v) <= 4000 for v in m.groups()):
                 raise AndroidError("size is width x height in pixels, such as 1600x2560, each 320 to 4000")
+        if density:
+            if isinstance(density, bool) or not isinstance(density, int) or not 120 <= density <= 640:
+                raise AndroidError("density is a whole number of dpi from 120 to 640")
+        self.ready()
+        if size:
             self.adb("shell", "wm", "size", size, timeout=15)
             if density:
-                if not 120 <= int(density) <= 640:
-                    raise AndroidError("density is 120 to 640 dpi")
-                self.adb("shell", "wm", "density", str(int(density)), timeout=15)
+                self.adb("shell", "wm", "density", str(density), timeout=15)
         else:
             self.adb("shell", "wm", "size", "reset", timeout=15)
             self.adb("shell", "wm", "density", "reset", timeout=15)
@@ -743,12 +761,13 @@ class AndroidHub:
         background; a new position or route, or stopping the emulator, ends it. Returns (steps, seconds, metres)."""
         if self.is_phone():
             raise AndroidError("the position can be set on the emulator only, not on a phone")
-        if not 2 <= len(points) <= MAX_ROUTE:
-            raise AndroidError(f"a route has 2 to {MAX_ROUTE} points")
-        if not 0.5 <= float(speed_kmh) <= 1000:
-            raise AndroidError("speed is 0.5 to 1000 km/h")
+        if not isinstance(points, (list, tuple)) or not 2 <= len(points) <= MAX_ROUTE:
+            raise AndroidError(f"a route is a list of 2 to {MAX_ROUTE} points")
+        speed = speed_number(speed_kmh)
+        if not all(isinstance(p, (list, tuple)) and len(p) == 2 for p in points):
+            raise AndroidError("each point of a route is [latitude, longitude]")
         points = [check_point(*p) for p in points]
-        steps = route_steps(points, float(speed_kmh))
+        steps = route_steps(points, speed)
         self.set_location(*steps[0])
         rid = object()
         self.route = rid
