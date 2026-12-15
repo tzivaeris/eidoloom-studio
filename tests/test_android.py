@@ -1,0 +1,287 @@
+#!/usr/bin/env python3
+"""Studio's Android parts against a fake adb and emulator (tests/fake_android): android.py, the agent's android tool
+through a private Studio and the mock gateway, and the /api/android routes. python3 tests/test_android.py"""
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import time
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.dirname(HERE)
+sys.path.insert(0, ROOT)
+import android                                    # noqa: E402
+from eidoloom_sdk import Studio                  # noqa: E402
+
+FAKE = os.path.join(HERE, "fake_android")
+passed, failed = 0, []
+
+
+def check(name, ok, detail=""):
+    global passed
+    if ok:
+        passed += 1
+    else:
+        failed.append(name)
+        print("FAIL", name, str(detail)[:400])
+
+
+def test_parsing():
+    xml = ('<hierarchy><node text="" class="a.FrameLayout" bounds="[0,0][1080,2400]">'
+           '<node text="Hello" class="android.widget.TextView" bounds="[0,10][100,50]"/>'
+           '<node text="" content-desc="Send" resource-id="app:id/send" class="android.widget.ImageButton" clickable="true" bounds="[10,20][110,120]"/>'
+           '<node text="" class="android.view.View" bounds="[0,0][5,5]"/></node></hierarchy>')
+    els = android.ui_elements(xml)
+    check("ui: only elements with words or a tap", len(els) == 2, els)
+    check("ui: bounds and id", els[1]["bounds"] == [10, 20, 110, 120] and els[1]["id"] == "send" and els[1]["clickable"], els)
+    text = android.ui_text(els)
+    check("ui text: centre to tap", "ImageButton 'Send' tap at 60,70 size 100x100" in text, text)
+    check("ui: broken XML gives nothing", android.ui_elements("<hier") == [])
+    check("ui text: an empty screen says so", "no text" in android.ui_text([]))
+    # a bar drawn after the content covers it (Android 15+ draws apps under the action bar)
+    xml = ('<hierarchy><node class="a.FrameLayout" bounds="[0,0][1080,2400]">'
+           '<node class="a.LinearLayout" bounds="[0,0][1080,1200]">'
+           '<node text="Status" class="android.widget.TextView" bounds="[0,0][1080,100]"/>'
+           '<node text="d8" class="android.widget.TextView" clickable="true" bounds="[400,100][540,240]"/>'
+           '<node text="d7" class="android.widget.TextView" clickable="true" bounds="[400,240][540,380]"/>'
+           '<node text="Tall" class="android.widget.Button" clickable="true" bounds="[0,150][300,400]"/></node>'
+           '<node resource-id="android:id/action_bar_container" class="android.widget.FrameLayout" bounds="[0,0][1080,283]">'
+           '<node resource-id="android:id/action_bar" class="android.view.ViewGroup" bounds="[0,136][1080,283]"/></node>'
+           '</node></hierarchy>')
+    els = {e["text"]: e for e in android.ui_elements(xml)}
+    check("cover: a square under the action bar is covered", els["d8"]["covered"] == "action_bar_container" and els["d8"]["tap"] is None, els["d8"])
+    check("cover: a square whose centre is free is not", not els["d7"]["covered"] and els["d7"]["tap"] == (470, 310), els["d7"])
+    check("cover: a button partly under it gets a free point", els["Tall"]["covered"] and els["Tall"]["tap"] and els["Tall"]["tap"][1] >= 283, els["Tall"])
+    text = android.ui_text(list(els.values()))
+    check("cover: the listing warns and names the bar", text.startswith("3 of these elements lie under action_bar_container") and "insets" in text
+          and "'d8' tap at 470,170, HIDDEN under action_bar_container" in text and "(centre under action_bar_container; tap " in text, text)
+    check("cover: what covers a point", android.cover_of(list(els.values()), 470, 170) == "action_bar_container" and android.cover_of(list(els.values()), 470, 310) == "")
+    check("found_sdk: a folder without the SDK is None", android.found_sdk(tempfile.mkdtemp()) is None)
+    avd = tempfile.mkdtemp()
+    os.makedirs(os.path.join(avd, android.AVD_NAME + ".avd"))
+    open(os.path.join(avd, android.AVD_NAME + ".avd", "config.ini"), "w").write("hw.device.name=pixel_7\ntarget=android-36\n")
+    check("device: named from the AVD", android.device_label(avd) == "Pixel 7 · Android 16", android.device_label(avd))
+    check("device: none without a config", android.device_label(tempfile.mkdtemp()) == "")
+    soft = android.AndroidHub("~/nowhere", tempfile.mkdtemp())
+    check("gpu: software by default", soft.gpu_args() == ["-gpu", "swiftshader_indirect"] and soft.card_env() == {})
+    pci = tempfile.mkdtemp()
+    os.makedirs(os.path.join(pci, "0000:04:00.0"))
+    open(os.path.join(pci, "0000:04:00.0", "vendor"), "w").write("0x1002\n")
+    open(os.path.join(pci, "0000:04:00.0", "device"), "w").write("0x699f\n")
+    old, android.SYS_PCI = android.SYS_PCI, pci
+    try:
+        card = android.AndroidHub("~/nowhere", tempfile.mkdtemp(), gpu="host", gpu_device="0000:04:00.0")
+        env = card.card_env()
+    finally:
+        android.SYS_PCI = old
+    check("gpu: host draws on the named card", card.gpu_args() == ["-gpu", "host"]
+          and env == {"DRI_PRIME": "pci-0000_04_00_0", "MESA_VK_DEVICE_SELECT": "1002:699f!"}, env)
+    check("gpu: host without a card leaves the choice to the drivers",
+          android.AndroidHub("~/nowhere", tempfile.mkdtemp(), gpu="host").card_env() == {})
+
+
+def test_settle():
+    """The elements and the screenshot are read again until the screen holds still, and the reply says when it never did."""
+    import types
+    import studio as sm
+    class Hub:
+        def __init__(self, frames):
+            self.frames, self.reads = list(frames), 0
+        def pixels(self):
+            self.reads += 1
+            return self.frames.pop(0) if len(self.frames) > 1 else self.frames[0]
+        def ui(self):
+            return []
+        def screenshot(self):
+            return b""
+        def crashes(self):
+            return ""
+        def foreground(self):
+            return "com.example/.Main"
+    run = types.SimpleNamespace(session=None, vision=False, emit=lambda *a, **k: None, pending_pictures=[])
+    moving = Hub([b"a", b"b", b"b", b"b"])                  # changes during the first read, then holds still
+    out = sm.android_screen(run, moving, "Tapped.")[2]
+    check("settle: a screen that stops moving is read again, without a note", moving.reads == 4 and "still changing" not in out, out)
+    never = Hub([bytes([i]) for i in range(20)])
+    out = sm.android_screen(run, never, "Tapped.")[2]
+    check("settle: a screen that never holds still is named", "still changing" in out and never.reads == 2 * sm.ANDROID_SETTLE_TRIES, out)
+
+
+def test_hub(state):
+    os.environ["FAKE_ANDROID_STATE"] = state
+    hub = android.AndroidHub("~/nowhere", tempfile.mkdtemp(), fake=FAKE)
+    check("hub: available with the fake", hub.available())
+    hub.start()
+    check("hub: boots", hub.status()["state"] == "ready", hub.status())
+    pkg = hub.install(os.path.join(FAKE, "my-app.apk"))
+    check("hub: package from aapt2", pkg == "gr.example.my_app", pkg)
+    check("hub: launch finds the launcher activity", hub.launch(pkg) == "gr.example.my_app/.MainActivity")
+    check("hub: foreground", hub.foreground() == "gr.example.my_app/.MainActivity", hub.foreground())
+    x, y = hub.find("press ME")
+    check("hub: find by words, case aside", (x, y) == (540, 361), (x, y))
+    try:
+        hub.find("nothing like this")
+        check("hub: find refuses what is not there", False)
+    except android.AndroidError as e:
+        check("hub: find refuses what is not there", "nothing on the screen" in str(e))
+    hub.tap(x, y)
+    hub.type_text("hi there")
+    hub.key("back")
+    for bad, fn in (("type refuses Greek", lambda: hub.type_text("γεια")), ("key refuses an unknown key", lambda: hub.key("warp"))):
+        try:
+            fn()
+            check(bad, False)
+        except android.AndroidError:
+            check(bad, True)
+    st = json.load(open(state))
+    check("hub: tap, text, space and key reached adb", st["taps"] == [[540, 361]] and st["typed"] == ["'hi'", "'there'"] and st["keys"] == ["62", "4"], st)
+    check("hub: screenshot is a PNG", hub.screenshot()[:4] == b"\x89PNG")
+    seq, data = hub.wait_frame(0, timeout=1)
+    check("hub: a first frame without a stream", seq >= 1 and data[:4] == b"\x89PNG", seq)
+    hub.stop()
+    check("hub: stopped", hub.status()["state"] == "off" and not hub.running(), hub.status())
+
+
+def test_studio(state):
+    os.environ["FAKE_ANDROID_STATE"] = state
+    if os.path.exists(state):
+        os.remove(state)
+    os.environ["STUDIO_ANDROID_FAKE"] = FAKE
+    work = tempfile.mkdtemp(prefix="android-test-")
+    folder = os.path.join(work, "app")
+    os.makedirs(folder)
+    for name in ("app.apk", "crashy.apk"):
+        open(os.path.join(folder, name), "wb").write(b"PK fake")
+    port = 8873
+    mock = subprocess.Popen([sys.executable, os.path.join(ROOT, "mock_gateway.py"), str(port)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    time.sleep(0.8)
+    try:
+        with Studio.private(f"http://127.0.0.1:{port}", folders=[work], data_dir=os.path.join(work, "data"),
+                            features={"android": True, "energy_log": False}) as st:
+            ws = st.open_folder(folder)
+            check("route: status", st.call("GET", "/api/android/status")["available"] is True)
+            try:
+                st.call("GET", "/api/android/screenshot")
+                check("route: no screenshot while stopped", False)
+            except Exception as e:
+                check("route: no screenshot while stopped", "409" in str(getattr(e, "status", "")) or "not running" in str(e), e)
+            models = st.models()
+            blind = next(m["name"] for m in models if not m.get("vision") and m.get("tools") is not False)
+            events = []
+            st.send(ws, "tap the android button", blind).wait(on_event=events.append)
+            first = next((e for e in events if e.get("type") == "tool_result"), {})
+            check("tool: a model that cannot see gets no android", first.get("ok") is False and "android" in json.dumps(first), first)
+            model = next(m["name"] for m in models if m.get("vision") and m.get("tools") is not False)     # a model that sees
+            events = []
+            res = st.send(ws, "tap the android button", model).wait(on_event=events.append)
+            results = [e for e in events if e.get("type") == "tool_result"]
+            check("tool: install and tap ran", [r.get("ok") for r in results[:2]] == [True, True], [(r.get("summary"), r.get("ok")) for r in results])
+            check("tool: the model reads the screen", "Button 'Press me' tap at 540,361" in res["summary"] and "Pressed 1 times" in res["summary"]
+                  and "Tapped 'press me' at 540,361" in res["summary"], res["summary"])
+            import urllib.request
+            got = urllib.request.urlopen(urllib.request.Request(st.url + "/api/android/screenshot", headers={"Cookie": st.cookie}), timeout=30)
+            check("route: a full-size screenshot to save", got.read()[:4] == b"\x89PNG" and "attachment" in (got.headers.get("Content-Disposition") or ""), dict(got.headers))
+            check("tool: the chat opens the Android tab once", sum(e.get("type") == "open_android" for e in events) == 1)
+            check("tool: a screen event per look", sum(e.get("type") == "android_view" for e in events) == 2)
+            # without auto-run, install asks and says where the app runs
+            events = []
+            res = st.send(ws, "tap the android button", model, auto_commands=False).wait(on_event=events.append)
+            cards = [e for e in events if e.get("type") == "approval"]
+            check("tool: install asks without auto-run", cards and "android install app.apk" in (cards[0].get("command") or "") and "10.0.2.2" in cards[0].get("command", ""), cards[:1])
+            check("tool: a rejected install is not done", any("rejected android install" in str(e.get("output") or e.get("text") or "") or e.get("summary") == "Not done"
+                                                            for e in events if e.get("type") == "tool_result"), [e.get("summary") for e in events if e.get("type") == "tool_result"])
+            # a crash: the result is not ok, the chat says so
+            events = []
+            res = st.send(ws, "tap the android button, it may crash", model).wait(on_event=events.append)
+            first = next(e for e in events if e.get("type") == "tool_result")
+            check("tool: a crash is not ok and shown", first.get("ok") is False and first.get("summary", "").startswith("crashed"), first)
+            check("tool: android_view says crashed", any(e.get("type") == "android_view" and e.get("crashed") for e in events))
+            # routes the tab uses
+            frame = st.call("GET", "/api/android/frame?after=0&now=1")
+            check("route: frame", frame.get("state") == "ready" and frame.get("data") and frame.get("mime") == "image/png", {k: frame.get(k) for k in ("state", "seq", "mime")})
+            st.call("POST", "/api/android/input", {"events": [{"type": "tap", "x": 10, "y": 20}, {"type": "key", "key": "home"}]})
+            sj = json.load(open(state))
+            check("route: input reaches the phone", sj["taps"][-1] == [10, 20] and sj["keys"][-1] == "3", sj)
+            for body, why in (({"events": [{"type": "fly"}]}, "unknown event"), ({"events": []}, "no events")):
+                try:
+                    st.call("POST", "/api/android/input", body)
+                    check("route: input refuses " + why, False)
+                except Exception as e:                       # StudioError 400
+                    check("route: input refuses " + why, "400" in str(getattr(e, "status", "")) or "400" in str(e), e)
+            phone_tests(st, ws, model, state)
+            out = st.call("POST", "/api/android/power", {"action": "stop"})
+            check("route: power stop", out["state"] == "off", out)
+            try:
+                st.call("POST", "/api/android/input", {"events": [{"type": "tap", "x": 1, "y": 1}]})
+                check("route: input refused while stopped", False)
+            except Exception as e:
+                check("route: input refused while stopped", "409" in str(getattr(e, "status", "")) or "409" in str(e), e)
+    finally:
+        mock.terminate()
+
+
+def phone_tests(st, ws, model, state):
+    """A real phone over Wireless debugging: pairing (the code on adb's standard input), connecting, the agent's installs
+    that always ask, and its looks and taps only while its own app is in front."""
+    address = "192.168.1.20:41543"
+    for body, why in (({"action": "pair", "address": "192.168.1.20:37099", "code": "999999"}, "a wrong code"),
+                      ({"action": "pair", "address": "nowhere", "code": "123456"}, "a bad address"),
+                      ({"action": "connect", "address": address}, "a phone not paired")):
+        try:
+            st.call("POST", "/api/android/device", body)
+            check("phone: refuses " + why, False)
+        except Exception as e:
+            check("phone: refuses " + why, "400" in str(getattr(e, "status", "")) or "400" in str(e), e)
+    st.call("POST", "/api/android/device", {"action": "pair", "address": "192.168.1.20:37099", "code": "123456"})
+    out = st.call("POST", "/api/android/device", {"action": "connect", "address": address})
+    check("phone: connecting makes it the device", out.get("target") == "phone" and out.get("serial") == address and out.get("state") == "ready"
+          and out.get("device") == "Pixel 7" and [p["serial"] for p in out.get("phones", [])] == [address], out)
+    events, cards = [], []
+
+    def answer(ev):
+        cards.append(ev)
+        return "accept"
+    st.send(ws, "tap the android button", model).wait(on_approval=answer, on_event=events.append)   # auto-run on
+    sj = json.load(open(state))
+    check("phone: install asks even with auto-run, naming the phone", len(cards) == 1 and cards[0].get("must_ask") is True
+          and "own phone" in (cards[0].get("command") or "") and "Pixel 7" in (cards[0].get("command") or ""), cards)
+    check("phone: the app went to the phone and the tap too", sj["installed_on"][-1] == address and sj["tapped_on"][-1] == address, sj)
+    results = [e for e in events if e.get("type") == "tool_result"]
+    check("phone: the screen says it is the phone", any("On screen of the phone" in str(r.get("output", "")) for r in results), [r.get("summary") for r in results])
+    events = []
+    st.send(ws, "look at the android screen", model).wait(on_approval=lambda ev: "accept", on_event=events.append)
+    first = next((e for e in events if e.get("type") == "tool_result"), {})
+    check("phone: a look with no app of this run is refused", first.get("ok") is False and first.get("summary") == "Not your app"
+          and "rest of the phone" in first.get("output", ""), first)
+    check("phone: and the guard says so", any(e.get("type") == "guard_blocked" and e.get("case") == "phone_other_app" for e in events))
+    events = []
+    st.send(ws, "tap the android button", model).wait(on_approval=lambda ev: "reject", on_event=events.append)
+    first = next((e for e in events if e.get("type") == "tool_result"), {})
+    check("phone: a refused install is not done", first.get("summary") == "Not done", first)
+    events, cards = [], []
+    st.send(ws, "list the phone's packages", model).wait(on_approval=lambda ev: (cards.append(ev), "reject")[1], on_event=events.append)
+    check("phone: an adb command asks even with auto-run while a phone is connected", len(cards) == 1 and cards[0].get("must_ask") is True
+          and "own phone" in json.dumps(cards[0]), cards)
+    out = st.call("POST", "/api/android/device", {"action": "use", "serial": ""})
+    check("phone: back to the emulator", out.get("target") == "emulator" and out.get("serial") == "emulator-5580", out)
+    out = st.call("POST", "/api/android/device", {"action": "disconnect", "serial": address})
+    check("phone: disconnected", out.get("phones") == [], out)
+    cards = []
+    st.send(ws, "list the phone's packages", model).wait(on_approval=lambda ev: (cards.append(ev), "accept")[1])
+    check("phone: with no phone connected, adb runs as before under auto-run", cards == [], cards)
+    try:
+        st.call("POST", "/api/android/device", {"action": "use", "serial": address})
+        check("phone: a phone that is gone cannot be chosen", False)
+    except Exception as e:
+        check("phone: a phone that is gone cannot be chosen", "not connected" in str(e), e)
+
+
+if __name__ == "__main__":
+    state = os.path.join(tempfile.mkdtemp(), "state.json")
+    test_parsing()
+    test_settle()
+    test_hub(state)
+    test_studio(state)
+    print(f"{passed} passed, {len(failed)} failed" + ("" if not failed else ": " + ", ".join(failed)))
+    sys.exit(1 if failed else 0)

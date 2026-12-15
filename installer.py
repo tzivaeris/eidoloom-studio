@@ -24,6 +24,7 @@ import shlex
 import shutil
 import subprocess
 import tarfile
+import zipfile
 import threading
 import time
 import urllib.error
@@ -55,6 +56,21 @@ def run_text(argv, timeout=10):
         return done.returncode, (done.stdout + done.stderr).strip()
     except (OSError, subprocess.TimeoutExpired):
         return None, ""
+
+
+def kvm_state():
+    """"ok" when this account can use /dev/kvm, "group" when only joining the kvm group is missing, "none" without KVM.
+    A seat's access list can let a desktop session in without the group, which a service after a restart may lack."""
+    if not os.path.exists("/dev/kvm"):
+        return "none"
+    try:
+        import grp
+        members = grp.getgrnam("kvm").gr_mem
+        gid = grp.getgrnam("kvm").gr_gid
+    except (KeyError, ImportError):
+        return "ok" if os.access("/dev/kvm", os.R_OK | os.W_OK) else "group"
+    me = os.environ.get("USER") or os.path.basename(HOME)
+    return "ok" if me in members or gid in os.getgroups() else "group"
 
 
 def bwrap_blocked(m):
@@ -186,7 +202,11 @@ APT_FOR = {"docker": ["docker.io"], "node": ["nodejs", "npm"], "npx": ["nodejs",
            "venv": ["python3-venv", "python3-pip"], "xz": ["xz-utils"], "fonts": ["fonts-dejavu-core"], "cc": ["build-essential"],
            "hunspell-el": ["hunspell-el"], "bwrap": ["bubblewrap"],
            "blender-libs": ["libxi6", "libxkbcommon0", "libsm6", "libgl1", "libegl1", "libxrender1", "libxxf86vm1", "libxfixes3"]}
-OPTIONAL_SUDO = {"apparmor"}   # Chromium runs without its own sandbox when this is missing
+OPTIONAL_SUDO = {"apparmor",    # Chromium runs without its own sandbox when this is missing
+                 "phone-udev"}  # only a phone on a USB cable needs it; the emulator and phones over Wi-Fi do not
+# Linux lets an account use a phone on USB only with a udev rule for its maker (2026-12-15: a phone showed
+# "no permissions" in adb until one was added by hand). Debian's and Ubuntu's package holds rules for most makers.
+PHONE_UDEV_RULES = ("/lib/udev/rules.d/51-android.rules", "/usr/lib/udev/rules.d/51-android.rules", "/etc/udev/rules.d/51-android.rules")
 GREEK_DIC = "/usr/share/hunspell/el_GR.dic"
 GREEK_SPELLING = os.path.expanduser("~/.local/opt/greek/spelling.sqlite")     # studio.py reads the same (GREEK_SPELLING)
 PLAYWRIGHT = "1.65.1"           # tests/browser/package.json pins the same
@@ -196,6 +216,17 @@ NODE_VERSION = "22.23.4"
 # Forma (github.com/wrong-nebula/sculta, GPL-3.0-or-later; the project was renamed Sculta after 0.4.6, whose files and
 # program are still named forma): a 3D modelling engine for agents, one static program run as a separate process by
 # tools/forma_mcp.py; pinned with the sha256 GitHub gives for the release file (0.4.5 on 2026-12-06, 0.4.6 on 2026-12-13)
+# Android (2026-12-13): the JDK, Google's command-line tools and Gradle, each pinned with its sha256 as downloaded that day;
+# sdkmanager then fetches the SDK's own packages and checks them itself. ANDROID_LICENSE is what Install accepts.
+ANDROID_JDK = {"version": "17.0.21.1+2", "sha256": "0b0ac5eab6db6abaec68c9913bcddb31321e5da411c45073d520d9c125e6f7b4", "size": 193630735,
+               "url": "https://github.com/adoptium/temurin17-binaries/releases/download/jdk-17.0.21.1%2B2/OpenJDK17U-jdk_x64_linux_hotspot_17.0.21.1_2.tar.gz"}
+ANDROID_TOOLS = {"version": "17093898", "sha256": "c71a5ad028f8cd0ed744b0876beb0007f93d082a7ba3e215685bb2b6420da9d3", "size": 172115615,
+                 "url": "https://dl.google.com/android/repository/commandlinetools-linux-17093898_latest.zip"}
+ANDROID_GRADLE = {"version": "9.9.4", "sha256": "b2e9488498a2495d12f499d55c9a16fc48b1961ef051d384e13276e333de9f9b", "size": 135071037,
+                  "url": "https://services.gradle.org/distributions/gradle-9.9.4-bin.zip"}
+ANDROID_PACKAGES = ["platform-tools", "emulator", "platforms;android-36", "build-tools;36.0.0", "system-images;android-36;google_apis;x86_64"]
+ANDROID_AVD = ("studio-36", "system-images;android-36;google_apis;x86_64", "pixel_7")
+ANDROID_LICENSE = "https://developer.android.com/studio/terms"
 FORMA = {"version": "0.4.6", "sha256": "28716daf052b2cbb61773b75af420fb7f5ccf04e3617fb230baa583d2966fcd4", "size": 1496696,
          "url": "https://github.com/wrong-nebula/sculta/releases/download/v0.4.6/forma-linux-x86_64-musl.tar.gz"}
 LSP_DIR = os.path.join(os.path.expanduser("~"), ".local", "opt", "lsp")
@@ -324,6 +355,13 @@ def catalog(root, data_dir):
          "servers": [{"name": "forma", "command": py, "args": [tool("forma_mcp.py")], "env": {"FORMA_ROOTS": roots},
                       "approval": "with_commands", "users": True, "timeout_s": 180,
                       "description": "Builds 3D models from short scripts with Forma, and shows them."}]},
+        {"id": "android", "group": "tools", "name": "Android apps and emulator",
+         "what": "Build Android apps (Java 17, Gradle " + ANDROID_GRADLE["version"] + ", Android 16 SDK) and run them in an Android emulator "
+                 "on this machine, shown live in the Android tab; the agent installs, taps, types and reads crashes with its android tool. "
+                 "Your own phone works too, over Wireless debugging or a USB cable (the setup script adds the rules Linux needs for phones on USB). "
+                 "Needs KVM (the processor's virtualisation turned on) and about 9 GB. Pressing Install accepts Google's Android SDK "
+                 "License Agreement (" + ANDROID_LICENSE + "). Linux x86_64.",
+         "needs": ["ffmpeg"], "sudo": ["kvm-group", "phone-udev"], "download": 2700, "disk": 9000},
         {"id": "documents", "group": "tools", "name": "Office documents and PDFs", "what": "Reading .doc, .xls, .ppt, .rtf (LibreOffice) and PDF (pdftotext) files; .docx and .xlsx need nothing.",
          "needs": ["soffice", "pdftotext"], "download": 0, "disk": 0},
         {"id": "language-servers", "group": "tools", "name": "Language servers (pyright, TypeScript)",
@@ -729,6 +767,8 @@ class Installer:
                 return False, "MCP for Blender is not installed"
             if not glob.glob(os.path.join(HOME, ".config", "blender", "*", "scripts", "addons", "blender_mcp.py")):
                 return False, "its add-on is not in Blender"
+        if iid == "android" and not os.path.exists(os.path.join(OPT, "android", "avd", ANDROID_AVD[0] + ".ini")):
+            return False, ""
         if iid == "forma" and not os.path.exists(os.path.join(OPT, "forma", FORMA["version"], "forma")):
             return False, ""
         if iid == "documents" and not (shutil.which("soffice") and shutil.which("pdftotext")):
@@ -849,6 +889,10 @@ class Installer:
             return m.get("apparmor_userns") and not os.path.exists("/etc/apparmor.d/studio-chromium")
         if step == "bwrap-userns":
             return bwrap_blocked(m)
+        if step == "kvm-group":
+            return kvm_state() == "group"
+        if step == "phone-udev":
+            return not any(os.path.exists(f) for f in PHONE_UDEV_RULES)
         if step == "playwright-deps":
             chrome = glob.glob(os.path.join(HOME, ".cache", "ms-playwright", "chromium-*", "chrome-linux*", "chrome"))
             return not chrome or "not found" in run_text(["ldd", max(chrome)])[1]
@@ -881,6 +925,16 @@ class Installer:
                       'usermod -aG docker "$ME"']
         if "gpu-groups" in extra:
             lines += ["# Lets Studio's engines use the graphics card. Restart the computer afterwards: Studio's service keeps its old groups until then.", 'usermod -aG render,video "$ME"']
+        if "kvm-group" in extra:
+            lines += ["# Lets the Android emulator use the processor's virtualisation (KVM). Restart the computer afterwards: Studio's service keeps its old groups until then.",
+                      'usermod -aG kvm "$ME"']
+        if "phone-udev" in extra:
+            lines += ["# Optional: lets adb reach your own phone on a USB cable (most makers' rules; then unplug and plug it in again)"]
+            if m.get("apt"):
+                lines += ["DEBIAN_FRONTEND=noninteractive apt-get install -y android-sdk-platform-tools-common"]
+            else:
+                lines += ["# This system has no apt: install its package of Android udev rules (often android-udev or android-tools)"]
+            lines += ['usermod -aG plugdev "$ME"', "udevadm control --reload-rules && udevadm trigger"]
         if "docker-start" in extra:
             lines += ["systemctl enable --now docker"]
         if "playwright-deps" in extra:
@@ -1047,6 +1101,76 @@ class Installer:
         if FORMA["version"] not in out:
             raise Fail("Forma does not start: " + out[-200:])
         self.log(f"   {out.strip()}")
+
+    def install_android(self, item):
+        """The JDK, Google's command-line tools and Gradle (each checked against its pinned sha256), then the SDK's packages
+        through sdkmanager (which checks its own downloads) and one emulator device, all in ~/.local/opt/android."""
+        if os.uname().machine != "x86_64":
+            raise Fail("Android is set up here only for Linux x86_64")
+        if kvm_state() == "none":
+            raise Fail("this machine has no /dev/kvm: turn on the processor's virtualisation (VT-x or AMD-V) in the firmware settings")
+        home, dl = os.path.join(OPT, "android"), os.path.join(OPT, "android", "dl")
+        sdk, jdk = os.path.join(home, "sdk"), os.path.join(home, "jdk")
+        if not os.path.exists(os.path.join(jdk, "bin", "java")):
+            archive = os.path.join(dl, "jdk17.tar.gz")
+            self.fetch(ANDROID_JDK["url"], archive, size=ANDROID_JDK["size"], sha=ANDROID_JDK["sha256"])
+            unpack = os.path.join(home, "jdk.part")
+            shutil.rmtree(unpack, ignore_errors=True)
+            os.makedirs(unpack)
+            with tarfile.open(archive) as tar:
+                tar.extractall(unpack, filter="data")
+            top = [d for d in os.listdir(unpack) if os.path.isdir(os.path.join(unpack, d))]
+            if len(top) != 1 or not os.path.exists(os.path.join(unpack, top[0], "bin", "java")):
+                raise Fail("the JDK download holds no java")
+            os.replace(os.path.join(unpack, top[0]), jdk)
+            shutil.rmtree(unpack, ignore_errors=True)
+        tools = os.path.join(sdk, "cmdline-tools", "latest")
+        if not os.path.exists(os.path.join(tools, "bin", "sdkmanager")):
+            archive = os.path.join(dl, "cmdline-tools.zip")
+            self.fetch(ANDROID_TOOLS["url"], archive, size=ANDROID_TOOLS["size"], sha=ANDROID_TOOLS["sha256"])
+            unpack = os.path.join(sdk, "cmdline-tools", "part")
+            shutil.rmtree(unpack, ignore_errors=True)
+            with zipfile.ZipFile(archive) as z:
+                z.extractall(unpack)
+            for name in glob.glob(os.path.join(unpack, "cmdline-tools", "bin", "*")):
+                os.chmod(name, 0o755)
+            shutil.rmtree(tools, ignore_errors=True)
+            os.replace(os.path.join(unpack, "cmdline-tools"), tools)
+            shutil.rmtree(unpack, ignore_errors=True)
+        gradle = os.path.join(home, "gradle-" + ANDROID_GRADLE["version"])
+        if not os.path.exists(os.path.join(gradle, "bin", "gradle")):
+            archive = os.path.join(dl, "gradle.zip")
+            self.fetch(ANDROID_GRADLE["url"], archive, size=ANDROID_GRADLE["size"], sha=ANDROID_GRADLE["sha256"])
+            with zipfile.ZipFile(archive) as z:
+                z.extractall(home)
+            os.chmod(os.path.join(gradle, "bin", "gradle"), 0o755)
+        env = {**os.environ, "JAVA_HOME": jdk, "ANDROID_SDK_ROOT": sdk, "ANDROID_HOME": sdk,
+               "ANDROID_AVD_HOME": os.path.join(home, "avd"), "ANDROID_USER_HOME": os.path.join(home, "user")}
+        os.makedirs(env["ANDROID_AVD_HOME"], exist_ok=True)
+        os.makedirs(env["ANDROID_USER_HOME"], exist_ok=True)
+        # sdkmanager is now a script over Google's Android CLI, which sends usage metrics unless told --no-metrics
+        quiet = os.path.join(env["ANDROID_USER_HOME"], "android-no-metrics")
+        with open(quiet, "w") as fh:
+            fh.write('#!/bin/sh\nexec "' + os.path.join(tools, "bin", "android") + '" --no-metrics "$@"\n')
+        os.chmod(quiet, 0o755)
+        env["ANDROID_CLI_BIN"] = quiet
+        self.log("   accepting the Android SDK License Agreement (" + ANDROID_LICENSE + "), as Install says")
+        sdkmanager = os.path.join(tools, "bin", "sdkmanager")
+        subprocess.run([sdkmanager, "--sdk_root=" + sdk, "--licenses"], input="y\n" * 20, text=True, env=env,
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=300)
+        self.log("   sdkmanager: " + ", ".join(ANDROID_PACKAGES) + " (about 2.3 GB)")
+        code, out = self.sh([sdkmanager, "--sdk_root=" + sdk, "--install", *ANDROID_PACKAGES], timeout=7200, env=env)
+        if code != 0:
+            raise Fail("sdkmanager failed: " + out[-300:])
+        name, image, device = ANDROID_AVD
+        if not os.path.exists(os.path.join(env["ANDROID_AVD_HOME"], name + ".ini")):
+            r = subprocess.run([os.path.join(tools, "bin", "avdmanager"), "create", "avd", "-n", name, "-k", image, "-d", device],
+                               input="no\n", text=True, env=env, capture_output=True, timeout=300)
+            if r.returncode != 0:
+                raise Fail("avdmanager failed: " + (r.stderr or r.stdout)[-300:])
+        code, out = self.sh([os.path.join(sdk, "emulator", "emulator"), "-accel-check"], timeout=60, env=env)
+        self.log("   " + (out.strip().splitlines() or [""])[-2:][0])
+        shutil.rmtree(dl, ignore_errors=True)
 
     def install_greek_spelling(self, item):
         self.log(f"   building {GREEK_SPELLING} from {GREEK_DIC}")

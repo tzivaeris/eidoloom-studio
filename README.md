@@ -61,7 +61,8 @@ A real run with a local Strata model, uncut, with captions added, at 1.6× speed
   on their own PC: the small `studio-helper` program connects it, and the agent's commands and terminals then run on
   that computer. See [Folders on your own computer](#folders-on-your-own-computer).
 - **Help for the agent.** Plans as checklists, questions with choices, goals it keeps working towards, scheduled tasks,
-  skills it saves and reuses, and a check after every edit that the file still parses.
+  skills it saves and reuses, a memory of your preferences across chats (each note resting on your own words), tool sets
+  per chat (a lean set for plain coding), and a check after every edit that the file still parses.
 - **Optional tools.** Web search, a browser the agent drives, pictures, video clips, voices, music, sound effects,
   Blender, Office documents, Greek checks, email and more, most installed with one button. See
   [Optional tools](#optional-tools).
@@ -222,6 +223,7 @@ picture, video, voice, music and sound engines need a graphics card; Tools & set
 | Music | [ACE-Step 1.5](https://github.com/ace-step/ACE-Step-1.5) or [HeartMuLa](https://github.com/HeartMuLa/heartlib) |
 | Sound effects | [MOSS-SoundEffect](https://huggingface.co/OpenMOSS-Team/MOSS-SoundEffect-v2.0) |
 | 3D | [Blender](https://www.blender.org), through [MCP for Blender](https://pypi.org/project/mcp-for-blender/); for objects also [Forma](https://github.com/wrong-nebula/sculta), through Studio's own tool server |
+| Android apps | Temurin JDK, Android's command-line tools, Gradle and the Android emulator (Linux with KVM); the agent builds the app and tries it in the emulator or on your own phone (USB or Wireless debugging; installs always ask), shown live in the Android tab |
 | Office documents and PDFs | [LibreOffice](https://www.libreoffice.org), run in a sandbox |
 | Greek spelling and grammar | [LanguageTool](https://languagetool.org), plus Studio's own agreement rules and glossary |
 | Email campaigns | [listmonk](https://listmonk.app), set up by hand ([its README](sandbox/mcp-listmonk/README.md)) |

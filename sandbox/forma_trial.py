@@ -170,7 +170,7 @@ def main():
         os.makedirs(os.path.join(data, "data", "model_servers"), exist_ok=True)
         shutil.copy(seen, os.path.join(data, "data", "model_servers", "seen.json"))
     cfg = json.load(open(os.path.join(ROOT, "studio.config.json")))
-    features = {"mcp": True, "skills": False, "model_servers": cfg.get("model_servers", []), "max_turns": 60, "command_timeout_s": 300}
+    features = {"mcp": True, "skills": False, "memory": False, "model_servers": cfg.get("model_servers", []), "max_turns": 60, "command_timeout_s": 300}
     results_path = os.path.join(out, "results.json")
     results = json.load(open(results_path)) if os.path.exists(results_path) else []
     done = {(r["model"], r["arm"], r["object"], r["rep"]) for r in results}

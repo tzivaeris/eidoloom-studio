@@ -89,7 +89,7 @@ def main():
     os.makedirs(work2, exist_ok=True)
     data = os.path.join(out, "studio")
     features = {"model_servers": [{"name": "qwen4-vision", "url": "http://127.0.0.1:8806", "command": "~/.local/opt/models/qwen4/serve.sh mtp vision"}],
-                "polystrata_dir": "~/Projects/Tools/PolyStrata", "local_port": 8097, "skills": False, "goal_resume": False}
+                "polystrata_dir": "~/Projects/Tools/PolyStrata", "local_port": 8097, "skills": False, "memory": False, "goal_resume": False}
     results = {"steps": [], "snaps": []}
 
     def save():

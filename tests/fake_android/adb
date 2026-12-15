@@ -1,0 +1,88 @@
+#!/usr/bin/env python3
+"""A fake adb for Studio's Android tests: one emulator whose state lives in $FAKE_ANDROID_STATE (a JSON file)."""
+import json, os, sys, base64
+state_file = os.environ.get("FAKE_ANDROID_STATE") or os.path.join(os.path.dirname(os.path.abspath(__file__)), "state.json")
+try:
+    st = json.load(open(state_file))
+except (OSError, ValueError):
+    st = {"count": 0, "installed": [], "front": "com.android.launcher/.Home", "taps": [], "typed": [], "keys": [], "crash": ""}
+args = sys.argv[1:]
+serial = ""
+if args[:1] == ["-s"]:
+    serial, args = args[1], args[2:]
+st.setdefault("phones", [])          # phones connected over Wireless debugging (host:port), paired ones in "paired"
+st.setdefault("paired", [])
+if serial and not serial.startswith("emulator-") and serial not in st["phones"]:
+    sys.stderr.write(f"adb: device '{serial}' not found\n"); sys.exit(1)
+st["serial"] = serial
+out = ""
+PNG = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==")
+def save():
+    json.dump(st, open(state_file, "w"))
+if args[:2] == ["devices", "-l"]:
+    out = "List of devices attached\n" + "".join(f"{p}\tdevice product:panther model:Pixel_7 device:panther transport_id:3\n" for p in st["phones"])
+elif args[:1] == ["pair"]:
+    code = sys.stdin.readline().strip()
+    if code != "123456":
+        sys.stderr.write("Failed: Wrong password or connection was dropped.\n"); sys.exit(1)
+    st["paired"].append(args[1].split(":")[0]); out = f"Successfully paired to {args[1]} [guid=adb-1234]\n"
+elif args[:1] == ["connect"]:
+    if args[1].split(":")[0] not in st["paired"]:
+        out = f"failed to connect to {args[1]}\n"
+    else:
+        st["phones"] = sorted(set(st["phones"] + [args[1]])); out = f"connected to {args[1]}\n"
+elif args[:1] == ["disconnect"]:
+    st["phones"] = [p for p in st["phones"] if p != args[1]]; out = f"disconnected {args[1]}\n"
+elif args[:1] == ["get-state"]:
+    out = "device\n"
+elif args[:3] == ["shell", "pm", "list"]:
+    out = "package:com.android.chrome\npackage:gr.example.my_app\n"
+elif args[:2] == ["shell", "wm"]:
+    out = "Physical size: 1080x2400\n"
+elif args[:2] == ["shell", "getprop"]:
+    out = "1\n" if os.path.exists(state_file + ".booted") else "\n"
+elif args[:1] == ["install"]:
+    st["installed"].append(args[-1]); st.setdefault("installed_on", []).append(serial); out = "Performing Streamed Install\nSuccess\n"
+elif args[:3] == ["shell", "am", "start"]:
+    st["front"] = args[-1]; st["crash"] = "FATAL EXCEPTION: main\njava.lang.RuntimeException: boom" if "crashy" in args[-1] else ""
+    out = "Starting: Intent { }\nStatus: ok\n"
+elif args[:3] == ["shell", "am", "force-stop"]:
+    pass
+elif args[:3] == ["shell", "cmd", "package"]:
+    out = "priority=0\n" + args[-1] + "/.MainActivity\n"
+elif args[:2] == ["shell", "dumpsys"]:
+    out = "  mResumedActivity: ActivityRecord{1 u0 " + st["front"] + " t1}\n"
+elif args[:3] == ["shell", "uiautomator", "dump"]:
+    out = "UI hierchary dumped\n"
+elif args[:2] == ["exec-out", "cat"]:
+    n = len(st["taps"])
+    out = ('<?xml version="1.0"?><hierarchy><node text="" class="android.widget.FrameLayout" bounds="[0,0][1080,2400]">'
+           f'<node text="Pressed {n} times" class="android.widget.TextView" clickable="false" bounds="[60,200][1020,298]"/>'
+           '<node text="Press me" resource-id="app:id/go" class="android.widget.Button" clickable="true" bounds="[60,298][1020,424]"/>'
+           '</node></hierarchy>')
+elif args[:2] == ["exec-out", "screencap"]:
+    sys.stdout.buffer.write(PNG); sys.exit(0)
+elif args[:3] == ["shell", "input", "tap"]:
+    st["taps"].append([int(args[3]), int(args[4])]); st.setdefault("tapped_on", []).append(serial)
+elif args[:3] == ["shell", "input", "text"]:
+    st["typed"].append(args[3])
+elif args[:3] == ["shell", "input", "keyevent"]:
+    st["keys"].append(args[3])
+elif args[:3] == ["shell", "input", "swipe"]:
+    st.setdefault("swipes", []).append(args[3:])
+elif args[:1] == ["logcat"]:
+    out = (st["crash"] + "\n") if "crash" in args and "-d" in args and st["crash"] else ("" if "-c" in args or "crash" in args else "12-13 04:00:00.000 I/Hello: started\n")
+    if "-c" in args:
+        st["crash"] = ""
+elif args[:2] == ["emu", "kill"]:
+    try:
+        os.kill(int(open(state_file + ".pid").read()), 15)
+    except (OSError, ValueError):
+        pass
+    out = "OK: killing emulator, bye bye\n"
+elif args[:1] == ["start-server"]:
+    pass
+else:
+    sys.stderr.write("fake adb: unknown " + " ".join(args) + "\n"); sys.exit(1)
+save()
+sys.stdout.write(out)

@@ -97,6 +97,7 @@
       <button class="act" data-view="media" title="Media: the project's sounds, music, pictures, videos and 3D models" aria-label="Media"><i data-ico="library" data-size="24"></i></button>
       <button class="act" data-view="voices" title="Voices: read text aloud, make voices" aria-label="Voices"><i data-ico="mic" data-size="24"></i></button>
       <button class="act" data-view="tasks" title="Tasks: scheduled runs and loops" aria-label="Tasks"><i data-ico="clock" data-size="24"></i><span id="tasks-badge" class="act-badge hidden"></span></button>
+      <button class="act hidden" id="act-android" title="Android: the emulator, or your phone over Wireless debugging" aria-label="Android"><i data-ico="mobile" data-size="24"></i></button>
     </nav>
 
     <aside id="sidebar">
@@ -255,6 +256,7 @@
           <input id="attach-input" type="file" multiple hidden>
           <button id="plan-chip" class="ctx-chip plan-chip" aria-pressed="false" title="Plan first: the agent looks around and proposes a plan, changing nothing until you approve it"><i data-ico="list" data-size="13"></i><span>Plan first</span></button>
           <button id="goal-chip" class="ctx-chip goal-chip" aria-pressed="false" aria-haspopup="dialog" title="Goal: the agent keeps working in rounds until what you describe is true"><i data-ico="flag" data-size="13"></i><span>Goal</span></button>
+          <button id="tools-chip" class="ctx-chip tools-chip" aria-haspopup="menu" title="Which tools the agent has in this chat"><i data-ico="plug" data-size="13"></i><span>Tools: All</span></button>
           <button id="effort-chip" class="ctx-chip effort-chip hidden" aria-haspopup="menu" title="How hard Codex thinks in this chat"><i data-ico="gauge" data-size="13"></i><span>Effort</span></button>
         </div>
         <div id="goal-bar" class="goal-bar hidden" role="status" aria-label="The chat's goal"></div>

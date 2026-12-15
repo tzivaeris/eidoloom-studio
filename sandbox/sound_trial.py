@@ -42,7 +42,7 @@ def main():
     servers = [dict(s, enabled=True, approval="with_commands") for s in mine["servers"] if s["name"] in wanted]
     json.dump({"servers": servers}, open(os.path.join(data, "data", "mcp.json"), "w"), indent=1)
     cfg = json.load(open(os.path.join(ROOT, "studio.config.json")))
-    features = {"mcp": True, "skills": False, "max_turns": 150, "command_timeout_s": 300, "model_servers": cfg.get("model_servers", [])}
+    features = {"mcp": True, "skills": False, "memory": False, "max_turns": 150, "command_timeout_s": 300, "model_servers": cfg.get("model_servers", [])}
     events, started = [], time.time()
     with eidoloom_sdk.Studio.private(cfg.get("gateway", "http://127.0.0.1:8787"), folders=[work], data_dir=data, features=features) as studio:
         ws = studio.open_folder(work)

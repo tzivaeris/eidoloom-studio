@@ -76,6 +76,7 @@ const P = {
   users: '<circle cx="9" cy="8" r="3.5"/><path d="M2.5 20a6.5 6.5 0 0 1 13 0"/><path d="M16 4.7a3.5 3.5 0 0 1 0 6.6"/><path d="M18.5 14.5a6.5 6.5 0 0 1 3 5.5"/>',
   user: '<circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/>',
   branch: '<circle cx="6" cy="5" r="2.5"/><circle cx="6" cy="19" r="2.5"/><circle cx="18" cy="7" r="2.5"/><path d="M6 7.5v9"/><path d="M18 9.5c0 4-6 3-12 7"/>',
+  camera: '<path d="M4 8h3l2-3h6l2 3h3a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V9a1 1 0 0 1 1-1z"/><circle cx="12" cy="13.5" r="3.5"/>',
   download: '<path d="M12 4v11"/><path d="m7 11 5 5 5-5"/><path d="M5 20h14"/>',
   upload: '<path d="M12 16V5"/><path d="m7 9 5-5 5 5"/><path d="M5 20h14"/>',
   theme: '<circle cx="12" cy="12" r="9"/><path d="M12 3a9 9 0 0 1 0 18z" fill="currentColor"/>',
@@ -101,6 +102,7 @@ const P = {
   gift: '<rect x="3" y="8" width="18" height="13" rx="1"/><path d="M12 8v13M3 12h18M12 8S10 3 7.5 4.5 9 8 12 8zm0 0s2-5 4.5-3.5S15 8 12 8z"/>',
   pc: '<rect x="3" y="4" width="18" height="12" rx="1.5"/><path d="M8 20h8M12 16v4"/>',
   mobile: '<rect x="7" y="2.5" width="10" height="19" rx="2"/><path d="M11 18.5h2"/>',
+  home: '<path d="M4 11.5 12 4l8 7.5"/><path d="M6.5 9.5V20h11V9.5"/>',
   send: '<path d="M21 3 10.5 13.5"/><path d="M21 3l-6.5 18-4-7.5L3 9.5z"/>',
   bell: '<path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.9 1.9 0 0 0 3.4 0"/>',
   'chevron-down': '<path d="m6 9 6 6 6-6"/>',
@@ -954,7 +956,7 @@ function avatar(name, size = 34) {
 }
 const dateText = t => t ? new Date(t * 1000).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' }) : '—';
 const ACCOUNT_SECTIONS = [
-  ['profile', 'Profile & security', 'user', () => true], ['computers', 'My computers', 'pc', () => true], ['preferences', 'Preferences', 'gear', () => true], ['models', 'Models', 'brain', () => true], ['greek', 'Greek', 'book', () => true], ['codex', 'Codex', 'plug', () => isAdmin() && !!S.config?.codex],
+  ['profile', 'Profile & security', 'user', () => true], ['computers', 'My computers', 'pc', () => true], ['preferences', 'Preferences', 'gear', () => true], ['memory', 'Memory', 'brain', () => true], ['models', 'Models', 'brain', () => true], ['greek', 'Greek', 'book', () => true], ['codex', 'Codex', 'plug', () => isAdmin() && !!S.config?.codex],
   ['users', 'Users', 'users', isAdmin], ['servers', 'Tool servers', 'plug', isAdmin], ['card', 'Graphics card', 'gauge', mayCard], ['backups', 'Backups', 'download', isAdmin], ['setup', 'Tools & setup', 'box', isAdmin], ['updates', 'Updates', 'refresh', () => isAdmin() && S.config?.updates !== false]];
 function openAccount(section = 'profile') {
   const nav = el('nav', { class: 'ac-nav', 'aria-label': 'Account sections' }), pane = el('div', { class: 'ac-pane' });
@@ -965,7 +967,7 @@ function openAccount(section = 'profile') {
     el('div', { class: 'ac-body' }, nav, pane));
   const entry = openOverlay(dlg, { center: true });
   close.onclick = () => closeOverlay(entry);
-  const panes = { profile: paneProfile, computers: box => paneComputers(box, entry), preferences: panePreferences, models: paneModels, greek: paneGreek, codex: paneCodex, users: paneUsers, servers: paneServers, card: paneCard, backups: paneBackups, setup: paneSetup, updates: paneUpdates };
+  const panes = { profile: paneProfile, computers: box => paneComputers(box, entry), preferences: panePreferences, memory: paneMemory, models: paneModels, greek: paneGreek, codex: paneCodex, users: paneUsers, servers: paneServers, card: paneCard, backups: paneBackups, setup: paneSetup, updates: paneUpdates };
   const show = key => {
     lsSet('studio.accountSection', key);
     nav.querySelectorAll('button').forEach(b => b.classList.toggle('on', b.dataset.section === key));
@@ -1031,6 +1033,58 @@ async function paneComputers(box, entry) {
   box.replaceChildren(acHead('My computers', 'Folders on your own Windows or Linux computer, worked on here while their commands run there.'), el('div', { class: 'ac-card' }, list));
   await computersList(list, async path => { const r = await POST('/api/workspace/open', { path }); closeOverlay(entry); await setWorkspace(r.workspace); }, h => { closeOverlay(entry); connectComputer(h); });
   if (!list.childElementCount) list.replaceChildren(el('div', { class: 'dir-note', text: 'An admin has not allowed you to connect your own computer. Ask one to turn on "Own computer" for your account.' }));
+}
+/* Memory: notes about the person the agent keeps between chats (remember / forget), each resting on their own words. */
+const MEM = { box: null };
+async function paneMemory(box) {
+  MEM.box = box;
+  const d = await GET('/api/memory');
+  const add = el('textarea', { class: 'dlg-input', rows: 2, maxlength: '300', placeholder: 'Something the agent should know in every chat, e.g. "Reply in plain Greek"' });
+  const addBtn = el('button', { class: 'btn sm primary', onclick: async () => {
+    if (!add.value.trim()) return;
+    try { await POST('/api/memory/save', { text: add.value }); toast('Note added', 'success', 1500); paneMemory(box); } catch (e) { errToast(e, 'Could not add the note'); }
+  } }, 'Add');
+  const row = n => {
+    const text = el('div', { class: 'mem-text', text: n.text });
+    const where = n.by === 'agent'
+      ? `Kept from your words «${n.because}»${n.folder ? ' in ' + n.folder : ''} · ${dateText(n.updated)}`
+      : `Written by you · ${dateText(n.updated)}`;
+    const edit = el('button', { class: 'btn sm', onclick: () => {
+      const input = el('textarea', { class: 'dlg-input', rows: 2, maxlength: '300' }); input.value = n.text;
+      const save = el('button', { class: 'btn sm primary', onclick: async () => {
+        try { await POST('/api/memory/save', { id: n.id, text: input.value }); paneMemory(box); } catch (e) { errToast(e, 'Could not save the note'); }
+      } }, 'Save');
+      text.replaceChildren(input, el('div', { class: 'ac-inline' }, save, el('button', { class: 'btn sm', onclick: () => paneMemory(box) }, 'Cancel')));
+      input.focus();
+    } }, 'Edit');
+    const del = el('button', { class: 'btn sm', onclick: async () => {
+      try { await POST('/api/memory/delete', { id: n.id }); paneMemory(box); } catch (e) { errToast(e, 'Could not delete the note'); }
+    } }, 'Delete');
+    return el('div', { class: 'ac-row mem-row', 'data-note': n.id }, el('span', { html: ico('brain', 15) }),
+      el('div', { class: 'grow' }, text, el('small', { class: 'muted', text: where })), edit, del);
+  };
+  let armed = false;
+  const all = d.notes.length ? el('button', { class: 'btn sm', onclick: async e => {
+    if (!armed) { armed = true; e.target.textContent = 'Click again to forget all'; setTimeout(() => { armed = false; e.target.textContent = 'Forget all'; }, 4000); return; }
+    try { await POST('/api/memory/delete', { all: true }); toast('All notes forgotten', 'success', 1500); paneMemory(box); } catch (err) { errToast(err); }
+  } }, 'Forget all') : null;
+  box.replaceChildren(acHead('Memory', 'What the agent knows about you in every chat and project. It keeps a note only from your own words, and you can change or remove any of them.', all),
+    d.on ? null : el('div', { class: 'ac-card' }, el('small', { class: 'warn-text', text: 'Memory is turned off in this Studio (config "memory"): the agent neither reads nor keeps notes.' })),
+    el('div', { class: 'ac-card' }, el('div', { class: 'dlg-sub', text: `Notes (${d.notes.length})` }),
+      d.notes.length ? el('div', { class: 'ac-list mem-list' }, d.notes.map(row)) : el('div', { class: 'dir-note', text: 'No notes yet. Tell the agent something to remember, or add one here.' })),
+    el('div', { class: 'ac-card' }, el('div', { class: 'dlg-sub', text: 'Add a note' }), add, el('div', { class: 'account-actions' }, addBtn)));
+}
+function memoryCard(d, forgot) {
+  const n = d.note || {};
+  const forget = forgot ? null : el('button', { class: 'link-btn card-link', text: 'Forget it', onclick: async e => {
+    try { await POST('/api/memory/delete', { id: n.id }); e.target.replaceWith(el('span', { class: 'muted', text: 'Forgotten' })); } catch (err) { errToast(err, 'Could not forget it'); }
+  } });
+  const open = el('button', { class: 'link-btn card-link', text: 'Open Memory', onclick: () => openAccount('memory') });
+  return el('div', { class: 'm-skill m-memory' + (forgot ? ' gone' : '') },
+    el('div', { class: 'skill-head' }, el('span', { html: ico('brain', 14) }), el('span', { class: 'skill-title', text: forgot ? 'Note removed from memory' : d.replaced ? 'Note in memory updated' : 'Kept in memory' })),
+    el('div', { class: 'skill-name', text: n.text || '' }),
+    n.because && !forgot ? el('div', { class: 'skill-desc', text: `From your words: «${n.because}»` }) : null,
+    el('div', { class: 'skill-acts' }, forget, open));
 }
 function panePreferences(box) {
   const themes = el('div', { class: 'ac-themes' }, Object.entries(THEMES).map(([name, t]) => el('button', { class: 'ac-theme' + (name === currentTheme() ? ' on' : ''), 'data-theme-name': name, onclick: () => { applyTheme(name); panePreferences(box); } },
@@ -1390,6 +1444,59 @@ $('#effort-chip').onclick = e => {
   };
   const items = offer.list.map(x => ({ label: (A.effort === x.value ? '✓ ' : '') + (EFFORT_NAMES[x.value] || x.value) + (x.value === offer.def ? ' (default)' : ''), title: x.description, run: () => pick(x.value) }));
   showContextMenu(r.left, r.top - 8 - 32 * (items.length + 2), [...items, '-', { label: (!A.effort ? '✓ ' : '') + 'The model\'s default', run: () => pick('') }]);
+};
+/* A chat's tool set (/tools, the Tools chip; session.tool_set): every tool the machine offers, Lean (only files,
+   search and commands, as in a benchmark), or chosen tools and tool servers turned off. A run keeps the set it began with. */
+const TOOL_SET_WORDS = { full: 'All', lean: 'Lean' };
+function toolSetName(ts) { ts = ts || { set: 'full' }; return ts.set === 'custom' ? `${(ts.off || []).length} off` : TOOL_SET_WORDS[ts.set] || 'All'; }
+function toolsChip() {
+  const chip = $('#tools-chip'); if (!chip) return;
+  const ts = A.toolSet || { set: 'full', off: [] };
+  chip.querySelector('span').textContent = 'Tools: ' + toolSetName(ts);
+  chip.classList.toggle('on', ts.set !== 'full');
+  chip.title = ts.set === 'lean' ? 'Lean: only reading, searching, editing files and running commands; no tool servers. Click to change.'
+    : ts.set === 'custom' ? `Turned off in this chat: ${(ts.off || []).join(', ')}. Click to change.` : 'Every tool this machine offers. Click for Lean or to choose.';
+}
+async function setToolSet(ts, quiet) {
+  if (!S.ws) { toast('Open a folder first', 'warn'); return false; }
+  try {
+    await ensureSession('New chat');
+    const r = await POST('/api/agent/session/settings', { ws: S.ws.id, id: A.session, tool_set: ts });
+    A.toolSet = r.tool_set; toolsChip();
+    if (!quiet) toast(`Tools: ${toolSetName(A.toolSet)}` + (A.running ? ', from your next message' : ''), 'success', 2500);
+    return true;
+  } catch (err) { errToast(err, 'Could not change the tools'); return false; }
+}
+async function chooseTools() {
+  if (!S.ws) { toast('Open a folder first', 'warn'); return; }
+  let list;
+  try { list = await GET('/api/agent/tools', { ws: S.ws.id }); } catch (err) { errToast(err, 'Could not read the tools'); return; }
+  const ts = A.toolSet || { set: 'full', off: [] };
+  const off = new Set(ts.set === 'lean' ? [...list.studio.map(t => t.name), ...list.servers.map(t => t.name), 'user_tools'] : ts.off || []);
+  const boxes = [];
+  const row = (name, label, hint) => {
+    const box = el('input', { type: 'checkbox' }); box.checked = !off.has(name); box.dataset.name = name; boxes.push(box);
+    return el('label', { class: 'ts-row', title: hint || '' }, box, el('span', { text: label }), hint ? el('small', { text: hint }) : null);
+  };
+  const body = el('div', { class: 'ts-pick' },
+    el('p', { class: 'ts-core', text: 'Always on: ' + list.core.join(', ') + '.' }),
+    el('div', { class: 'ts-group', text: 'Studio' }), ...list.studio.map(t => row(t.name, t.label, t.description)),
+    list.servers.length ? el('div', { class: 'ts-group', text: 'Tool servers' }) : null,
+    ...list.servers.map(t => row(t.name, t.label, t.state === 'ready' ? '' : t.state)),
+    list.user_tools ? row('user_tools', 'Your own tools') : null);
+  const all = (v) => boxes.forEach(b => { b.checked = v; });
+  body.prepend(el('div', { class: 'ts-quick' }, el('button', { class: 'btn sm', onclick: () => all(true) }, 'All on'), el('button', { class: 'btn sm', onclick: () => all(false) }, 'All off')));
+  const ok = await dialog({ title: 'Tools in this chat', body, small: false, buttons: [{ label: 'Cancel', value: false }, { label: 'Save', value: true, kind: 'primary' }] });
+  if (ok !== true) return;
+  const chosen = boxes.filter(b => !b.checked).map(b => b.dataset.name);
+  await setToolSet(chosen.length ? { set: 'custom', off: chosen } : { set: 'full', off: [] });
+}
+$('#tools-chip').onclick = e => {
+  const r = e.currentTarget.getBoundingClientRect(), set = (A.toolSet || {}).set || 'full';
+  showContextMenu(r.left, r.top - 8 - 32 * 4, [
+    { label: (set === 'full' ? '✓ ' : '') + 'All tools', run: () => setToolSet({ set: 'full', off: [] }) },
+    { label: (set === 'lean' ? '✓ ' : '') + 'Lean: files, search and commands', run: () => setToolSet({ set: 'lean', off: [] }) },
+    '-', { label: (set === 'custom' ? '✓ ' : '') + 'Choose…', run: chooseTools }]);
 };
 /* ------------------------------------------------------------------ Codex usage; the Codex, Greek and Models panes of Account & settings */
 /* Codex usage (admins with Codex on): the ChatGPT plan's short window (5 hours) and the week, as bars in a status-bar
@@ -2742,7 +2849,8 @@ function showView(name) {
   lsSet('studio.view', name);
   if (name === 'search') { const q = $('#search-q'); q.focus(); q.select(); }
 }
-$$('.act').forEach(b => b.onclick = () => showView(b.dataset.view));
+$$('.act').forEach(b => b.onclick = () => b.dataset.view ? showView(b.dataset.view) : null);
+$('#act-android').onclick = () => openAndroidTab();
 
 /* ---------------------------------------------------------------- skills */
 const skillKind = kind => (kind ? kind[0].toUpperCase() + kind.slice(1) : 'Other') + ' skill';
@@ -5481,6 +5589,7 @@ async function activateTab(t) {
   } else if (t.kind === 'diff') showDiff(t);
   else if (t.kind === 'live') showLive(t);
   else if (t.kind === 'browser') showBrowser(t);
+  else if (t.kind === 'android') showAndroid(t);
   else if (t.kind === 'image') showImage(t);
   else if (t.kind === 'comfy') showComfy(t);
   else if (t.kind === 'trace') showTrace(t);
@@ -5558,6 +5667,134 @@ function showLive(t) {
   const reload = el('button', { class: 'icon-btn sm', title: 'Reload', 'aria-label': 'Reload', html: ico('refresh', 14), onclick: () => { frame.src = t.url + t.at.slice(1); } });
   const away = el('button', { class: 'icon-btn sm', title: 'Open in a new window', 'aria-label': 'Open in a new window', html: ico('detach', 14), onclick: () => window.open(t.url + t.at.slice(1), '_blank', 'noopener') });
   pane.replaceChildren(el('div', { class: 'preview-bar live-bar' }, el('span', { class: 'live-port', html: ico('globe', 13) + ` localhost:${t.port}` }), addr, reload, away), frame);
+}
+/* ---- Android: the emulator on Studio's machine (android.py), its screen live by long polling (/api/android/frame).
+   A click is a tap, a drag a swipe, keys go by the buttons and the text box; the agent's android tool uses the same phone. */
+function openAndroidTab(quiet = false) {
+  if (!quiet) showSection('editor');
+  let t = S.tabs.find(x => x.kind === 'android');
+  if (!t) { t = { id: E.nextId++, kind: 'android', path: 'android:emulator' }; S.tabs.push(t); }
+  if (quiet && S.active && S.active.kind === 'file' && S.active.dirty) { renderTabs(); return; }
+  activateTab(t);
+}
+function showAndroid(t) {
+  const pane = $('#pane-preview');
+  showPane('preview');
+  t.closed = false;
+  const img = el('img', { class: 'ad-img', alt: 'The Android emulator', draggable: 'false' });
+  const veil = el('div', { class: 'ad-veil' });
+  const state = el('span', { class: 'bv-state' });
+  const power = el('button', { class: 'btn sm primary ad-power', text: 'Start' });
+  const device = el('span', { class: 'ad-device-name', text: 'Android' });
+  const key = (icon, title, k) => el('button', { class: 'ad-key', title, 'aria-label': title, html: ico(icon, 16), onclick: () => send([{ type: 'key', key: k }]) });
+  const typed = el('input', { class: 'live-addr ad-type', spellcheck: 'false', placeholder: 'Type into the app, Enter to send', 'aria-label': 'Text to type',
+    onkeydown: e => { if (e.key === 'Enter' && typed.value) { send([{ type: 'text', text: typed.value }]); typed.value = ''; } } });
+  // Which device: the emulator, or a phone connected over Wireless debugging (Connect phone pairs and connects one).
+  const target = el('select', { class: 'dlg-input ad-target', 'aria-label': 'Android device', title: 'The device the agent and this tab use',
+    onchange: () => useDevice(target.value) });
+  const connect = el('button', { class: 'btn sm ad-connect', title: 'Connect your phone over Wireless debugging', onclick: () => connectPhone() },
+    el('span', { html: ico('plus', 13) }), el('span', { class: 'ad-long', text: ' Phone' }));
+  const bar = el('div', { class: 'preview-bar live-bar ad-bar' }, el('span', { class: 'live-port ad-label', html: ico('mobile', 13) }, device), target, connect, typed, state, power);
+  // The full-size screen as a PNG file (the frames shown here are half size).
+  const shot = el('a', { class: 'ad-key', title: 'Save a screenshot (full size)', 'aria-label': 'Save a screenshot', html: ico('camera', 16),
+    href: '/api/android/screenshot', download: '' });
+  const dock = el('div', { class: 'ad-dock' }, key('undo', 'Back', 'back'), key('home', 'Home', 'home'), key('layers', 'Recent apps', 'recents'),
+    el('span', { class: 'ad-sep' }), shot);
+  // A phone drawn around the emulator's screen: body, rim, side keys and a camera hole; the dock of keys sits under it.
+  const screen = el('div', { class: 'ad-screen' }, img, veil, el('span', { class: 'ad-cam' }));
+  const phone = el('div', { class: 'ad-phone' }, el('span', { class: 'ad-side ad-power-key' }), el('span', { class: 'ad-side ad-volume' }), screen);
+  pane.replaceChildren(el('div', { class: 'ad' }, bar, el('div', { class: 'ad-stage' }, el('div', { class: 'ad-device' }, phone, dock))));
+  let seq = 0, scale = 2, alive = true, running = false, onPhone = false;
+  const devices = d => {
+    const opts = [['', 'Emulator'], ...(d.phones || []).filter(p => p.state === 'device').map(p => [p.serial, (p.model || 'Phone') + ' · ' + p.serial])];
+    target.replaceChildren(...opts.map(([v, label]) => el('option', { value: v, text: label })));
+    target.value = d.target === 'phone' ? d.serial : '';
+  };
+  const refreshDevices = async () => { try { devices(await GET('/api/android/status')); } catch { /* the frame loop shows errors */ } };
+  const useDevice = async serial => {
+    seq = 0; img.classList.add('hidden');
+    try { const d = await POST('/api/android/device', { action: 'use', serial }); devices(d); paint(d); } catch (e) { errToast(e, 'Android'); refreshDevices(); }
+  };
+  // Pairing: Developer options → Wireless debugging → Pair device with pairing code gives an address and a 6-digit code;
+  // then the address on the Wireless debugging screen itself (another port) connects. The code goes to adb, not into a log.
+  const connectPhone = () => {
+    const pairAt = el('input', { class: 'dlg-input', placeholder: '192.168.1.20:37099', 'aria-label': 'Pairing address', spellcheck: 'false' });
+    const code = el('input', { class: 'dlg-input', placeholder: '123456', inputmode: 'numeric', maxlength: '6', 'aria-label': 'Pairing code', autocomplete: 'off' });
+    const at = el('input', { class: 'dlg-input', placeholder: '192.168.1.20:41543', 'aria-label': 'Phone address', spellcheck: 'false' });
+    const msg = el('div', { class: 'ad-connect-msg' });
+    const go = el('button', { class: 'btn primary', text: 'Connect' });
+    const body = el('div', { class: 'ad-connect-form' },
+      el('p', { text: 'On the phone (Android 11 or newer, on the same network as this server): Settings → Developer options → Wireless debugging → on.' }),
+      el('label', { text: '1. Pair device with pairing code: the address and the code it shows' }), el('div', { class: 'ad-row' }, pairAt, code),
+      el('small', { text: 'Pairing is needed once per phone; leave these empty for a phone paired before.' }),
+      el('label', { text: '2. IP address & port, on the Wireless debugging screen itself' }), at,
+      el('small', { text: 'The agent installs apps on the phone only after you agree each time, and looks at or taps only the app it launched.' }),
+      msg, el('div', { class: 'ad-row' }, go));
+    const entry = modal('Connect a phone', body);
+    go.onclick = async () => {
+      go.disabled = true; msg.textContent = '';
+      try {
+        if (pairAt.value.trim() || code.value.trim()) {
+          msg.textContent = 'Pairing…';
+          await POST('/api/android/device', { action: 'pair', address: pairAt.value.trim(), code: code.value.trim() });
+          code.value = '';
+        }
+        msg.textContent = 'Connecting…';
+        const d = await POST('/api/android/device', { action: 'connect', address: at.value.trim() || pairAt.value.trim().replace(/:\d+$/, '') });
+        devices(d); seq = 0; paint(d);
+        closeOverlay(entry); toast('Connected to ' + (d.device || 'the phone'));
+      } catch (e) { msg.textContent = e.message; }
+      go.disabled = false;
+    };
+  };
+  const send = async events => {
+    try { await POST('/api/android/input', { events }); } catch (e) { errToast(e, 'Android'); }
+  };
+  const paint = d => {
+    running = d.state === 'ready';
+    onPhone = d.target === 'phone';
+    power.classList.toggle('hidden', onPhone);
+    state.textContent = { ready: 'Running', booting: 'Starting…', failed: 'Did not start', off: 'Stopped' }[d.state] || d.state || '';
+    state.className = 'bv-state ' + (d.state === 'booting' ? 'busy' : d.state === 'failed' ? 'bad' : '');
+    power.textContent = d.state === 'off' || d.state === 'failed' ? 'Start' : 'Stop';
+    power.classList.toggle('primary', power.textContent === 'Start');
+    img.classList.toggle('hidden', !running || !seq);
+    dock.classList.toggle('off', !running);
+    if (d.device) device.textContent = d.device;
+    if (d.screen && d.screen[0] && d.screen[1]) screen.style.aspectRatio = d.screen[0] + ' / ' + d.screen[1];
+    veil.textContent = !d.available ? 'The Android SDK is not installed here: Account & settings → Tools & setup → Android.'
+      : d.state === 'failed' ? 'The emulator did not start: ' + (d.error || '')
+      : d.state === 'booting' ? 'Android is starting (about half a minute)…'
+      : onPhone && d.state !== 'ready' ? 'The phone is not connected. Turn Wireless debugging on and press + Phone, or choose the emulator.'
+      : d.state === 'off' ? 'The emulator is stopped. Press Start, or ask the agent to build and run the app.' : '';
+    if (d.data) { img.src = `data:${d.mime || 'image/jpeg'};base64,` + d.data; scale = d.scale || scale; }
+  };
+  power.onclick = async () => {
+    try { paint(await POST('/api/android/power', { action: power.textContent === 'Start' ? 'start' : 'stop' })); } catch (e) { errToast(e, 'Android'); }
+  };
+  refreshDevices();
+  (async () => {
+    while (alive && !t.closed && S.active === t && pane.contains(img)) {
+      try {
+        const d = await GET('/api/android/frame', { after: seq });
+        if (d.seq > seq) seq = d.seq;
+        paint(d);
+        if (d.state !== 'ready') await sleep(1500);
+      } catch (e) { veil.textContent = e.message; await sleep(3000); }
+    }
+  })();
+  // device pixels: the frame's pixels times the scale the server gives (the stream is 540 wide, the phone 1080)
+  const at = e => { const r = img.getBoundingClientRect(); return { x: Math.round((e.clientX - r.left) / r.width * img.naturalWidth * scale), y: Math.round((e.clientY - r.top) / r.height * img.naturalHeight * scale) }; };
+  let down = null;
+  img.addEventListener('pointerdown', e => { if (!running) return; e.preventDefault(); down = { ...at(e), t: Date.now() }; img.setPointerCapture(e.pointerId); });
+  img.addEventListener('pointerup', e => {
+    if (!down) return;
+    const up = at(e), from = down; down = null;
+    if (Math.hypot(up.x - from.x, up.y - from.y) < 24) send([{ type: 'tap', x: from.x, y: from.y }]);
+    else send([{ type: 'swipe', x: from.x, y: from.y, x2: up.x, y2: up.y, ms: Math.max(80, Math.min(1500, Date.now() - from.t)) }]);
+  });
+  img.addEventListener('pointercancel', () => { down = null; });
+  img.addEventListener('contextmenu', e => { e.preventDefault(); if (running) send([{ type: 'key', key: 'back' }]); });
 }
 /* ---- the agent's web browser (tools/browser_mcp.py), watched live; Take over gives the user the mouse and keyboard,
    and the agent's browser calls wait until Hand back. Frames come by long polling (/api/browser/frame), so tunnels work. */
@@ -5852,7 +6089,7 @@ function imageViewer(t, src, name, label, extra = []) {
 
 function diffTabFor(approvalId) { return S.tabs.find(x => x.kind === 'diff' && x.approvalId === approvalId); }
 
-function tabLabel(t) { return t.kind === 'diff' ? 'Proposed: ' + basename(t.path) : t.kind === 'browser' ? 'Browser' : t.kind === 'live' ? `Live :${t.port}` : t.kind === 'image' || t.kind === 'comfy' || t.kind === 'trace' || t.kind === 'attached' ? t.name : basename(t.path); }
+function tabLabel(t) { return t.kind === 'diff' ? 'Proposed: ' + basename(t.path) : t.kind === 'browser' ? 'Browser' : t.kind === 'android' ? 'Android' : t.kind === 'live' ? `Live :${t.port}` : t.kind === 'image' || t.kind === 'comfy' || t.kind === 'trace' || t.kind === 'attached' ? t.name : basename(t.path); }
 function renderTabs() {
   const box = $('#tabs'); box.replaceChildren();
   const counts = {}; for (const t of S.tabs) counts[tabLabel(t)] = (counts[tabLabel(t)] || 0) + 1;
@@ -5865,7 +6102,7 @@ function renderTabs() {
       class: 'tab' + (t === S.active ? ' active' : '') + (t.dirty ? ' dirty' : '') + (t.kind === 'diff' ? ' diff' : ''), role: 'tab', title: t.kind === 'diff' ? 'Proposed change: ' + t.path : t.kind === 'live' ? `Server on port ${t.port}, inside Studio` : t.path,
       onclick: () => { if (n._dragged) return; if (S.active !== t) activateTab(t); else if (t.model && E.ed) E.ed.focus(); },
       onauxclick: e => { if (e.button === 1) { e.preventDefault(); closeTab(t); } },
-    }, el('span', { class: 't-ico', html: t.kind === 'diff' ? ico('diff', 14, 'style="color:#e2b04a"') : t.kind === 'live' ? ico('globe', 14, 'style="color:var(--plan)"') : t.kind === 'browser' ? ico('globe', 14, 'style="color:var(--srv-browser)"') : t.kind === 'image' ? ico('image', 14, 'style="color:var(--plan)"') : t.kind === 'comfy' ? ico('layers', 14, 'style="color:var(--plan)"') : t.kind === 'trace' ? ico('gauge', 14, 'style="color:var(--plan)"') : t.kind === 'attached' ? ico('paperclip', 14, 'style="color:var(--plan)"') : fileIco(t.path, 14) }), lab, close);
+    }, el('span', { class: 't-ico', html: t.kind === 'diff' ? ico('diff', 14, 'style="color:#e2b04a"') : t.kind === 'live' ? ico('globe', 14, 'style="color:var(--plan)"') : t.kind === 'browser' ? ico('globe', 14, 'style="color:var(--srv-browser)"') : t.kind === 'android' ? ico('mobile', 14, 'style="color:var(--plan)"') : t.kind === 'image' ? ico('image', 14, 'style="color:var(--plan)"') : t.kind === 'comfy' ? ico('layers', 14, 'style="color:var(--plan)"') : t.kind === 'trace' ? ico('gauge', 14, 'style="color:var(--plan)"') : t.kind === 'attached' ? ico('paperclip', 14, 'style="color:var(--plan)"') : fileIco(t.path, 14) }), lab, close);
     t.tabEl = n; box.append(n); tabDrag(n, t);
     if (t === S.active) setTimeout(() => n.scrollIntoView({ block: 'nearest', inline: 'nearest' }), 0);
   }
@@ -5987,7 +6224,8 @@ async function closeTab(t, { force = false } = {}) {
   const i = S.tabs.indexOf(t); if (i < 0) return true;
   S.tabs.splice(i, 1);
   if (t.origModel && E.diffEd) { try { E.diffEd.setModel(null); } catch { /* ignore */ } }
-  if (t.kind === 'live' || t.kind === 'image' || t.kind === 'comfy' || t.kind === 'browser' || t.kind === 'trace' || t.kind === 'attached') $('#pane-preview').replaceChildren();      // the page stops running with its tab
+  if (t.kind === 'live' || t.kind === 'image' || t.kind === 'comfy' || t.kind === 'browser' || t.kind === 'android' || t.kind === 'trace' || t.kind === 'attached') $('#pane-preview').replaceChildren();      // the page stops running with its tab
+  if (t.kind === 'android') t.closed = true;
   if (t.kind === 'browser') { t.closed = true; if (t.held) POST('/api/browser/hold', { hold: false }).catch(() => {}); }
   if (t.kind === 'comfy') clearTimeout(t.timer);
   if (t.tl) clearTimeout(t.tl.timer);
@@ -6586,7 +6824,7 @@ const A = {
   stick: true, doneSeen: false, retry: 0, stopping: false, queueHeld: false, lastReason: '', raf: 0, sendBusy: false,
 };
 const msgsEl = $('#msgs');
-const SSE_TYPES = ['user', 'words_left', 'text_fixed', 'status', 'token', 'thinking', 'tool_call', 'tool_result', 'approval', 'approval_resolved', 'rejection_allowed', 'file_changed', 'skill_saved', 'plan', 'page_view', 'open_live', 'open_browser', 'tool_picture', 'tool_progress', 'sent_back', 'usage', 'check', 'git_branch', 'compacted', 'files', 'goal', 'timeskip', 'error', 'done', 'codex_usage', 'subagent', 'notice'];
+const SSE_TYPES = ['user', 'words_left', 'text_fixed', 'status', 'token', 'thinking', 'tool_call', 'tool_result', 'approval', 'approval_resolved', 'rejection_allowed', 'file_changed', 'skill_saved', 'memory_saved', 'memory_forgot', 'plan', 'page_view', 'open_live', 'open_browser', 'open_android', 'android_view', 'tool_picture', 'tool_progress', 'sent_back', 'usage', 'check', 'git_branch', 'compacted', 'files', 'goal', 'timeskip', 'error', 'done', 'codex_usage', 'subagent', 'notice'];
 
 function scrollNow() { msgsEl.scrollTop = msgsEl.scrollHeight; }
 function scrollMaybe() { if (A.stick) scrollNow(); }
@@ -6614,7 +6852,7 @@ function agentEmpty() {
     el('div', { class: 'suggest' }, sug.map(s => el('button', { onclick: () => { const i = $('#agent-input'); i.value = s; i.focus(); autosize(); } }, s)))));
 }
 function clearMsgState() {
-  A.cur = null; A.plan = null; A.step = null; A.load = null; planDock(); A.goal = null; renderGoal(); A.effort = ''; A.tools = new Map(); A.helpers = new Map(); A.approvals = new Map(); A.pending = 0; A.turn = 0; A.maxTurns = 0; A.pTok = 0; A.cTok = 0; A.statusText = ''; A.lastReason = ''; A.queueHeld = false; A.ctxUsed = 0; A.ctxCap = 0; A.ctxWarned = false; A.undos = []; effortChip();
+  A.cur = null; A.plan = null; A.step = null; A.load = null; planDock(); A.goal = null; renderGoal(); A.effort = ''; A.toolSet = null; toolsChip(); A.tools = new Map(); A.helpers = new Map(); A.approvals = new Map(); A.pending = 0; A.turn = 0; A.maxTurns = 0; A.pTok = 0; A.cTok = 0; A.statusText = ''; A.lastReason = ''; A.queueHeld = false; A.ctxUsed = 0; A.ctxCap = 0; A.ctxWarned = false; A.undos = []; effortChip();
 }
 function agentDetach() {
   if (A.es) { A.es.close(); A.es = null; }
@@ -6703,7 +6941,7 @@ async function openSession(id, { upToLastUser = false, silent = false } = {}) {
     settleRows();
     addBlock(el('div', { class: 'm-done' }, 'This run ended without finishing, possibly because Studio restarted.', continueButton()));
   }
-  A.goal = d.goal || null; renderGoal(); A.effort = d.effort || '';
+  A.goal = d.goal || null; renderGoal(); A.effort = d.effort || ''; A.toolSet = d.tool_set || null; toolsChip();
   if (d.model && S.models.some(m => m.name === d.model) && d.model !== S.model) { S.model = d.model; $('#model-select').value = d.model; lsSet('studio.model', S.model); }
   effortChip();          // after the chat's model is set: the chip and the Codex strip follow the model in use
   renderSessionTitle(); renderStatus(); A.stick = true; setTimeout(scrollNow, 0); setTimeout(scrollNow, 120);
@@ -6948,10 +7186,10 @@ function shortArgs(name, args) {
   else s = JSON.stringify(args);
   return String(s).replace(/\s+/g, ' ').slice(0, 160);
 }
-const TOOL_ICO = { ask_user: 'help', list_files: 'folder', read_file: 'file', search: 'search', write_file: 'edit', replace_in_file: 'edit', delete_file: 'trash', run: 'terminal', finish: 'flag', save_skill: 'skill', use_skill: 'skill', plan: 'list', view_page: 'globe', open_preview: 'globe', write_document: 'sheet', describe_picture: 'image', save_picture: 'image', delegate: 'users', repo_map: 'list', find_symbol: 'search', rename_symbol: 'edit' };
+const TOOL_ICO = { ask_user: 'help', list_files: 'folder', read_file: 'file', search: 'search', write_file: 'edit', replace_in_file: 'edit', delete_file: 'trash', run: 'terminal', finish: 'flag', save_skill: 'skill', use_skill: 'skill', remember: 'brain', forget: 'brain', search_chats: 'search', plan: 'list', view_page: 'globe', open_preview: 'globe', write_document: 'sheet', describe_picture: 'image', save_picture: 'image', delegate: 'users', repo_map: 'list', find_symbol: 'search', rename_symbol: 'edit' };
 // Tools whose own card says what is going on, so the status line keeps the plan's step instead.
 const QUIET_TOOLS = new Set(['ask_user', 'finish', 'plan']);
-const TOOL_LABEL = { ask_user: 'Question', list_files: 'List files', read_file: 'Read', search: 'Search', write_file: 'Write', replace_in_file: 'Edit', delete_file: 'Delete', run: 'Run command', finish: 'Finish', save_skill: 'Save skill', use_skill: 'Use skill', plan: 'Plan', view_page: 'View page', open_preview: 'Open preview', write_document: 'Document', describe_picture: 'Describe picture', save_picture: 'Save picture', delegate: 'Helper', repo_map: 'Code map', find_symbol: 'Find symbol', rename_symbol: 'Rename' };
+const TOOL_LABEL = { ask_user: 'Question', list_files: 'List files', read_file: 'Read', search: 'Search', write_file: 'Write', replace_in_file: 'Edit', delete_file: 'Delete', run: 'Run command', finish: 'Finish', save_skill: 'Save skill', use_skill: 'Use skill', remember: 'Remember', forget: 'Forget', search_chats: 'Search chats', plan: 'Plan', view_page: 'View page', open_preview: 'Open preview', write_document: 'Document', describe_picture: 'Describe picture', save_picture: 'Save picture', delegate: 'Helper', repo_map: 'Code map', find_symbol: 'Find symbol', rename_symbol: 'Rename' };
 function userToolLabel(name) { const m = /^user__(.+)$/.exec(name || ''); return m ? 'Your tool · ' + m[1] : null; }
 // Each tool server's look in the chat: an icon and a colour token (per theme in app.css), by its name, then by words in
 // it, else a colour picked from its name so every server keeps its own.
@@ -7186,6 +7424,7 @@ function fileChangeCard(d, node) {
     } catch (e) { undo.disabled = false; errToast(e, 'Undo failed'); }
   } });
   if (d.copy) { node.append(el('div', { class: 'card-bar' }, el('span', { class: 'grow copy-note', text: 'In the Time-skip copy' }), large), view); return; }
+  if (!d.checkpoint) { node.append(el('div', { class: 'card-bar' }, el('span', { class: 'grow copy-note', text: d.trash ? 'Kept in ' + d.trash : 'No undo point' }), large), view); return; }
   A.undos = A.undos || []; A.undos.push(undo);
   node.append(el('div', { class: 'card-bar' }, el('span', { class: 'grow' }), undo, large), view);
 }
@@ -7727,6 +7966,14 @@ function handleEvent(type, d, live) {
       if (live) skillsRefresh();
       break;
     }
+    case 'memory_saved': case 'memory_forgot': {
+      finishCur();
+      const tool = type === 'memory_saved' ? 'remember' : 'forget';
+      [...A.tools.values()].reverse().find(n => n.dataset.name === tool && n.classList.contains('running'))?.remove();
+      addBlock(memoryCard(d, type === 'memory_forgot')); scrollMaybe();
+      if (live && MEM.box?.isConnected) paneMemory(MEM.box);
+      break;
+    }
     case 'plan': {
       finishCur();
       [...A.tools.values()].reverse().find(n => n.dataset.name === 'plan' && n.classList.contains('running'))?.remove();
@@ -7753,6 +8000,17 @@ function handleEvent(type, d, live) {
         el('div', { class: 'page-acts' }, el('button', { class: 'link-btn card-link', text: 'Watch it', onclick: () => openBrowserTab() }))));
       if (live && !document.documentElement.classList.contains('phone') && isAdmin()) openBrowserTab(true);
       scrollMaybe(); break;
+    }
+    case 'open_android': {     // the agent starts using the emulator: a card to watch it, and the Android tab opens now
+      finishCur();
+      addBlock(el('div', { class: 'm-page m-opened' }, el('div', { class: 'page-head' }, el('span', { html: ico('mobile', 14) }), el('span', { class: 'page-title', text: 'The agent is using the Android emulator' })),
+        el('div', { class: 'page-acts' }, el('button', { class: 'link-btn card-link', text: 'Watch it', onclick: () => openAndroidTab() }))));
+      if (live && !document.documentElement.classList.contains('phone') && isAdmin()) openAndroidTab(true);
+      scrollMaybe(); break;
+    }
+    case 'android_view': {     // a crash shows in the chat; screens are in the tool rows and the Android tab
+      if (d.crashed) { finishCur(); addBlock(el('div', { class: 'm-notice', text: `The app crashed on the emulator (${(d.front || '').split('/')[0] || 'Android'}).` })); scrollMaybe(); }
+      break;
     }
     case 'open_live': {        // the model shows the user a page: it opens now, and the card opens it again later
       finishCur();
@@ -7992,12 +8250,21 @@ async function runShell(command) {
   finally { A.shellBusy = false; }
 }
 const COMMANDS = [
+  { name: 'android', desc: 'The Android emulator: see and use the app the agent builds', run: () => { if (isAdmin()) openAndroidTab(); else note('Android is for admins for now.'); } },
   { name: 'machine', desc: 'This machine: graphics cards, processor, memory, pressure and energy', run: () => { if (mayCard()) openMachine(); else note('This needs the graphics card right, which an admin gives.'); } },
   { name: 'new', desc: 'Start a new chat', run: () => { if (A.running) note('Use /stop first: the agent is working.'); else newChat(); } },
   { name: 'continue', desc: 'Carry on from where the agent stopped', run: () => { if (!A.session) note('There is no chat to continue yet.'); else sendText('Continue from where you stopped.'); } },
   { name: 'plan', args: 'task', desc: 'Plan first: look and propose a plan, changing nothing (alone: switch plan first on or off)', run: arg => {
     if (!arg) { setPlanMode(!S.planMode); note(S.planMode ? 'Plan first is on: the agent proposes a plan and changes nothing until you approve it.' : 'Plan first is off.'); return; }
     A.planOnce = true; sendText(arg);
+  } },
+  { name: 'tools', args: 'all | lean | choose', desc: 'Which tools the agent has in this chat: all, lean (files, search and commands only), or choose', run: async arg => {
+    const word = (arg || '').trim().toLowerCase();
+    if (!word) { note(`Tools in this chat: ${toolSetName(A.toolSet)}. Type /tools lean for files, search and commands only, /tools all for everything, /tools choose to pick.`); return; }
+    if (['all', 'full', 'on'].includes(word)) await setToolSet({ set: 'full', off: [] });
+    else if (['lean', 'off', 'none', 'pure'].includes(word)) await setToolSet({ set: 'lean', off: [] });
+    else if (['choose', 'pick', 'custom'].includes(word)) await chooseTools();
+    else note('Type /tools all, /tools lean or /tools choose.');
   } },
   { name: 'goal', args: 'goal', desc: 'Give the chat a goal: the agent keeps working until it is reached (also /goal pause, resume or clear)', run: async arg => {
     const word = (arg || '').toLowerCase();
@@ -8645,6 +8912,7 @@ function syncApply(d) {
     if (S.ws && d.ws === S.ws.id && A.run !== d.run && (!d.task || d.session === A.session)) { A.session = d.session; openSession(d.session, { upToLastUser: true, silent: true }).then(opened => { if (!opened) return; A.session = d.session; renderSessionTitle(); A.t0 = Date.now(); attachRun(d.run, 0); loadSessions(); }); }
   }
   else if (d.type === 'skills') skillsRefresh();
+  else if (d.type === 'memory') { if (MEM.box?.isConnected) paneMemory(MEM.box); }
   else if (d.type === 'terminals') { if (here) termSync(); }
   else if (d.type === 'shell') { if (here && !A.running && d.session === A.session) openSession(A.session, { silent: true }); else if (here) loadSessions(); }
   else if (d.type === 'files') {
@@ -8672,6 +8940,7 @@ async function bootApp() {
   try { S.config = await GET('/api/config'); } catch (e) { if (e.status === 401) return; S.config = {}; }
   try { S.models = (await GET('/api/models')).models || []; } catch (e) { if (e.status === 401) return; S.models = []; errToast(e, 'Could not load models'); }
   renderModels();
+  $('#act-android').classList.toggle('hidden', !(isAdmin() && S.config.android));
   codexUsageInit();
   effortChip();
   await prefsLoad();
@@ -9705,5 +9974,5 @@ async function start() {
 }
 start();
 // The browser tests drive a few internals directly, only when they set this flag in their own profile.
-try { if (localStorage.getItem('studio.test') === '1') window.__studio = { handleEvent, setRunning, renderStatus, roomBadge, planCard, planShow, planCount, A, TM, GET, S, updateWsUI }; } catch { /* storage blocked */ }
+try { if (localStorage.getItem('studio.test') === '1') window.__studio = { handleEvent, setRunning, renderStatus, roomBadge, planCard, planShow, planCount, A, TM, GET, S, updateWsUI, openAndroidTab }; } catch { /* storage blocked */ }
 })();

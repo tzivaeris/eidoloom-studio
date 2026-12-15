@@ -72,6 +72,16 @@ def show(ev, out):
         print(f"· {ev['text']}", file=out, flush=True)
 
 
+def tools_choice(value):
+    """--tools as the SDK takes it: None (the chat's own), "full", "lean", or the names to turn off."""
+    if not value:
+        return None
+    value = value.strip()
+    if value in ("full", "all", "lean"):
+        return "full" if value == "all" else value
+    return [n.strip() for n in value.split(",") if n.strip()]
+
+
 def cmd_run(a):
     folder = os.path.abspath(os.path.expanduser(a.dir))
     if not os.path.isdir(folder):
@@ -83,7 +93,7 @@ def cmd_run(a):
         if a.sandbox or a.internet:
             studio.sandbox(ws, True, a.internet)
         warn_host(a, studio.folder(ws), folder)
-        run = studio.send(ws, prompt, a.model, auto_apply=True, auto_commands=True, goal=a.goal, effort=a.effort)
+        run = studio.send(ws, prompt, a.model, auto_apply=True, auto_commands=True, goal=a.goal, effort=a.effort, tools=tools_choice(a.tools))
         if a.json:
             result = run.wait(on_approval=lambda ev: "accept" if a.yes else "reject",
                               on_event=lambda ev: print(json.dumps(ev, ensure_ascii=False), flush=True), minutes=a.minutes)
@@ -160,6 +170,8 @@ def main(argv=None):
             s.add_argument("--internet", choices=("off", "install", "on"), help="the container's internet (implies --sandbox)")
             s.add_argument("--goal", action="store_true", help="work on it as a goal, in rounds, until done")
             s.add_argument("--effort", help="reasoning effort (none … xhigh), when the model offers it")
+            s.add_argument("--tools", help="the chat's tools: full (default), lean (files, search and commands only, no tool "
+                                           "servers), or names to turn off, comma-separated (e.g. plan,ask_user,mcp:browser)")
             s.add_argument("--minutes", type=float, help="stop the run after this long")
             s.add_argument("--set", action="append", metavar="KEY=VALUE", help="a private Studio's config value, JSON or text "
                            "(for comparisons, e.g. --set verify_rule=false); repeat for more")

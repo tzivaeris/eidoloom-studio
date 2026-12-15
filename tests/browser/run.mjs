@@ -45,7 +45,9 @@ fs.mkdirSync(path.join(tmp, 'app', 'data', 'updates'), { recursive: true });
 fs.writeFileSync(path.join(tmp, 'app', 'data', 'updates', 'state.json'), JSON.stringify({ settings: { auto: true, window: [awayHour, (awayHour + 2) % 24] } }));
 const gw = spawn('python3', [path.join(ROOT, 'mock_gateway.py'), String(gwPort)], { stdio: 'ignore', env: { ...process.env, MOCK_CONTEXT_TOKENS: '1000' } });
 const studioLog = fs.openSync(path.join(tmp, 'studio.log'), 'a');   // read back when a page request fails with 500
-let studio = spawn('python3', [path.join(ROOT, 'studio.py'), '--config', cfg], { stdio: ['ignore', studioLog, studioLog], env: { ...process.env, PYTHONUNBUFFERED: '1' } });
+const androidState = path.join(tmp, 'android-state.json');      // the fake adb's phone and emulator (tests/fake_android)
+let studio = spawn('python3', [path.join(ROOT, 'studio.py'), '--config', cfg], { stdio: ['ignore', studioLog, studioLog],
+  env: { ...process.env, PYTHONUNBUFFERED: '1', STUDIO_ANDROID_FAKE: path.join(ROOT, 'tests', 'fake_android'), FAKE_ANDROID_STATE: androidState } });
 // The voice engine in its fake mode: a tone instead of the model, so the Voices view can be driven without a graphics card.
 const voiceEngine = spawn('python3', [path.join(ROOT, 'tools', 'voice_engine.py')], { stdio: 'ignore', env: { ...process.env, VOICE_FAKE: '1', VOICE_PORT: String(voicePort), VOICE_OUT_ROOTS: tmp } });
 const browser = await chromium.launch();
@@ -626,6 +628,60 @@ try {
   await page.waitForSelector('#skills-body .git-note');
   await page.click('.act[data-view="explorer"]');
 
+  section('memory: notes from the user\'s own words');
+  await page.waitForSelector('.m-done', { timeout: 15000 }).catch(() => {});
+  await send('Remember that I want replies in plain Greek');
+  await page.waitForSelector('.m-memory', { timeout: 15000 });
+  const memCard = await page.locator('.m-memory').innerText();
+  check('a kept note shows as a card with the words it rests on, and no approval', memCard.includes('Kept in memory') && memCard.includes('From your words: «I want replies in plain Greek»') && await page.locator('.m-appr.pending').count() === 0, memCard);
+  check('and no plain tool card as well', await page.locator('.m-tool[data-name="remember"]').count() === 0);
+  await page.locator('.m-memory button:has-text("Open Memory")').click();
+  await page.waitForSelector('.mem-row');
+  const memRow = await page.locator('.mem-row').innerText();
+  check('Account & settings → Memory lists it with where it came from', memRow.includes('I want replies in plain Greek') && memRow.includes('Kept from your words') && memRow.includes('in skilled'), memRow);
+  await page.locator('.ac-pane textarea').last().fill('Works on an AMD card');
+  await page.locator('.ac-pane button:has-text("Add")').click();
+  await page.waitForFunction(() => document.querySelectorAll('.mem-row').length === 2, null, { timeout: 5000 }).catch(() => {});
+  check('the person can add a note', (await page.locator('.mem-list').innerText()).includes('Written by you'));
+  await page.locator('.mem-row:has-text("AMD") button:has-text("Edit")').click();
+  await page.locator('.mem-row textarea').fill('Works on an 24 GB card');
+  await page.locator('.mem-row button:has-text("Save")').click();
+  await page.waitForFunction(() => document.querySelector('.mem-list')?.innerText.includes('24 GB card'), null, { timeout: 5000 }).catch(() => {});
+  check('and edit it', (await page.locator('.mem-list').innerText()).includes('24 GB card'));
+  await page.locator('.ac-head button:has-text("Forget all")').click();
+  await page.locator('.ac-head button:has-text("Click again")').click();
+  await page.waitForSelector('.ac-pane .dir-note:has-text("No notes yet")', { timeout: 5000 }).catch(() => {});
+  check('Forget all asks twice, then empties it', (await page.locator('.ac-pane').innerText()).includes('No notes yet'));
+  await page.keyboard.press('Escape'); await page.locator('.acct button:has-text("Close")').click().catch(() => {});
+
+  section('android: the activity bar button, the device picker, connecting a phone');
+  check('an admin sees the Android button', await page.locator('#act-android').isVisible());
+  await page.locator('#act-android').click();
+  await page.waitForSelector('.ad .ad-target option', { timeout: 8000 }).catch(() => {});
+  check('it opens the Android tab, the emulator chosen', (await page.locator('.ad-target').inputValue().catch(() => 'x')) === ''
+        && (await page.locator('.ad-target option').first().innerText()) === 'Emulator');
+  await page.locator('.ad-connect').click();
+  const adErrors = errors.length;
+  await page.locator('.ad-connect-form input[aria-label="Pairing address"]').fill('192.168.1.20:37099');
+  await page.locator('.ad-connect-form input[aria-label="Pairing code"]').fill('999999');
+  await page.locator('.ad-connect-form input[aria-label="Phone address"]').fill('192.168.1.20:41543');
+  await page.locator('.ad-connect-form button:has-text("Connect")').click();
+  await page.waitForFunction(() => /pairing failed/i.test(document.querySelector('.ad-connect-msg')?.textContent || ''), null, { timeout: 8000 }).catch(() => {});
+  check('a wrong pairing code says so in the dialog', /pairing failed/i.test(await page.locator('.ad-connect-msg').innerText()));
+  errors.splice(adErrors);     // the 400 this check asks for is not a page error
+  await page.locator('.ad-connect-form input[aria-label="Pairing code"]').fill('123456');
+  await page.locator('.ad-connect-form button:has-text("Connect")').click();
+  await page.waitForSelector('.ad-connect-form', { state: 'detached', timeout: 8000 }).catch(() => {});
+  await page.waitForFunction(() => (document.querySelector('.ad-target')?.value || '') === '192.168.1.20:41543', null, { timeout: 8000 }).catch(() => {});
+  check('pairing and connecting choose the phone, named by its model', (await page.locator('.ad-target').inputValue()) === '192.168.1.20:41543'
+        && (await page.locator('.ad-target option:checked').innerText()).startsWith('Pixel 7'), await page.locator('.ad-target').innerHTML());
+  check('a phone has no Start/Stop', await page.locator('.ad-power').isHidden());
+  await page.locator('.ad-target').selectOption('');
+  await page.waitForFunction(() => !document.querySelector('.ad-power')?.classList.contains('hidden'), null, { timeout: 8000 }).catch(() => {});
+  check('choosing the emulator again brings Start back', await page.locator('.ad-power').isVisible());
+  check('the pairing code is not in the Studio log', !fs.readFileSync(path.join(tmp, 'studio.log'), 'utf8').includes('123456'));
+  await page.locator('.tab.active .t-close').click().catch(() => {});
+
   section('progress: the status line, the title and skipped plan steps');
   await page.evaluate(() => localStorage.setItem('studio.test', '1'));
   await page.reload(); await page.waitForSelector('#app:not(.hidden)');
@@ -883,6 +939,27 @@ try {
   check('Branch opens a new chat with what came before, and the message in the box', (await page.locator('#sess-title').innerText()).startsWith('Branch: ')
     && (await page.inputValue('#agent-input')) === 'Please rename the word' && (await page.locator('.m-user').innerText()).startsWith('hello'), await page.locator('#sess-title').innerText());
   await page.fill('#agent-input', '');
+
+  section('tools in a chat');
+  await openProject(project('toolsets', { 'README.md': '# Tools\n' }));
+  const chipText = async () => (await page.locator('#tools-chip').innerText()).trim();
+  const chipIs = text => page.waitForFunction(t => document.querySelector('#tools-chip').innerText.trim() === t, text, { timeout: 8000 }).then(() => true, () => false);
+  check('a Tools chip shows that the chat has every tool', await chipText() === 'Tools: All', await chipText());
+  await send('/tools lean');
+  check('/tools lean makes the chat lean', await chipIs('Tools: Lean'), await chipText());
+  await page.click('#tools-chip');
+  await page.click('.menu-ctx .mi:has-text("Choose")');
+  await page.waitForSelector('.ts-pick');
+  const boxes = page.locator('.ts-pick input[type=checkbox]');
+  check('Choose lists the tools that can be turned off, all off in a lean chat', await boxes.count() > 3 && await page.locator('.ts-pick input:checked').count() === 0, await boxes.count());
+  await page.click('.ts-quick button:has-text("All on")');
+  await boxes.nth(0).uncheck();
+  await page.click('.dialog .btn.primary:has-text("Save")');
+  check('turning one off shows how many are off', await chipIs('Tools: 1 off'), await chipText());
+  await page.reload(); await page.waitForSelector('#app:not(.hidden)');
+  check('the chat keeps its tools after a reload', await chipIs('Tools: 1 off'), await chipText());
+  await send('/tools all');
+  check('/tools all gives every tool back', await chipIs('Tools: All'), await chipText());
 
   section('plan first');
   const planFirst = project('planfirst', { 'README.md': '# Sample\n' });
@@ -2834,7 +2911,7 @@ if sys.argv[3] == '1': open(os.path.join(d, 'paper.pdf'), 'wb').write(studio.off
   await page.evaluate(() => localStorage.removeItem('studio.accountSection'));
   await page.click('#btn-account');
   await page.waitForSelector('.dialog.acct .ac-me');
-  check('Account & settings opens on your profile, with a section menu', await page.locator('.ac-nav button').count() === 12 && await page.locator('.ac-nav-sub:has-text("Administration")').count() === 1);
+  check('Account & settings opens on your profile, with a section menu', await page.locator('.ac-nav button').count() === 13 && await page.locator('.ac-nav-sub:has-text("Administration")').count() === 1);
   check('it lists your signed-in browsers, marking this one', await page.locator('.ac-row .ac-badge:has-text("This browser")').count() === 1);
   await page.fill('.ac-inline input', 'Studio Admin');
   await page.click('.ac-inline button:has-text("Save")');
