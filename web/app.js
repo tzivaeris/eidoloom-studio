@@ -5864,7 +5864,7 @@ function showAndroid(t) {
     where.classList.toggle('hidden', onPhone);
     where.classList.toggle('on', !!d.location);
     where.title = d.location ? `GPS position: ${d.location.map(v => v.toFixed(5)).join(', ')}${d.moving ? ' (moving)' : ''}` : 'Set the emulator\'s GPS position';
-    phone.classList.toggle('wide', !!(d.screen && d.screen[0] > d.screen[1]));
+    if (d.screen || d.target === 'phone') phone.classList.toggle('wide', !!(d.screen && d.screen[0] > d.screen[1]));
     if (d.quality && document.activeElement !== quality) quality.value = d.quality;
     power.classList.toggle('hidden', onPhone);
     state.textContent = { ready: 'Running', booting: 'Starting…', failed: 'Did not start', off: 'Stopped' }[d.state] || d.state || '';

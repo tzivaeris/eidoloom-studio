@@ -31,6 +31,8 @@ SYSTEM_IMAGE = "system-images;android-36;google_apis;x86_64"
 # time it is chosen from the same Android 16 image, so nothing is downloaded. key: (label, avdmanager's device id, AVD name)
 DEVICES = {"phone": ("Pixel 7", "pixel_7", AVD_NAME), "small": ("Small phone", "small_phone", AVD_NAME + "-small"),
            "tablet": ("Pixel Tablet", "pixel_tablet", AVD_NAME + "-tablet"), "fold": ("Pixel Fold", "pixel_fold", AVD_NAME + "-fold")}
+# each device's own screen, for the tab's drawing before (or without) a frame from the emulator
+DEVICE_SCREENS = {"phone": (1080, 2400), "small": (720, 1280), "tablet": (2560, 1600), "fold": (2208, 1840)}
 ORIENTATIONS = ("portrait", "landscape", "turn")
 SIZE_RE = re.compile(r"^(\d{3,4})x(\d{3,4})$")
 ROUTE_STEP_S = 1.0                  # a route moves the emulator's position once a second
@@ -854,7 +856,9 @@ class AndroidHub:
                    device_label(self.avd_dir if self.container else (self.paths() or {}).get("avd", ""), self.avd_name()) or DEVICES[self.device][0] + " · Android 16"),
                "quality": self.quality, "profile": self.device, "profiles": [[k, v[0]] for k, v in DEVICES.items()],
                "location": list(self.location) if self.location else None, "moving": self.route is not None,
-               "screen_size": self.screen_size}
+               "screen_size": self.screen_size,
+               # the screen's shape: as last read while it runs, else the chosen device's own (the tab draws the device by it)
+               "screen": None if self.is_phone() else list(self.size or DEVICE_SCREENS[self.device])}
         if devices:
             out["phones"] = self.devices()
         return out

@@ -311,7 +311,7 @@ def shape_tests(st, ws, model, state, folder):
     check("tool: a profile restarts the emulator as that device and says to install again", "Pixel Tablet" in parts[4] and "install the app again" in parts[4]
           and open(state + ".avd").read().strip() == "studio-36-tablet", parts[4:5])
     status = st.call("GET", "/api/android/status")
-    check("route: status names the device and lists the others", status["profile"] == "tablet" and [p[0] for p in status["profiles"]] == ["phone", "small", "tablet", "fold"]
+    check("route: status names the device and lists the others", status["profile"] == "tablet" and status["screen"][0] > status["screen"][1] and [p[0] for p in status["profiles"]] == ["phone", "small", "tablet", "fold"]
           and status["screen_size"] == "" and status["location"] is None, {k: status.get(k) for k in ("profile", "screen_size", "location")})
     check("route: and the choice is remembered", json.load(open(os.path.join(os.path.dirname(folder), "data", "data", "android", "view.json")))["device"] == "tablet")
     n = len(json.load(open(state))["geo"])
@@ -335,6 +335,7 @@ def shape_tests(st, ws, model, state, folder):
     out = st.call("POST", "/api/android/device", {"action": "profile", "profile": "phone"})
     time.sleep(1.5)
     check("route: back to the phone device", out["profile"] == "phone" and open(state + ".avd").read().strip() == "studio-36", out.get("profile"))
+    check("route: and the tab draws a phone again at once, before any frame of it", out.get("screen") == [1080, 2400], out.get("screen"))
     sj = json.load(open(state)); sj["user_rotation"] = "0"; sj["wm_size"] = ""; json.dump(sj, open(state, "w"))
 
 

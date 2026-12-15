@@ -684,6 +684,17 @@ try {
   check('the tab lists the emulator\'s devices, a tablet\'s screen size too, and has the turn and GPS keys',
         (await page.locator('.ad-profile option').allInnerTexts()).join('|') === 'Pixel 7|Small phone|Pixel Tablet|Pixel Fold|Tablet screen (same device)|Its own screen size'
         && await page.locator('.ad-turn').count() === 1 && await page.locator('.ad-where').count() === 1);
+  {
+    // the drawn device follows the chosen one at once, also before the emulator sends a frame of it
+    const wide = () => page.evaluate(() => document.querySelector('.ad-phone').classList.contains('wide'));
+    await page.locator('.ad-profile').selectOption('tablet');
+    await page.waitForFunction(() => document.querySelector('.ad-phone').classList.contains('wide'), null, { timeout: 8000 }).catch(() => {});
+    const asTablet = await wide();
+    await page.locator('.ad-profile').selectOption('phone');
+    await page.waitForFunction(() => !document.querySelector('.ad-phone').classList.contains('wide'), null, { timeout: 8000 }).catch(() => {});
+    check('choosing the tablet draws a wide tablet, and the phone again a phone', asTablet && !(await wide())
+          && (await page.locator('.ad-screen').evaluate(n => n.style.aspectRatio)).replace(/\s/g, '') === '1080/2400');
+  }
   await page.evaluate(() => document.querySelector('.ad-where').click());     // the dock is dimmed while the emulator is off
   await page.waitForSelector('.dialog input[aria-label="Latitude, longitude"]', { timeout: 5000 }).catch(() => {});
   check('the pin opens a GPS position window with places', await page.locator('.dialog select[aria-label="Places"] option').count() >= 5);

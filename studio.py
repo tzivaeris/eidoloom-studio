@@ -13342,7 +13342,7 @@ def android_frame(req):
         seq, data = hub.wait_frame(to_int(req.arg("after"), 0, lo=0), timeout=0.2 if req.arg("now") else 8.0)
     except android.AndroidError as e:
         return {**out, "seq": 0, "error": str(e)}
-    out.update(seq=seq, scale=hub.frame_scale(), screen=list(hub.size or (1080, 2400)))
+    out.update(seq=seq, scale=hub.frame_scale(), screen=list(hub.size or android.DEVICE_SCREENS.get(hub.device, (1080, 2400))))
     if data:
         out.update(data=base64.b64encode(data).decode(), mime="image/png" if data[:4] == b"\x89PNG" else "image/jpeg")
     return out
