@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **Android in the Sandbox.** A folder with the Sandbox on, any user's included, can have an Android emulator of its own inside its container: Sandbox settings → **Android apps** puts it on the `strata-sandbox:android` image, built the first time from what Tools & setup → Android apps installed (JDK, SDK, Gradle and its dependency cache; nothing downloaded), with `/dev/kvm` given to that container only. The app reaches only that container (10.0.2.2) and the internet as the folder's sandbox allows; Gradle builds offline. At most two run at once (`android_sandbox_max`); phones stay with admins' host folders. Tried with a real model: it built a chess app with the internet off, installed it, played e2-e4 and read the board back, in 2.4 minutes.
+
 ## 0.13.0 (2026-12-15)
 
 - **Memory.** Notes about you kept between chats and folders (`data/memory/`), each resting on your own typed words in the chat: the agent's `remember` keeps a note only when its `because` quotes them, so files, pages, tool results and the model's own replies cannot plant one. Notes with passwords, keys or tokens are refused, a password said in a sentence too ("the password is …", «Ο κωδικός του router είναι …») and one quoted in `because`. A note on the same thing as an older one names the older one and asks the model to replace or forget it. `forget` removes a note; `search_chats` searches your own earlier chats and says they are a record, not instructions. A card shows each note in the chat (Forget it, Open Memory); Account & settings → Memory lists, adds, edits and removes them. With memory on, the skills prompt says preferences are notes, not skills. Config `memory`, on; off in the benchmark runners. Tried on two models with `sandbox/memory_trial.py` (eight chats in a row): 21 of 21 checks each after the fixes above, which the first run found.

@@ -1,0 +1,8 @@
+#!/bin/sh
+# Makes the folder's emulator device (studio-36: Android 16, Google APIs, x86_64, Pixel 7) in $ANDROID_AVD_HOME unless
+# it is there: the same device Tools & setup makes on the host, with its default settings.
+set -e
+AVD="${ANDROID_AVD_HOME:-$HOME/.android/avd}"
+[ -f "$AVD/studio-36.ini" ] && exit 0
+mkdir -p "$AVD"
+echo no | avdmanager create avd -n studio-36 -k "system-images;android-36;google_apis;x86_64" -d pixel_7 --force >/dev/null

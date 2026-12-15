@@ -84,6 +84,7 @@ DEFAULT_CONFIG = {
     "sandbox_default": False,
     "sandbox_required": False,
     "sandbox_image": "strata-sandbox:universal",
+    "android_image": "strata-sandbox:android",
     "sandbox_network": "install",
     "sandbox_memory": "8g",
     "user_root": "~/Projects/studio-users",
@@ -3146,7 +3147,9 @@ def api_config(req):
     out = {"workspace_roots": APP.roots_for(user), "default_model": cfg["default_model"],
            "max_turns": cfg["max_turns"], "command_timeout_s": cfg["command_timeout_s"],
            "sandbox_required": bool(cfg.get("sandbox_required")), "gateway_ok": get_models()[1],
-           "public_url": cfg.get("public_url") or "", "user": APP.auth.public_user(user), "version": studio_version()}
+           "public_url": cfg.get("public_url") or "", "user": APP.auth.public_user(user), "version": studio_version(),
+           # folders may choose the Sandbox's Android image (built from this machine's Tools & setup → Android)
+           "android_sandbox": bool(cfg.get("android", True)) and android_available(), "android_image": android_image()}
     if user["role"] == "admin":
         out.update(host=cfg["host"], port=cfg["port"], gateway=cfg["gateway"], codex=bool(cfg.get("codex")), updates=bool(cfg.get("updates")),
                    android=bool(cfg.get("android", True)) and android_available())
@@ -6195,6 +6198,8 @@ def ensure_sandbox(ws):
             SANDBOX_VERIFIED.pop(name, None)
         if settings["image"] == DEFAULT_CONFIG["sandbox_image"]:
             build_universal_image()
+        elif settings["image"] == android_image():
+            build_android_image()
         ports = settings["ports"] if settings["network"] == "on" else []
         if settings["network"] != "off":
             ensure_sandbox_network()
@@ -6202,6 +6207,7 @@ def ensure_sandbox(ws):
                         *sandbox_flags(APP.cfg.get("sandbox_memory") or DEFAULT_CONFIG["sandbox_memory"]),
                         "--network", "none" if settings["network"] == "off" else SANDBOX_BRIDGE_NETWORK,
                         *[arg for port in ports for arg in ("-p", f"127.0.0.1:{port}:{port}")],
+                        *kvm_flags(settings["image"]),
                         "--tmpfs", "/tmp:exec,size=4g", "-v", f"{ws['path']}:/work", "-v", f"{home}:/home/sandbox",
                         "-e", "HOME=/home/sandbox", "-w", "/work", "--entrypoint", "sleep",
                         settings["image"], "infinity", timeout=600)
@@ -6212,7 +6218,69 @@ def ensure_sandbox(ws):
     return name
 
 
+def android_image():
+    return APP.cfg.get("android_image") or DEFAULT_CONFIG["android_image"]
+
+
+def android_sandbox(ws):
+    """A sandboxed folder whose container is the Android image: it builds apps and runs an emulator of its own."""
+    return bool(ws) and sandboxed(ws) and sandbox_settings(ws)["image"] == android_image()
+
+
+def kvm_flags(image):
+    """The Android image's containers get /dev/kvm (and its group, as they run as this account without capabilities),
+    so their emulator runs at full speed; no other container gets it."""
+    if image != android_image() or not os.path.exists("/dev/kvm"):
+        return []
+    try:
+        gid = os.stat("/dev/kvm").st_gid
+    except OSError:
+        return []
+    return ["--device", "/dev/kvm", "--group-add", str(gid)]
+
+
+def build_android_image():
+    """The Sandbox's Android image, built from what Tools & setup installed for Android here (each file checked against
+    its pinned sha256 when it was downloaded), so the build downloads nothing: the JDK, Gradle, the SDK and Gradle's
+    dependency cache are hard-linked (or copied) into a build folder beside sandbox/images/studio-avd."""
+    if docker("image", "inspect", android_image()).returncode == 0:
+        return
+    paths = android.found_sdk(APP.cfg.get("android_dir") or "~/.local/opt/android")
+    if not paths:
+        raise ApiError(503, "the Android image is built from Tools & setup → Android apps and emulator; an admin installs that first")
+    build_universal_image()
+    home = paths["home"]
+    stage = os.path.join(APP.data_dir, "android", "image-build")
+    shutil.rmtree(stage, ignore_errors=True)
+    os.makedirs(stage)
+
+    def link(src, dst):
+        try:
+            os.link(src, dst)
+        except OSError:
+            shutil.copy2(src, dst)
+    try:
+        gradle = os.path.basename(os.path.dirname(paths["gradle"])) if paths.get("gradle") else ""
+        for name in ("jdk", "sdk", gradle):
+            if name:
+                shutil.copytree(os.path.join(home, name), os.path.join(stage, name), symlinks=True, copy_function=link)
+        cache = os.path.join(home, "gradle-home", "caches", "modules-2")
+        os.makedirs(os.path.join(stage, "modules-2"))
+        if os.path.isdir(cache):
+            shutil.copytree(cache, os.path.join(stage, "modules-2"), symlinks=True, copy_function=link, dirs_exist_ok=True)
+        shutil.copy2(os.path.join(SCRIPT_DIR, "sandbox", "images", "studio-avd"), stage)
+        dockerfile = os.path.join(SCRIPT_DIR, "sandbox", "images", "android.Dockerfile")
+        result = docker("build", "-t", android_image(), "-f", dockerfile, "--build-arg", f"BASE={DEFAULT_CONFIG['sandbox_image']}",
+                        "--build-arg", f"GRADLE={gradle}", "--build-arg", f"SANDBOX_UID={os.getuid()}",
+                        "--build-arg", f"SANDBOX_GID={os.getgid()}", stage, timeout=3600)
+    finally:
+        shutil.rmtree(stage, ignore_errors=True)
+    if result.returncode:
+        raise ApiError(503, f"could not build the Android image: {result.stderr.strip()[-300:]}")
+
+
 def remove_sandbox(ws):
+    stop_android_hub(ws)
     with SANDBOX_LOCK:
         docker("rm", "-f", sandbox_name(ws))
         SANDBOX_VERIFIED.pop(sandbox_name(ws), None)
@@ -6570,6 +6638,8 @@ def share_need(method, path):
         return "delete"
     if path in ("/api/share/set", "/api/workspace/sandbox"):
         return "share"
+    if path.startswith("/api/android/"):
+        return "agent"                # a folder's own emulator: installing, tapping and typing are the agent's kind of work
     if path.startswith("/api/agent/") and path != "/api/agent/undo":
         return None                   # chats, decisions, stopping one's own run
     if path in ("/api/workspace/open", "/api/preview/token", "/api/files/zip", "/api/live/token", "/api/share/remove"):
@@ -8341,7 +8411,7 @@ TOOLS.append({"name": "open_preview", "description": "Show the user a page of a 
               "properties": {"port": {"type": "integer", "description": "The port the server listens on"},
                              "path": {"type": "string", "description": "Page path, default '/'"}},
               "required": ["port"]})
-TOOLS.append({"name": "android", "description": "Run and try the Android app this project builds, in an Android emulator on this machine (Android 16, a 1080x2400 phone). "
+TOOLS.append({"name": "android", "description": "Run and try the Android app this project builds, in an Android emulator (Android 16, a 1080x2400 phone; in a sandboxed folder it runs inside that folder's container). "
               "Build the APK with run first (./gradlew assembleDebug, or gradle assembleDebug; ANDROID_HOME, JAVA_HOME and gradle are set). "
               "Every action but logcat answers with what the screen shows afterwards: its text, buttons and fields with the centre to tap, "
               "any crash since the app started, and a screenshot for models that can see. "
@@ -9558,12 +9628,52 @@ MAX_PAGE_ACTIONS = 20
 MAX_LIVE_SHOTS = 200
 
 
-def android_hub():
+ANDROID_SANDBOX_MAX = 2      # emulators of sandboxed folders running at once (each takes about 3 GB of memory)
+
+
+def android_hub(ws=None):
+    """The emulator for ws: its own, inside its container, when the folder uses the Sandbox's Android image; else the
+    one emulator (or phone) on this machine, for admins' folders with the Sandbox off."""
+    if ws is not None and android_sandbox(ws):
+        hubs = APP.__dict__.setdefault("android_ws", {})
+        with APP.lock:
+            hub = hubs.get(ws["id"])
+            if hub is None:
+                wid = ws["id"]
+
+                def prepare():
+                    others = [h for k, h in hubs.items() if k != wid and h.running()]
+                    limit = to_int(APP.cfg.get("android_sandbox_max"), ANDROID_SANDBOX_MAX, lo=1, hi=16)
+                    if len(others) >= limit:
+                        raise android.AndroidError(f"{len(others)} sandboxed emulators already run on this server (at most {limit}); "
+                                                   "try again when one stops (after 30 minutes unused)")
+                    current = APP.workspaces.get(wid)
+                    if not current or not android_sandbox(current):
+                        raise android.AndroidError("this folder no longer uses the Android sandbox image")
+                    try:
+                        ensure_sandbox(current)
+                    except ApiError as e:
+                        raise android.AndroidError(e.message)
+                hub = hubs[wid] = android.AndroidHub(
+                    APP.cfg.get("android_dir") or "~/.local/opt/android", os.path.join(APP.data_dir, "android", "sandbox", wid),
+                    fake=os.environ.get("STUDIO_ANDROID_FAKE") or None, container=sandbox_name(ws), folder=ws["path"], prepare=prepare,
+                    avd_dir=os.path.join(APP.data_dir, "sandbox_homes", wid, ".android", "avd"))
+        return hub
     if getattr(APP, "android", None) is None:
         APP.android = android.AndroidHub(APP.cfg.get("android_dir") or "~/.local/opt/android", getattr(APP, "data_dir", None) or tempfile.gettempdir(),
                                          fake=os.environ.get("STUDIO_ANDROID_FAKE") or None,
                                          gpu=APP.cfg.get("android_gpu") or "software", gpu_device=APP.cfg.get("android_gpu_device") or "")
     return APP.android
+
+
+def stop_android_hub(ws):
+    """The folder's container is going away: its emulator goes with it."""
+    hub = APP.__dict__.get("android_ws", {}).pop(ws["id"], None)
+    if hub:
+        try:
+            hub.stop()
+        except Exception:
+            pass
 
 
 def android_available():
@@ -9572,11 +9682,14 @@ def android_available():
 
 
 def android_here(run):
-    """The emulator runs on this machine and an app inside it can reach this machine (10.0.2.2 is its 127.0.0.1), so only
-    admins' folders whose commands run here get the tool; the Sandbox's own Android image is not made yet."""
+    """Where the android tool works: a folder on the Sandbox's Android image (anyone's: its emulator runs inside its own
+    container, where 10.0.2.2 is the container), or an admin's folder with the Sandbox off, whose emulator runs on this
+    machine and reaches its services at 10.0.2.2, which is why only admins have that one."""
     ws = getattr(run, "ws", None)
-    if not APP.cfg.get("android", True) or not ws or ws.get("helper") or sandboxed(ws):
+    if not APP.cfg.get("android", True) or not ws or ws.get("helper"):
         return False
+    if sandboxed(ws):
+        return android_sandbox(ws)
     auth = getattr(APP, "auth", None)
     return bool(auth and (auth.users.get(getattr(run, "owner", None)) or {}).get("role") == "admin") and android_available()
 
@@ -9593,6 +9706,8 @@ ANDROID_ASKS = {"install", "launch"}
 ANDROID_LOOKS = ("install", "launch", "screen", "tap", "type", "key", "swipe")
 ANDROID_APP_NOTE = ("The app runs inside the emulator, which reaches this machine's own services at 10.0.2.2 (the emulator's name for "
                     "127.0.0.1 here), and the internet.")
+ANDROID_SANDBOX_NOTE = ("The app runs inside this folder's own emulator, in its sandbox container: 10.0.2.2 is that container (a server "
+                        "your commands start there), and the internet only as the folder's sandbox settings allow.")
 # A real phone (2026-12-15, the user's request): the user's own device, with their messages, accounts and other apps.
 # Installing and launching always ask, even with auto-run; looking and acting only while the app this run installed or
 # launched is in front, so the agent never reads or touches the rest of the phone.
@@ -9607,16 +9722,17 @@ def tool_android(run, args):
     if action not in ("install", "launch", "screen", "tap", "type", "key", "swipe", "logcat", "stop"):
         raise ApiError(400, "action must be install, launch, screen, tap, type, key, swipe, logcat or stop")
     if not android_here(run):
-        raise ApiError(400, "Android is only for admins' folders with the Sandbox off, on a machine with the Android SDK (Tools & setup → Android)")
+        raise ApiError(400, "Android needs a folder on the Sandbox's Android image (Sandbox settings → Android), or an admin's folder "
+                            "with the Sandbox off, on a machine with Tools & setup → Android apps and emulator")
     if not getattr(run, "vision", False):
         raise ApiError(400, ANDROID_NEEDS_VISION)
-    hub = android_hub()
+    hub = android_hub(run.ws)
     phone = hub.is_phone()
     if action in ANDROID_ASKS and (phone or not run.auto_commands):
         what = args.get("apk") if action == "install" else args.get("package")
         where = f"on the phone {hub.status(devices=True)['device']}" if phone else ""
         decision, note = run.ask(kind="command", command=f"android {action} {what or ''} {where}".strip() + "\n  " +
-                                 (ANDROID_PHONE_NOTE if phone else ANDROID_APP_NOTE), must_ask=phone)
+                                 (ANDROID_PHONE_NOTE if phone else ANDROID_SANDBOX_NOTE if hub.container else ANDROID_APP_NOTE), must_ask=phone)
         if decision != "accept":
             return False, "Not done", f"The user rejected android {action}." + (f" Note: {note}" if note else "")
     if phone and action in ("screen", "tap", "type", "key", "swipe"):
@@ -11682,7 +11798,7 @@ def run_command(run, command, extra_env=None):
         return helper_run(run, command, {**({"STUDIO_OP_ID": run.op_now} if getattr(run, "op_now", "") else {}),
                                          **({"STUDIO_START_MARK": run.start_mark} if getattr(run, "start_mark", None) else {}), **(extra_env or {})})
     timeout = APP.cfg["command_timeout_s"]
-    if android_here(run):
+    if android_here(run) and not sandboxed(run.ws):      # the Android image sets them itself
         extra_env = {**android.build_env(android_hub().paths()), **(extra_env or {})}
     extra_env = {**({"STUDIO_OP_ID": run.op_now} if getattr(run, "op_now", "") else {}),
                  **({"STUDIO_START_MARK": run.start_mark} if getattr(run, "start_mark", None) else {}), **(extra_env or {})}
@@ -13061,17 +13177,33 @@ def browser_hold(req):
     return view.state()
 
 
-@route("GET", "/api/android/status", admin=True)
+def android_hub_for(req):
+    """The emulator the Android tab asks about: the folder's own when `ws` names a folder on the Sandbox's Android image
+    (anyone with that folder), else this machine's one emulator or phone (admins only)."""
+    wid = req.query.get("ws") if req.command == "GET" else req.body.get("ws")
+    if wid:
+        ws = req.workspace()
+        if android_sandbox(ws):
+            return android_hub(ws)
+    if req.current_user["role"] != "admin":
+        raise ApiError(403, "Android here is for admins; in your folders, turn on Android in the Sandbox settings")
+    return android_hub()
+
+
+@route("GET", "/api/android/status")
 def android_status(req):
-    return android_hub().status(devices=True)
+    hub = android_hub_for(req)
+    return {**hub.status(devices=True), "sandboxed": bool(hub.container)}
 
 
-@route("POST", "/api/android/device", admin=True)
+@route("POST", "/api/android/device")
 def android_device(req):
     """Work on the emulator (serial "") or on a connected phone; pair or connect one over Wireless debugging; disconnect it."""
-    hub, action = android_hub(), req.field("action")
+    hub, action = android_hub_for(req), req.field("action")
     if not hub.available():
         raise ApiError(409, "the Android SDK is not installed (Tools & setup → Android)")
+    if hub.container and action not in ("use", "quality"):
+        raise ApiError(400, "a sandboxed folder has its own emulator only; phones connect in an admin's folder with the Sandbox off")
     try:
         if action == "use":
             hub.use(str(req.body.get("serial") or ""))
@@ -13101,9 +13233,9 @@ def android_device(req):
     return hub.status(devices=True)
 
 
-@route("POST", "/api/android/power", admin=True)
+@route("POST", "/api/android/power")
 def android_power(req):
-    hub, action = android_hub(), req.field("action")
+    hub, action = android_hub_for(req), req.field("action")
     if action == "start":
         if not hub.available():
             raise ApiError(409, "the Android SDK is not installed (Tools & setup → Android)")
@@ -13119,10 +13251,10 @@ def android_power(req):
     return hub.status()
 
 
-@route("GET", "/api/android/frame", admin=True)
+@route("GET", "/api/android/frame")
 def android_frame(req):
     """The newest frame after `after`, by long polling, as base64 JPEG (PNG for a screenshot)."""
-    hub = android_hub()
+    hub = android_hub_for(req)
     out = hub.status()
     if out["state"] != "ready":
         return {**out, "seq": 0}
@@ -13136,10 +13268,10 @@ def android_frame(req):
     return out
 
 
-@route("GET", "/api/android/screenshot", admin=True)
+@route("GET", "/api/android/screenshot")
 def android_screenshot(req):
     """The emulator's screen at full size as a PNG to save (the tab's frames are 540 wide)."""
-    hub = android_hub()
+    hub = android_hub_for(req)
     if hub.live() != "ready":
         raise ApiError(409, "the emulator is not running" if not hub.is_phone() else "the phone is not connected")
     try:
@@ -13155,10 +13287,10 @@ def android_screenshot(req):
     req.wfile.write(data)
 
 
-@route("POST", "/api/android/input", admin=True)
+@route("POST", "/api/android/input")
 def android_input(req):
     """The user's touch and keys on the Android tab, in device pixels."""
-    hub, events = android_hub(), req.field("events")
+    hub, events = android_hub_for(req), req.field("events")
     if not isinstance(events, list) or not 0 < len(events) <= 20 or not all(isinstance(e, dict) for e in events):
         raise ApiError(400, "events is a list of at most 20 input events")
     if hub.live() != "ready":

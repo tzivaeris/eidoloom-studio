@@ -258,8 +258,14 @@ class AndroidHub:
     """One emulator for Studio, or a phone the user connected (`target`). Every adb call names its serial, so another
     device plugged in is never touched."""
 
-    def __init__(self, home, data_dir, fake=None, gpu="software", gpu_device=""):
+    def __init__(self, home, data_dir, fake=None, gpu="software", gpu_device="", container=None, folder=None, prepare=None, avd_dir=""):
         self.home, self.data_dir = os.path.expanduser(home), data_dir
+        # A sandboxed folder's own emulator (the Sandbox's Android image): every adb, emulator and build-tools program
+        # runs inside that folder's container through `docker exec`, so the app's 10.0.2.2 is the container, never this
+        # machine. folder is the project's path here, which the container sees as /work; prepare() makes sure the
+        # container is up (it may have been removed when the folder's sandbox settings changed). No phones there.
+        self.container, self.folder, self.prepare = container, folder, prepare
+        self.avd_dir = avd_dir                   # where the container's emulator device lies on this machine (its home)
         try:
             self.quality = json.load(open(os.path.join(data_dir, "android", "view.json"))).get("quality", "medium")
         except (OSError, ValueError, AttributeError):
@@ -278,7 +284,24 @@ class AndroidHub:
         threading.Thread(target=self.janitor, daemon=True).start()
 
     # ------------------------------------------------------------------ the device
+    def cmd(self, argv):
+        """argv as it is run: inside the folder's container, or here."""
+        return ["docker", "exec", "-i", self.container, *argv] if self.container else list(argv)
+
+    def in_container(self, path):
+        """A path in the project as the container sees it (/work/...)."""
+        if not self.container or not self.folder:
+            return path
+        rel = os.path.relpath(os.path.realpath(path), os.path.realpath(self.folder))
+        if rel.startswith(".."):
+            raise AndroidError("the APK must be inside the project")
+        return "/work/" + rel.replace(os.sep, "/")
+
     def paths(self):
+        if self.container:
+            # the image's own layout (sandbox/images/android.Dockerfile); its PATH finds the programs
+            return {"home": "/opt/android", "sdk": "/opt/android/sdk", "jdk": "/opt/android/jdk", "avd": "", "user": "",
+                    "gradle": "/opt/android/gradle/bin", "adb": "adb", "emulator": "emulator"}
         if self.fake:
             return {"home": self.fake, "sdk": self.fake, "jdk": self.fake, "avd": self.fake, "user": self.fake, "gradle": "",
                     "adb": os.path.join(self.fake, "adb"), "emulator": os.path.join(self.fake, "emulator")}
@@ -299,13 +322,15 @@ class AndroidHub:
         if not p:
             raise AndroidError("the Android SDK is not installed (Tools & setup → Android)")
         try:
-            r = subprocess.run([p["adb"], *args], input=data, capture_output=True, text=True, timeout=timeout, env=self.env())
+            r = subprocess.run(self.cmd([p["adb"], *args]), input=data, capture_output=True, text=True, timeout=timeout, env=self.env())
         except subprocess.TimeoutExpired:
             raise AndroidError(f"adb {args[0]} took longer than {timeout} s")
         return r.returncode, (r.stdout + r.stderr).strip()
 
     def devices(self):
         """Phones adb sees (the emulator left out: it is chosen as the emulator)."""
+        if self.container:
+            return []                            # a folder's container sees no phones
         try:
             code, out = self.adb_plain("devices", "-l", timeout=15)
         except AndroidError:
@@ -423,6 +448,8 @@ class AndroidHub:
     def use(self, serial):
         """Work on a phone (its serial) or on the emulator (""). The live view and the screen size start afresh."""
         with self.lock:
+            if serial and self.container:
+                raise AndroidError("a sandboxed folder has its own emulator only; phones connect in an admin's folder with the Sandbox off")
             if serial and serial.startswith("emulator-"):
                 raise AndroidError("choose the emulator as the emulator, not by its serial")
             if serial and serial not in [d["serial"] for d in self.devices() if d["state"] == "device"]:
@@ -450,6 +477,8 @@ class AndroidHub:
         return self.state if (self.running() or self.state == "failed") else "off"
 
     def env(self):
+        if self.container:
+            return dict(os.environ)              # the image sets the SDK's variables itself
         p = self.paths() or {}
         return {**os.environ, "ANDROID_SDK_ROOT": p.get("sdk", ""), "ANDROID_HOME": p.get("sdk", ""),
                 "ANDROID_AVD_HOME": p.get("avd", ""), "ANDROID_USER_HOME": p.get("user", ""), "JAVA_HOME": p.get("jdk", ""),
@@ -470,6 +499,8 @@ class AndroidHub:
         return env
 
     def gpu_args(self):
+        if self.container:
+            return ["-gpu", "swiftshader_indirect"]     # no graphics card in a sandbox
         return ["-gpu", "host"] if self.gpu == "host" else ["-gpu", "swiftshader_indirect"]
 
     def adb(self, *args, timeout=30, data=None, text=True):
@@ -477,7 +508,7 @@ class AndroidHub:
         if not p:
             raise AndroidError("the Android SDK is not installed (Tools & setup → Android)")
         try:
-            r = subprocess.run([p["adb"], "-s", self.serial(), *args], input=data, capture_output=True, timeout=timeout, env=self.env())
+            r = subprocess.run(self.cmd([p["adb"], "-s", self.serial(), *args]), input=data, capture_output=True, timeout=timeout, env=self.env())
         except subprocess.TimeoutExpired:
             raise AndroidError(f"adb {args[0]} took longer than {timeout} s")
         out = r.stdout.decode("utf-8", "replace") if text else r.stdout
@@ -498,7 +529,9 @@ class AndroidHub:
                 p = self.paths()
                 if not p:
                     raise AndroidError("the Android SDK is not installed (Tools & setup → Android)")
-                if not self.fake and not os.access("/dev/kvm", os.R_OK | os.W_OK):
+                if self.container:
+                    self.start_in_container()
+                elif not self.fake and not os.access("/dev/kvm", os.R_OK | os.W_OK):
                     raise AndroidError("this account cannot use /dev/kvm, so the emulator would be far too slow; "
                                        "add it to the kvm group (sudo usermod -aG kvm $USER) and log in again")
                 os.makedirs(os.path.dirname(self.logfile), exist_ok=True)
@@ -506,7 +539,7 @@ class AndroidHub:
                 # host: it draws on the card config android_gpu_device names (a second, small card)
                 argv = [p["emulator"], "-avd", AVD_NAME, "-no-window", "-no-audio", "-no-snapshot", "-no-boot-anim",
                         *self.gpu_args(), "-port", str(PORT)]
-                self.proc = subprocess.Popen(argv, stdout=open(self.logfile, "ab"), stderr=subprocess.STDOUT,
+                self.proc = subprocess.Popen(self.cmd(argv), stdout=open(self.logfile, "ab"), stderr=subprocess.STDOUT,
                                              stdin=subprocess.DEVNULL, env=self.env(), start_new_session=True)
                 self.state, self.error, self.booted_at = "booting", "", time.time()
                 threading.Thread(target=self.watch_boot, args=(self.proc,), daemon=True).start()
@@ -519,6 +552,18 @@ class AndroidHub:
                     raise AndroidError("the emulator did not start: " + self.error)
                 time.sleep(0.5)
             raise AndroidError(f"Android did not finish booting in {BOOT_S} s")
+
+    def start_in_container(self):
+        """The folder's container is up, can use /dev/kvm, and has its emulator device (made on first use)."""
+        if self.prepare:
+            self.prepare()
+        try:
+            r = subprocess.run(self.cmd(["sh", "-c", "test -r /dev/kvm -a -w /dev/kvm && studio-avd"]), capture_output=True, text=True, timeout=120)
+        except subprocess.TimeoutExpired:
+            raise AndroidError("making the emulator's device took longer than 2 minutes")
+        if r.returncode != 0:
+            raise AndroidError("the folder's sandbox cannot run the emulator: " + ((r.stderr or r.stdout).strip()[-300:]
+                               or "no /dev/kvm in it (is this the Android image, and is KVM on here?)"))
 
     def watch_boot(self, proc):
         end = time.time() + BOOT_S
@@ -559,6 +604,9 @@ class AndroidHub:
                 proc.wait(timeout=15)
             except subprocess.TimeoutExpired:
                 os.killpg(proc.pid, 15)
+            if self.container:
+                # ending docker exec does not end what it started inside
+                subprocess.run(self.cmd(["pkill", "-f", "qemu-system|emulator"]), capture_output=True, timeout=15)
 
     def janitor(self):
         while True:
@@ -583,7 +631,7 @@ class AndroidHub:
         out = {"available": self.available(), "state": self.live(), "error": "" if self.is_phone() else self.error,
                "serial": self.serial(), "since": None if self.is_phone() else (self.booted_at if self.running() else None),
                "target": "phone" if self.is_phone() else "emulator", "emulator": self.state if (self.running() or self.state == "failed") else "off",
-               "device": ((phone or {}).get("model") or self.target) if self.is_phone() else device_label((self.paths() or {}).get("avd", "")),
+               "device": ((phone or {}).get("model") or self.target) if self.is_phone() else device_label(self.avd_dir if self.container else (self.paths() or {}).get("avd", "")),
                "quality": self.quality}
         if devices:
             out["phones"] = self.devices()
@@ -592,6 +640,13 @@ class AndroidHub:
     # ------------------------------------------------------------------ apps
     def package_of(self, apk):
         """The application id inside an APK, read by the build tools' aapt2, else by apkanalyzer."""
+        if self.container:
+            script = ('a=$(ls -d /opt/android/sdk/build-tools/*/aapt2 | sort -V | tail -1); "$a" dump packagename "$1" 2>/dev/null '
+                      '|| apkanalyzer manifest application-id "$1"')
+            r = subprocess.run(self.cmd(["sh", "-c", script, "_", self.in_container(apk)]), capture_output=True, text=True, timeout=60)
+            if r.returncode == 0 and r.stdout.strip():
+                return r.stdout.strip().splitlines()[0]
+            raise AndroidError("cannot read the app's package name from " + os.path.basename(apk))
         p = self.paths() or {}
         tools = sorted(os.listdir(os.path.join(p["sdk"], "build-tools"))) if os.path.isdir(os.path.join(p.get("sdk", ""), "build-tools")) else []
         if tools:
@@ -608,7 +663,7 @@ class AndroidHub:
     def install(self, apk):
         self.ready()
         pkg = self.package_of(apk)
-        out = self.adb("install", "-r", "-t", "-g", apk, timeout=180)
+        out = self.adb("install", "-r", "-t", "-g", self.in_container(apk), timeout=180)
         if "Success" not in out:
             raise AndroidError("install failed: " + out.strip()[-300:])
         return pkg
@@ -822,8 +877,8 @@ class AndroidHub:
             # reader hands a frame over only when the next one starts, and a still screen sends no next one, so the
             # tab showed the screen one change behind (2026-12-15, the user: a pawn's final square appeared only after
             # the next move). When adb has been quiet for SETTLE_AFTER, a screenshot is sent as the frame (settle_loop).
-            src = subprocess.Popen([p["adb"], "-s", self.serial(), "exec-out", "screenrecord", "--output-format=h264",
-                                    "--size", f"{fw}x{fh}", "--bit-rate", str(rate), "-"],
+            src = subprocess.Popen(self.cmd([p["adb"], "-s", self.serial(), "exec-out", "screenrecord", "--output-format=h264",
+                                             "--size", f"{fw}x{fh}", "--bit-rate", str(rate), "-"]),
                                    stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL, env=self.env(), start_new_session=True)
             # passthrough, not an fps filter: the filter held one more frame back, waiting for the next one's time
             self.stream = subprocess.Popen([ffmpeg, "-loglevel", "error", "-f", "h264", "-i", "-", "-fps_mode", "passthrough", "-q:v", str(q),

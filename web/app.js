@@ -1974,6 +1974,7 @@ function updateWsUI() {
   updateComposerState();
 }
 function updateSandboxToggle() {
+  if (S.config) configButtons();      // the phone button follows the folder's Android sandbox
   const btn = $('#tg-sandbox'), required = !!(S.config && S.config.sandbox_required), locked = required || !!(S.ws && S.ws.owner);
   const pc = !!(S.ws && S.ws.helper);       // its commands run on that computer, never in a sandbox here
   btn.classList.toggle('hidden', !S.ws || pc);
@@ -2010,7 +2011,13 @@ $('#btn-sandbox-cfg').onclick = async () => {
   network.value = S.ws.sandbox_network || 'install';
   const ports = el('input', { class: 'dlg-input', type: 'text', spellcheck: 'false', placeholder: isAdmin() ? 'For example 3000, 5173' : 'Only admins can publish ports', disabled: isAdmin() ? null : true, value: (S.ws.sandbox_ports || []).join(', ') });
   const field = (label, input, note) => el('label', { class: 'dlg-field' }, el('span', { text: label }), input, el('small', { text: note }));
-  const form = el('div', {},
+  // Android: the Sandbox's Android image (the default image plus Android's build tools and an emulator of the folder's own)
+  const droid = el('input', { type: 'checkbox', class: 'sb-android', checked: androidSandboxed() || null });
+  const androidRow = S.config.android_sandbox ? el('label', { class: 'dlg-field' }, el('span', { class: 'sb-android-label' }, droid, ' Android apps'),
+    el('small', { text: "Builds Android apps and runs an Android emulator of this folder's own, inside its sandbox, which the Android tab shows. The first time prepares the Android image (several minutes, about 7 GB)." })) : '';
+  droid.onchange = () => { image.disabled = droid.checked || null; };
+  image.disabled = droid.checked || null;
+  const form = el('div', {}, androidRow,
     field('Docker image', image, 'Clear this to use the default image, which includes Python, Node, Java, Go, Rust, Ruby, PHP and C/C++.'),
     field('Internet access', network, 'With "Install commands only", the agent\'s dependency commands get internet for that command. Terminals get internet only with "Always".'),
     field('Published ports', ports, 'Needs "Always". Servers must listen on 0.0.0.0, then open on localhost on this machine.'));
@@ -2018,7 +2025,8 @@ $('#btn-sandbox-cfg').onclick = async () => {
   if (choice !== 'ok') return;
   const portList = ports.value.split(/[\s,]+/).filter(Boolean).map(Number);
   if (portList.some(p => !Number.isInteger(p) || p < 1 || p > 65535)) { toast('Ports must be numbers from 1 to 65535', 'warn'); return; }
-  saveSandbox({ image: image.value.trim(), network: network.value, ...(isAdmin() ? { ports: portList } : {}) }, () => 'Sandbox settings saved.');
+  const chosen = droid.checked ? S.config.android_image : (image.value.trim() === S.config.android_image ? '' : image.value.trim());
+  saveSandbox({ image: chosen, network: network.value, ...(isAdmin() ? { ports: portList } : {}) }, () => 'Sandbox settings saved.');
 };
 async function setWorkspace(ws, { silent = false, restoring = false } = {}) {
   if (S.ws && S.ws.id === ws.id) { S.ws = ws; updateSandboxToggle(); return true; }
@@ -5677,10 +5685,13 @@ function openAndroidTab(quiet = false) {
   if (quiet && S.active && S.active.kind === 'file' && S.active.dirty) { renderTabs(); return; }
   activateTab(t);
 }
+// A folder on the Sandbox's Android image has its own emulator, inside its container; the tab then names the folder.
+function androidSandboxed() { return !!(S.ws && S.ws.sandbox && S.config.android_image && S.ws.sandbox_image === S.config.android_image); }
 function showAndroid(t) {
   const pane = $('#pane-preview');
   showPane('preview');
   t.closed = false;
+  const mine = androidSandboxed() ? { ws: S.ws.id } : {};
   const img = el('img', { class: 'ad-img', alt: 'The Android emulator', draggable: 'false' });
   const veil = el('div', { class: 'ad-veil' });
   const state = el('span', { class: 'bv-state' });
@@ -5699,12 +5710,13 @@ function showAndroid(t) {
     title: 'Live view quality: Low is quickest over a slow Wi-Fi or a tunnel (360 wide, 1 Mbit/s, 15 frames a second), High is sharpest (720 wide, 8 Mbit/s, 30)',
     onchange: async () => {
       seq = 0;
-      try { paint(await POST('/api/android/device', { action: 'quality', quality: quality.value })); } catch (e) { errToast(e, 'Android'); }
+      try { paint(await POST('/api/android/device', { ...mine, action: 'quality', quality: quality.value })); } catch (e) { errToast(e, 'Android'); }
     } }, ...[['low', 'Low'], ['medium', 'Medium'], ['high', 'High']].map(([v, t]) => el('option', { value: v, text: t })));
+  if (mine.ws) { connect.classList.add('hidden'); target.title = "This folder's own emulator, in its sandbox"; }     // no phones in a sandbox
   const bar = el('div', { class: 'preview-bar live-bar ad-bar' }, el('span', { class: 'live-port ad-label', html: ico('mobile', 13) }, device), target, connect, quality, typed, state, power);
   // The full-size screen as a PNG file (the frames shown here are half size).
   const shot = el('a', { class: 'ad-key', title: 'Save a screenshot (full size)', 'aria-label': 'Save a screenshot', html: ico('camera', 16),
-    href: '/api/android/screenshot', download: '' });
+    href: '/api/android/screenshot' + (mine.ws ? '?ws=' + encodeURIComponent(mine.ws) : ''), download: '' });
   const dock = el('div', { class: 'ad-dock' }, key('undo', 'Back', 'back'), key('home', 'Home', 'home'), key('layers', 'Recent apps', 'recents'),
     el('span', { class: 'ad-sep' }), shot);
   // A phone drawn around the emulator's screen: body, rim, side keys and a camera hole; the dock of keys sits under it.
@@ -5713,14 +5725,14 @@ function showAndroid(t) {
   pane.replaceChildren(el('div', { class: 'ad' }, bar, el('div', { class: 'ad-stage' }, el('div', { class: 'ad-device' }, phone, dock))));
   let seq = 0, scale = 2, alive = true, running = false, onPhone = false;
   const devices = d => {
-    const opts = [['', 'Emulator'], ...(d.phones || []).filter(p => p.state === 'device').map(p => [p.serial, (p.model || 'Phone') + ' · ' + p.serial])];
+    const opts = [['', mine.ws ? "This folder's emulator" : 'Emulator'], ...(d.phones || []).filter(p => p.state === 'device').map(p => [p.serial, (p.model || 'Phone') + ' · ' + p.serial])];
     target.replaceChildren(...opts.map(([v, label]) => el('option', { value: v, text: label })));
     target.value = d.target === 'phone' ? d.serial : '';
   };
-  const refreshDevices = async () => { try { devices(await GET('/api/android/status')); } catch { /* the frame loop shows errors */ } };
+  const refreshDevices = async () => { try { devices(await GET('/api/android/status', mine)); } catch { /* the frame loop shows errors */ } };
   const useDevice = async serial => {
     seq = 0; img.classList.add('hidden');
-    try { const d = await POST('/api/android/device', { action: 'use', serial }); devices(d); paint(d); } catch (e) { errToast(e, 'Android'); refreshDevices(); }
+    try { const d = await POST('/api/android/device', { ...mine, action: 'use', serial }); devices(d); paint(d); } catch (e) { errToast(e, 'Android'); refreshDevices(); }
   };
   // Pairing: Developer options → Wireless debugging → Pair device with pairing code gives an address and a 6-digit code;
   // then the address on the Wireless debugging screen itself (another port) connects. The code goes to adb, not into a log.
@@ -5799,7 +5811,7 @@ function showAndroid(t) {
     };
   };
   const send = async events => {
-    try { await POST('/api/android/input', { events }); } catch (e) { errToast(e, 'Android'); }
+    try { await POST('/api/android/input', { ...mine, events }); } catch (e) { errToast(e, 'Android'); }
   };
   const paint = d => {
     running = d.state === 'ready';
@@ -5818,17 +5830,17 @@ function showAndroid(t) {
       : d.state === 'failed' ? 'The emulator did not start: ' + (d.error || '')
       : d.state === 'booting' ? 'Android is starting (about half a minute)…'
       : onPhone && d.state !== 'ready' ? 'The phone is not connected. Turn Wireless debugging on and press + Phone, or choose the emulator.'
-      : d.state === 'off' ? 'The emulator is stopped. Press Start, or ask the agent to build and run the app.' : '';
+      : d.state === 'off' ? 'The emulator is stopped. Press Start, or ask the agent to build and run the app.' + (mine.ws ? ' It runs inside this folder\'s sandbox; the first start also prepares it, which can take a few minutes.' : '') : '';
     if (d.data) { img.src = `data:${d.mime || 'image/jpeg'};base64,` + d.data; scale = d.scale || scale; }
   };
   power.onclick = async () => {
-    try { paint(await POST('/api/android/power', { action: power.textContent === 'Start' ? 'start' : 'stop' })); } catch (e) { errToast(e, 'Android'); }
+    try { paint(await POST('/api/android/power', { ...mine, action: power.textContent === 'Start' ? 'start' : 'stop' })); } catch (e) { errToast(e, 'Android'); }
   };
   refreshDevices();
   (async () => {
     while (alive && !t.closed && S.active === t && pane.contains(img)) {
       try {
-        const d = await GET('/api/android/frame', { after: seq });
+        const d = await GET('/api/android/frame', { ...mine, after: seq });
         if (d.seq > seq) seq = d.seq;
         paint(d);
         if (d.state !== 'ready') await sleep(1500);
@@ -8998,7 +9010,7 @@ async function syncCatchUp() {
   if (act && act.run && A.run !== act.run) syncApply({ type: 'run_started', ws: S.ws.id, session: act.session || A.session, run: act.run });
 }
 // What the settings show or hide; again whenever they are read once more.
-function configButtons() { $('#act-android').classList.toggle('hidden', !(isAdmin() && S.config.android)); }
+function configButtons() { $('#act-android').classList.toggle('hidden', !((isAdmin() && S.config.android) || androidSandboxed())); }
 function configLater() {
   setTimeout(async () => {
     try { S.config = await GET('/api/config'); configButtons(); codexUsageInit(); effortChip(); }

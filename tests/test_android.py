@@ -167,6 +167,7 @@ def test_studio(state):
     if os.path.exists(state):
         os.remove(state)
     os.environ["STUDIO_ANDROID_FAKE"] = FAKE
+    os.environ["PATH"] = FAKE + os.pathsep + os.environ["PATH"]      # its fake docker, for the Android sandbox
     work = tempfile.mkdtemp(prefix="android-test-")
     folder = os.path.join(work, "app")
     os.makedirs(folder)
@@ -247,8 +248,46 @@ def test_studio(state):
                 check("route: input refused while stopped", False)
             except Exception as e:
                 check("route: input refused while stopped", "409" in str(getattr(e, "status", "")) or "409" in str(e), e)
+            sandbox_tests(st, model, state, work)
     finally:
         mock.terminate()
+
+
+def sandbox_tests(st, model, state, work):
+    """A folder on the Sandbox's Android image: its own emulator inside its container (a fake docker here), the APK
+    passed by its path there, /dev/kvm given to that container only, and no phones."""
+    folder = os.path.join(work, "droid")
+    os.makedirs(folder)
+    open(os.path.join(folder, "app.apk"), "wb").write(b"PK fake")
+    ws = st.open_folder(folder)
+    image = st.call("GET", "/api/config")["android_image"]
+    out = st.call("POST", "/api/workspace/sandbox", {"ws": ws, "enabled": True, "image": image, "network": "off"})
+    check("sandbox: the folder chooses the Android image", out["workspace"]["sandbox_image"] == image and out["workspace"]["sandbox"] is True, out)
+    boxes = json.load(open(state + ".docker.json"))["containers"]
+    box = next(v for k, v in boxes.items() if k.endswith(ws))
+    has_kvm = os.path.exists("/dev/kvm")
+    check("sandbox: its container gets /dev/kvm" if has_kvm else "sandbox: no /dev/kvm here, so none is passed",
+          ("/dev/kvm" in box["args"]) == has_kvm, box["args"])
+    status = st.call("GET", f"/api/android/status?ws={ws}")
+    check("sandbox: the tab's status is the folder's own emulator", status.get("sandboxed") is True and status.get("phones") == [], status)
+    try:
+        st.call("POST", "/api/android/device", {"ws": ws, "action": "pair", "address": "192.168.1.20:37099", "code": "123456"})
+        check("sandbox: no phones from a sandboxed folder", False)
+    except Exception as e:
+        check("sandbox: no phones from a sandboxed folder", "own emulator only" in str(e), e)
+    events = []
+    res = st.send(ws, "tap the android button", model, auto_commands=False).wait(on_approval=lambda ev: "accept", on_event=events.append)
+    cards = [e for e in events if e.get("type") == "approval"]
+    check("sandbox: install asks without auto-run and says the app stays in the folder's container",
+          cards and "its sandbox container" in (cards[0].get("command") or "") and "this machine's own services" not in (cards[0].get("command") or ""), cards[:1])
+    results = [e for e in events if e.get("type") == "tool_result"]
+    check("sandbox: install and tap ran inside the container", [r.get("ok") for r in results[:2]] == [True, True], [(r.get("summary"), r.get("ok")) for r in results])
+    log = json.load(open(state + ".docker.json"))["log"]
+    check("sandbox: the emulator and adb ran through docker exec", any(l[:1] == ["exec"] for l in log), log[-5:])
+    sj = json.load(open(state))
+    check("sandbox: the APK went in by its path in the container", "Pressed 1 times" in res["summary"] or sj.get("installed"), sj.get("installed"))
+    out = st.call("POST", "/api/android/power", {"ws": ws, "action": "stop"})
+    check("sandbox: stopping its emulator", out["state"] == "off", out)
 
 
 def phone_tests(st, ws, model, state):

@@ -665,6 +665,17 @@ try {
     check('a page opened while Studio restarts still shows the Android button', await late.locator('#act-android').isVisible());
     await late.close();
   }
+  {
+    // a folder's own emulator, in its sandbox: one switch in the Sandbox settings (Cancel, so nothing is built here)
+    await page.evaluate(() => document.getElementById('btn-sandbox-cfg').click());
+    await page.waitForSelector('.dialog .sb-android', { timeout: 5000 }).catch(() => {});
+    const box = page.locator('.dialog .sb-android');
+    const shown = await box.count() === 1;
+    if (shown) await box.check();
+    check('the Sandbox settings offer Android apps, which picks the Android image instead of a typed one', shown
+          && await page.locator('.dialog input.dlg-input[type="text"]').first().isDisabled());
+    await page.locator('.dialog button:has-text("Cancel")').click().catch(() => {});
+  }
   await page.locator('#act-android').click();
   await page.waitForSelector('.ad .ad-target option', { timeout: 8000 }).catch(() => {});
   check('it opens the Android tab, the emulator chosen', (await page.locator('.ad-target').inputValue().catch(() => 'x')) === ''
