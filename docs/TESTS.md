@@ -8,7 +8,7 @@ This page is the one place for Eidoloom Studio's test counts. Other pages link h
 | --- | --- | --- |
 | Backend | `python3 tests/test_backend.py` | Studio's API end to end, against a private Studio and a fake model server (`mock_gateway.py`): accounts and rights, files, the agent's tools and every guard, approvals, the audit log, sandboxes (with a stand-in Docker), tool servers, media tools, the benchmark's scoring |
 | Browser | `cd tests/browser && npm install && npx playwright install chromium && node run.mjs` | The web app in real Chromium against a private Studio and the same fake model server: the editor, chat, cards, terminals, settings, phones and tablets |
-| Android | `python3 tests/test_android.py` | The Android hub, the agent's `android` tool and the `/api/android` routes against a fake adb and emulator (`tests/fake_android`): the emulator, a phone paired over Wireless debugging, installs that always ask on a phone, and looks and taps only at the run's own app |
+| Android | `python3 tests/test_android.py` | The Android hub, the agent's `android` tool and the `/api/android` routes against a fake adb and emulator (`tests/fake_android`): the emulator, a phone paired over Wireless debugging, installs that always ask on a phone, and looks and taps only at the run's own app; a sandboxed folder's own emulator through a fake Docker, with users kept apart; devices, turning and the GPS position |
 | Isolation | `python3 tests/sandbox_isolation.py` | With real Docker, what a command can reach: a project's Sandbox container is started the way Studio starts it and tries to get out (see below), and the temporary copy that runs a `--dry-run` check is checked for what it does and does not protect |
 
 `ONLY=test_sharing python3 tests/test_backend.py` runs one group after the shared setup.
@@ -16,13 +16,13 @@ This page is the one place for Eidoloom Studio's test counts. Other pages link h
 ## Counts
 
 On a fully equipped machine (Ubuntu 24.04 with an English word list, Docker, LibreOffice and bubblewrap, ffmpeg with rubberband, Blender,
-Xvfb, Node with Playwright, and the Android SDK), on 2026-12-15 (release 0.13.0):
+Xvfb, Node with Playwright, the computer helper built, and the Android SDK), on 2026-12-15 (release 0.14.0):
 
 | Suite | Passed | Failed | Skipped |
 | --- | --- | --- | --- |
-| Backend | 2349 | 0 | folders on a person's computer (the computer helper was not built for this run) |
-| Browser | 710 | 0 | folders on a person's computer (the same) |
-| Android | 64 | 0 | none |
+| Backend | 2400 | 0 | none |
+| Browser | 754 | 0 | none |
+| Android | 114 | 0 | none |
 
 ## What the Sandbox keeps a command from
 
