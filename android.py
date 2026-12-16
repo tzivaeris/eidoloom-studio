@@ -698,15 +698,39 @@ class AndroidHub:
             if isinstance(density, bool) or not isinstance(density, int) or not 120 <= density <= 640:
                 raise AndroidError("density is a whole number of dpi from 120 to 640")
         self.ready()
-        if size:
-            self.adb("shell", "wm", "size", size, timeout=15)
-            if density:
-                self.adb("shell", "wm", "density", str(density), timeout=15)
-        else:
-            self.adb("shell", "wm", "size", "reset", timeout=15)
-            self.adb("shell", "wm", "density", "reset", timeout=15)
+        steps = [("size", size)] + ([("density", str(density))] if density else []) if size else [("size", "reset"), ("density", "reset")]
+        # all or nothing: when one step fails after another worked (wm size done, wm density refused), the done ones
+        # are put back as they were, so the device is never left half changed
+        was = self.screen_override()
+        done = []
+        try:
+            for kind, value in steps:
+                self.adb("shell", "wm", kind, value, timeout=15)
+                done.append(kind)
+        except AndroidError as e:
+            undo_failed = []
+            for kind in reversed(done):
+                try:
+                    self.adb("shell", "wm", kind, was[kind] or "reset", timeout=15)
+                except AndroidError as e2:
+                    undo_failed.append(f"wm {kind}: {e2}")
+            if done:
+                self.shape_changed()
+            if undo_failed:
+                raise AndroidError(f"wm {steps[len(done)][0]} failed ({e}), and putting back what had changed failed too "
+                                   f"({'; '.join(undo_failed)}): the screen may be half changed; try again or reset it")
+            raise AndroidError(f"wm {steps[len(done)][0]} failed ({e})" + ("; what had changed was put back" if done else ""))
         self.screen_size = size
         self.shape_changed()
+
+    def screen_override(self):
+        """The size and density overrides now ("" where the device's own is in use), from wm's own answer."""
+        found = {}
+        for kind in ("size", "density"):
+            out = self.adb("shell", "wm", kind, timeout=15)
+            m = re.search(r"Override " + kind + r":\s*(\S+)", out)
+            found[kind] = m[1] if m else ""
+        return found
 
     def rotate(self, orientation):
         """Portrait, landscape, or turn (the other one), with automatic rotation off so it stays."""

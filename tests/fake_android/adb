@@ -21,6 +21,12 @@ if serial and not serial.startswith("emulator-") and serial not in st["phones"]:
     sys.stderr.write(f"adb: device '{serial}' not found\n"); sys.exit(1)
 st["serial"] = serial
 out = ""
+# fault injection: "fail_on" lists commands (args joined by spaces, a prefix is enough) that fail as a device can, once
+# each, so a test sees what a half-done change leaves (wm size worked, wm density failed)
+for i, bad in enumerate(st.get("fail_on", [])):
+    if " ".join(args).startswith(bad):
+        st["fail_on"].pop(i); json.dump(st, open(state_file, "w"))
+        sys.stderr.write(f"Error: {bad} failed (fault injected)\n"); sys.exit(1)
 PNG = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==")
 def save():
     json.dump(st, open(state_file, "w"))
@@ -71,10 +77,14 @@ elif args[:2] == ["shell", "wm"]:
         st["wm_size"] = ""
     elif args[2:3] == ["size"] and len(args) > 3:
         st["wm_size"] = args[3]
+    elif args[2:4] == ["density", "reset"]:
+        st["wm_density"] = ""
     elif args[2:3] == ["density"] and len(args) > 3:
         st["wm_density"] = args[3]
+    elif args[2:3] == ["density"]:
+        out = "Physical density: 420\n" + (f"Override density: {st['wm_density']}\n" if st.get("wm_density") else "")
     else:
-        out = "Physical size: 1080x2400\n"
+        out = "Physical size: 1080x2400\n" + (f"Override size: {st['wm_size']}\n" if st.get("wm_size") else "")
 elif args[:3] == ["emu", "geo", "fix"]:
     st.setdefault("geo", []).append([float(args[4]), float(args[3])]); out = "OK\n"
 elif args[:2] == ["shell", "getprop"]:

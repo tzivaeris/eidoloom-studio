@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Studio's Android parts against a fake adb and emulator (tests/fake_android): android.py, the agent's android tool
 through a private Studio and the mock gateway, and the /api/android routes. python3 tests/test_android.py"""
+import fcntl
 import json
 import os
 import subprocess
@@ -382,6 +383,39 @@ def shape_tests(st, ws, model, state, folder):
             sj = json.load(open(state))
             check("route: refuses " + why + ", and changes neither the size nor the density", ("400" in str(getattr(e, "status", "")) or "400" in str(e))
                   and (sj.get("wm_size"), sj.get("wm_density")) == before, (e, (sj.get("wm_size"), sj.get("wm_density"))))
+    # a step that fails after another worked: wm size done, wm density refused by the device (fault injected in the fake
+    # adb); the size goes back to what it was, with an override before it and without
+    def fault(*cmds):
+        with open(state + ".lock", "a") as lk:
+            fcntl.flock(lk, fcntl.LOCK_EX)
+            sj = json.load(open(state)); sj["fail_on"] = list(cmds); json.dump(sj, open(state, "w"))
+    def screen(body):
+        try:
+            st.call("POST", "/api/android/device", dict(body, action="screen"))
+            return None
+        except Exception as e:
+            return str(e)
+    for start in ("", "1200x1920"):
+        st.call("POST", "/api/android/device", {"action": "screen", "size": start, "density": 300 if start else 0})
+        sj = json.load(open(state)); before = (sj.get("wm_size") or "", sj.get("wm_density") or "")
+        fault("shell wm density 320")
+        err = screen({"size": "1600x2560", "density": 320})
+        sj = json.load(open(state))
+        check(f"route: wm density failing after wm size worked puts the size back ({'an override' if start else 'the device own'} before)",
+              err and "wm density failed" in err and "put back" in err and (sj.get("wm_size") or "", sj.get("wm_density") or "") == before
+              and not sj.get("fail_on"), (err, sj.get("wm_size"), sj.get("wm_density"), before))
+    fault("shell wm density reset")
+    err = screen({"size": ""})
+    sj = json.load(open(state))
+    check("route: a reset whose density step fails puts the size override back too", err and "put back" in err
+          and (sj.get("wm_size"), sj.get("wm_density")) == ("1200x1920", "300"), (err, sj.get("wm_size"), sj.get("wm_density")))
+    fault("shell wm density 320", "shell wm size 1200x1920")
+    err = screen({"size": "1600x2560", "density": 320})
+    check("route: when putting back fails too, the answer says the screen may be half changed", err and "half changed" in err, err)
+    fault()
+    st.call("POST", "/api/android/device", {"action": "screen", "size": ""})
+    sj = json.load(open(state))
+    check("route: a reset afterwards clears both", (sj.get("wm_size") or "", sj.get("wm_density") or "") == ("", ""), (sj.get("wm_size"), sj.get("wm_density")))
     route = [[40.6264, 22.9484], [40.6274, 22.9484]]
     for speed in ("fast", float("nan"), float("inf"), -5, True):
         try:
