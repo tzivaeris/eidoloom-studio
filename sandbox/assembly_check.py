@@ -120,6 +120,7 @@ class Piece:
         vol = sum(dot(a, cross(b, c)) for a, b, c in tris) / 6           # signed: a closed mesh gives its volume
         self.volume = abs(vol) or self.size[0] * self.size[1] * self.size[2]
         self.tris = len(tris)
+        self.tris_list = tris
         areas = [0.5 * math.sqrt(dot(n, n)) for n in (cross(sub(b, a), sub(c, a)) for a, b, c in tris)]
         self.area = sum(areas) or 1e-12
         # the centre of its surface: turns with the piece, unlike the centre of its box
@@ -132,6 +133,33 @@ class Piece:
 
     def __repr__(self):
         return f"{self.name or 'piece'}(size {[round(s, 4) for s in self.size]}, centre {[round(c, 4) for c in self.centre]})"
+
+
+def footprint_fill(tris, a, b, cells=48):
+    """The share of a piece's box, seen along the third axis, that its triangles cover: a grid of cells whose centres
+    fall inside a projected triangle. A disc covers about 78%, a square 100%, a cross of 20% arms about 36%."""
+    lo = [min(p[k] for t in tris for p in t) for k in (a, b)]
+    hi = [max(p[k] for t in tris for p in t) for k in (a, b)]
+    w, h = hi[0] - lo[0], hi[1] - lo[1]
+    if w <= 0 or h <= 0:
+        return 1.0
+    on = set()
+    for t in tris:
+        pts = [((p[a] - lo[0]) / w * cells, (p[b] - lo[1]) / h * cells) for p in t]
+        (x1, y1), (x2, y2), (x3, y3) = pts
+        den = (y2 - y3) * (x1 - x3) + (x3 - x2) * (y1 - y3)
+        if abs(den) < 1e-12:
+            continue
+        for i in range(max(0, int(min(x1, x2, x3))), min(cells, int(max(x1, x2, x3)) + 1)):
+            for j in range(max(0, int(min(y1, y2, y3))), min(cells, int(max(y1, y2, y3)) + 1)):
+                if (i, j) in on:
+                    continue
+                x, y = i + 0.5, j + 0.5
+                l1 = ((y2 - y3) * (x - x3) + (x3 - x2) * (y - y3)) / den
+                l2 = ((y3 - y1) * (x - x3) + (x1 - x3) * (y - y3)) / den
+                if l1 >= -1e-9 and l2 >= -1e-9 and 1 - l1 - l2 >= -1e-9:
+                    on.add((i, j))
+    return len(on) / (cells * cells)
 
 
 def sub(a, b):
@@ -253,7 +281,8 @@ def check_car(ps):
     up = [i for i in others if i != length_axis][0]
     sign = 1 if body.centre[up] >= sum(w.centre[up] for w in wheels) / 4 else -1   # the body is above the wheels
     ground = min(p.lo[up] for p in ps) if sign > 0 else max(p.hi[up] for p in ps)
-    out["found"] = {"axle_axis": "xyz"[axle_axis], "length_axis": "xyz"[length_axis], "up": ("+" if sign > 0 else "-") + "xyz"[up]}
+    out["found"] = {"axle_axis": "xyz"[axle_axis], "length_axis": "xyz"[length_axis], "up": ("+" if sign > 0 else "-") + "xyz"[up],
+                    "body_length": body.size[length_axis]}
     radius = max(wheels[0].size[i] for i in others) / 2
     for w in wheels:
         bottom = w.lo[up] if sign > 0 else w.hi[up]
@@ -357,10 +386,13 @@ def check_fan(ps):
     widest = max(rest, key=lambda p: p.size[across[0]] * p.size[across[1]])
     if base is not widest and base.size[across[0]] * base.size[across[1]] < 0.5 * widest.size[across[0]] * widest.size[across[1]]:
         fail("base_lowest", f"the lowest piece is not a base: it is much narrower than {widest}")
-    # a base that is round or square, not a cross: its footprint fills most of its box (volume against box)
-    box = base.size[0] * base.size[1] * base.size[2]
-    if box and base.volume / box < 0.45:
-        fail("base_round", f"the base fills only {base.volume / box:.0%} of its box: a cross or frame, not a round base")
+    # a base that is round or square, not a cross: seen from above it covers most of its footprint box. Volume against
+    # the 3D box failed a stepped round pedestal that narrows upward (3rep, Swift: 45%); from above a disc covers about
+    # 78% of its box, a square 100%, a cross of 20% arms about 36%
+    fill = footprint_fill(base.tris_list, across[0], across[1])
+    out["found"]["base_fill"] = round(fill, 3)
+    if fill < 0.6:
+        fail("base_round", f"the base's outline from above fills only {fill:.0%} of its box: a cross or frame, not a round base")
     if blades:
         hub = [sum(b.centre[i] for b in blades) / 3 for i in range(3)]
         if (hub[up] - base.centre[up]) * (1 if top_is_high else -1) < 0.3 * (max(p.hi[up] for p in ps) - min(p.lo[up] for p in ps)):

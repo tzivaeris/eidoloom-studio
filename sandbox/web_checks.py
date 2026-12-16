@@ -6,8 +6,9 @@ Chromium through Playwright, with evidence for each:
   synth     a key pressed on the computer keyboard, and one clicked on the page, make sound: an analyser on the audio
             output (every connection to the destination is also sent to it) reads a signal above silence
   solar     the canvas moves, and moving the time slider to its top makes it move faster than at its bottom
-  aquarium  the canvas moves, and a click makes something happen there: more change around the click in the seconds
-            after it than in the seconds before (food falling, fish coming)
+  aquarium  the canvas moves, and a click makes something happen: two copies of the page on one virtual clock (random
+            numbers, time, timers and frames fixed) draw the same frames, and after a click in one they differ (food
+            falling, fish coming); a page that draws differently anyway falls back on change near the spot
 
 Motion is measured by comparing screenshots in the browser (a 2D canvas), so no image library is needed. The result is
 JSON: {"checks": [{"name", "ok", "evidence"}], "errors": [...]}, and an unknown task gives no checks.
@@ -77,6 +78,10 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
     const a = (await page.screenshot({ clip: box })).toString("base64");
     await sleep(gap);
     const b = (await page.screenshot({ clip: box })).toString("base64");
+    return differ(a, b);
+  }
+  // the share of pixels that differ clearly between two PNG screenshots (base64)
+  async function differ(a, b) {
     const p2 = await browser.newPage();
     const share = await p2.evaluate(async ([a, b]) => {
       const load = s => new Promise(r => { const i = new Image(); i.onload = () => r(i); i.src = "data:image/png;base64," + s; });
@@ -95,6 +100,46 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
     return share;
   }
   const full = { x: 0, y: 0, width: 1280, height: 800 };
+  // a copy of the page on a virtual clock: Math.random seeded, performance.now, Date.now, timers and animation frames run
+  // only when __advance(ms) moves the clock, so two copies draw the same frames and a click in one is the only difference
+  // (the 3-rep benchmark: the old click check, change near the spot before and after, failed 9 of 10 reruns of working pages)
+  const FROZEN = () => {
+    let seed = 20261216, now = 0, next = 1, frames = [];
+    const timers = new Map(), t0 = 1.7e12;
+    Math.random = () => { seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0; return seed / 4294967296; };
+    performance.now = () => now;
+    Date.now = () => t0 + now;
+    window.setTimeout = (f, ms, ...a) => { const id = next++; timers.set(id, { f, a, at: now + Math.max(0, +ms || 0) }); return id; };
+    window.setInterval = (f, ms, ...a) => { const every = Math.max(1, +ms || 0), id = next++; timers.set(id, { f, a, at: now + every, every }); return id; };
+    window.clearTimeout = window.clearInterval = id => { timers.delete(id); };
+    window.requestAnimationFrame = f => { const id = next++; frames.push([id, f]); return id; };
+    window.cancelAnimationFrame = id => { frames = frames.filter(x => x[0] !== id); };
+    window.__advance = ms => {
+      const end = now + ms;
+      while (now < end) {
+        now = Math.min(end, now + 16);
+        for (let n = 0; n < 1000; n++) {
+          let due = null;
+          for (const [id, t] of timers) if (t.at <= now && (!due || t.at < due[1].at)) due = [id, t];
+          if (!due) break;
+          if (due[1].every) due[1].at += due[1].every; else timers.delete(due[0]);
+          try { if (typeof due[1].f === "function") due[1].f(...due[1].a); } catch (e) {}
+        }
+        const run = frames; frames = [];
+        for (const [, f] of run) { try { f(now); } catch (e) {} }
+      }
+      return now;
+    };
+  };
+  async function frozenCopy() {
+    const p = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+    await p.addInitScript(FROZEN);
+    await p.goto(url, { waitUntil: "load", timeout: 30000 });
+    await sleep(600);
+    await p.evaluate(() => window.__advance(1500));
+    return p;
+  }
+  const shot = async p => (await p.screenshot({ clip: full })).toString("base64");
   try {
     await page.goto(url, { waitUntil: "load", timeout: 30000 });
     await sleep(2500);
@@ -149,13 +194,32 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
       const moving = await motion(700, full);
       add("the scene moves", moving > 0.002, `${(100 * moving).toFixed(2)} % of pixels change in 0.7 s`);
       const at = { x: 640, y: 300 };
-      const box = { x: at.x - 120, y: at.y - 80, width: 240, height: 260 };
-      const before = (await motion(800, box) + await motion(800, box)) / 2;
-      await page.mouse.click(at.x, at.y);
-      await sleep(300);
-      const after = (await motion(800, box) + await motion(800, box) + await motion(800, box)) / 3;
-      add("a click makes something happen there (food, fish coming)", after > before * 1.3 + 0.002,
-          `${(100 * before).toFixed(2)} % of pixels change around the spot before the click, ${(100 * after).toFixed(2)} % after`);
+      const [one, two] = [await frozenCopy(), await frozenCopy()];
+      await one.mouse.move(at.x, at.y); await two.mouse.move(at.x, at.y);
+      const apart = await differ(await shot(one), await shot(two));
+      if (apart <= 0.0005) {
+        await one.mouse.click(at.x, at.y);
+        let most = 0, when = 0;
+        for (const ms of [300, 700, 1000, 1000, 1000]) {
+          await one.evaluate(m => window.__advance(m), ms);
+          await two.evaluate(m => window.__advance(m), ms);
+          when += ms;
+          const d = await differ(await shot(one), await shot(two));
+          if (d > most) { most = d; }
+        }
+        add("a click makes something happen (food, fish coming)", most > 0.0005,
+            `two copies of the page on one virtual clock drew the same frames; clicked in one at ${at.x},${at.y}, they then differ in up to ${(100 * most).toFixed(2)} % of pixels over ${when / 1000} s`, "measured");
+      } else {
+        // the page draws differently in two copies anyway (new Date(), CSS animations, the network): the old sign
+        const box = { x: at.x - 120, y: at.y - 80, width: 240, height: 260 };
+        const before = (await motion(800, box) + await motion(800, box)) / 2;
+        await page.mouse.click(at.x, at.y);
+        await sleep(300);
+        const after = (await motion(800, box) + await motion(800, box) + await motion(800, box)) / 3;
+        add("a click makes something happen there (food, fish coming)", after > before * 1.3 + 0.002,
+            `the page did not draw the same in two copies (${(100 * apart).toFixed(2)} % apart), so: ${(100 * before).toFixed(2)} % of pixels change around the spot before the click, ${(100 * after).toFixed(2)} % after`);
+      }
+      await one.close(); await two.close();
     }
   } catch (e) {
     out.failed = String(e).slice(0, 300);

@@ -21,6 +21,7 @@ import hmac
 import html
 import http.client
 import io
+import itertools
 import http.cookies
 import http.server
 import importlib.util
@@ -160,6 +161,7 @@ DEFAULT_CONFIG = {
     "done_check": True,           # a plan's "done when" lines need evidence from a command before the run ends
     "stall_check": False,         # tests failing the same way after edits get a note to change approach (off: no gain measured)
     "repro_check": False,         # a bug fix in a project with tests is asked for a test that fails without the fix (off: no gain measured)
+    "size_check": True,           # a 3D part whose size differs from the "A × B × C mm" the user asked for gets a note
     "backup_interval_h": 24,
     "backup_keep": 14,
     "mcp": True,
@@ -13568,7 +13570,75 @@ def tool_mcp(run, name, args):
     failed = result.get("isError") is True
     if crashed:
         text = crashed + "\n\n" + text
+    if not failed and entry["server"] == "forma" and entry["tool"] == "forma_build" and not args.get("scene"):
+        text = with_size_note(run, text)
     return not failed, f"{entry['server']} · {entry['tool']}" + (" failed" if failed else ""), text
+
+
+# Sizes asked as "A × B mm" or "A x B x C cm" (all numbers then one unit, or a unit after each)
+NUM = r"(\d+(?:[.,]\d+)?)"
+UNIT_THEN_X = r"(?:\s*(?:mm|cm|m)(?=\s*[×xX]))?"        # a unit inside the list only before the next ×
+ASKED_SIZE_RE = re.compile(NUM + UNIT_THEN_X + r"\s*[×xX]\s*" + NUM + r"(?:" + UNIT_THEN_X + r"\s*[×xX]\s*" + NUM + r")?\s*(mm|cm|m)\b")
+FORMA_UNIT_RE = re.compile(r"\bunit=(mm|cm|m)\b")
+FORMA_PART_RE = re.compile(r"^- ([^:\s]+): .*?\bsize=\[(-?[\d.]+),(-?[\d.]+),(-?[\d.]+)\]", re.M)
+UNIT_MM = {"mm": 1.0, "cm": 10.0, "m": 1000.0}
+SIZE_TOL = 0.05                # 5%, the 3D benchmark's own tolerance
+SIZE_NOTES_MAX = 2
+SIZE_NOTE = ("Studio compared the size Forma reports for {part}, {got} mm, with the size the user asked for, «{asked}»: {why}. "
+             "If the user's numbers are the outside measures of the whole, change the model so it matches; if they meant "
+             "something else, say so plainly in your reply.")
+
+
+def asked_sizes(run):
+    """The sizes in the user's latest request that names any, in millimetres: [(text, [a, b(, c)])]."""
+    for typed in reversed(user_requests(run)):
+        found = []
+        for m in ASKED_SIZE_RE.finditer(typed):
+            nums = [float(x.replace(",", ".")) * UNIT_MM[m[4]] for x in m.groups()[:3] if x]
+            if all(n > 0 for n in nums):
+                found.append((m[0].strip(), nums))
+        if found:
+            return found
+    return []
+
+
+def size_fits(got, want):
+    """Whether each asked measure matches a different one of the part's three, within SIZE_TOL."""
+    def near(a, b):
+        return abs(a - b) <= SIZE_TOL * b + 0.05
+    return any(all(near(got[i], w) for i, w in zip(order, want)) for order in itertools.permutations(range(3), len(want)))
+
+
+def with_size_note(run, text):
+    """After forma_build: the exported part (the last one listed) against the user's "A × B × C mm" (the 3-rep benchmark
+    of 2026-12-08: Qwen4 and Swift both stood a 40 mm leg on a 3 mm base, 43 mm overall, although Forma printed the size)."""
+    if not APP.cfg.get("size_check", True) or getattr(run, "size_notes", 0) >= SIZE_NOTES_MAX:
+        return text
+    asked = asked_sizes(run)
+    parts = FORMA_PART_RE.findall(text)
+    if not asked or not parts:
+        return text
+    unit = FORMA_UNIT_RE.search(text)
+    scale = UNIT_MM[unit[1]] if unit else 1.0
+    part, *dims = parts[-1]
+    got = [abs(float(x)) * scale for x in dims]
+    if any(size_fits(got, want) for _, want in asked):
+        return text
+    words, want = asked[0]
+    missing = [w for w in want if not any(abs(g - w) <= SIZE_TOL * w + 0.05 for g in got)]
+    fmt = lambda v: f"{v:g}"
+    why = (f"{', '.join(fmt(w) + ' mm' for w in missing)} {'is' if len(missing) == 1 else 'are'} not among its measures"
+           if missing else "the measures do not match one to one")
+    seen = getattr(run, "size_seen", set())
+    key = (part, tuple(round(g, 1) for g in got))
+    if key in seen:
+        return text
+    seen.add(key)
+    run.size_seen = seen
+    run.size_notes = getattr(run, "size_notes", 0) + 1
+    guard_event(run, "triggered", "size_check", "size_differs", part=part, got=[round(g, 2) for g in got], asked=words)
+    got_s = " × ".join(fmt(round(g, 2)) for g in got)
+    return text + "\n\n" + SIZE_NOTE.format(part=part, got=got_s, asked=words, why=why)
 
 
 MAX_TOOL_PICTURES = 8          # a comfyui generate_images batch; fewer left pictures 4-8 without an id for save_picture

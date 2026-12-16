@@ -55,7 +55,8 @@ TOOLS = [
                     "watertight, faces), the lint findings (floating pieces, parts that cut into each other) and a picture of "
                     "the result (four views by default), so you can check it matches what was asked. By default only the last "
                     "part named in the script is exported and drawn, so name the finished object last, or set scene: true for "
-                    "an assembly of named parts. A script that leaves an open or broken mesh is refused with the line and why "
+                    "an assembly of named parts. In an assembly each named part is one piece: shapes joined into one name (add, radial copies) "
+                    "are one piece, so give every piece that must stay separate, such as each blade of a fan, its own name. A script that leaves an open or broken mesh is refused with the line and why "
                     "(strict). save writes the model into the project (.glb .obj .stl .3mf .step; full paths); save_script "
                     "keeps the script as a .forma file there so it can be built again.",
      "inputSchema": {"type": "object", "properties": {

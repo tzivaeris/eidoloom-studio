@@ -255,7 +255,8 @@ def chat_metrics(folder, since):
             elif t == "approval_resolved":
                 decisions[e.get("approval_id")] = e.get("decision")
             elif t == "tool_result":
-                m["calls_failed"] += str(e.get("ok")).lower() == "false"
+                m["calls_failed"] += (str(e.get("ok")).lower() == "false"
+                                      or bool(re.match(r"\s*(Error executing code|Rejected by safe mode)", str(e.get("output") or ""))))
                 cid = e.get("id")
                 if cid not in open_calls:
                     continue

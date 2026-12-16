@@ -12,6 +12,7 @@ Several models go into one OUT_DIR one after the other; finished runs are skippe
 import argparse
 import json
 import os
+import re
 import shutil
 import socket
 import subprocess
@@ -41,13 +42,28 @@ HARD = {
             {"size": (19.63, 17, 8), "genus": 1}),
     "gear": ("a spur gear with 20 teeth, module 2 mm (so 44 mm across the tips), 10 mm thick, with an 8 mm bore",
              {"size": (44, 44, 10), "genus": 1}),
-    "bracket": ("an L-shaped bracket bent from 3 mm plate: one leg 50 mm long, the other 40 mm, both 30 mm wide, with two "
-                "5 mm holes in each leg", {"size": (50, 40, 30), "genus": 4}),
+    # outside sizes: "one leg 40 mm" left open whether the 3 mm base counted, and Qwen4 and Swift both stood the leg on it
+    # (43 mm overall) in the 3-rep benchmark of 2026-12-08 (changed after it, so its results keep the old wording)
+    "bracket": ("an L-shaped bracket bent from 3 mm plate, 50 × 40 mm on the outside: one leg 50 mm long, the other 40 mm, "
+                "both measured to the outer face of the bend, both 30 mm wide, with two 5 mm holes in each leg",
+                {"size": (50, 40, 30), "genus": 4}),
     "car": ("a toy car as separate parts: a body about 120 mm long, four wheels and two axles", {"longest": 120, "pieces": 7, "layout": "car"}),
-    "fan": ("a desk fan as separate parts: a round base, a stand, a motor housing, three blades and a front guard",
+    # each blade its own part: Qwen4 and Swift built the three blades as one radial shape, 5 parts, which failed the count
+    "fan": ("a desk fan as separate parts: a round base, a stand, a motor housing, three blades and a front guard, each of "
+            "the three blades a separate part (7 parts in all)",
             {"pieces": 7, "layout": "fan"}),
 }
 SIZE_TOL = 0.05
+
+
+# Blender's add-on answers a Python error or a safe-mode refusal as a successful call with this text (3rep, Swift's gear in
+# Blender: 11 such calls, failed_calls 0)
+FAILED_OUTPUT_RE = re.compile(r"^\s*(Error executing code|Rejected by safe mode)")
+
+
+def call_failed(event):
+    """A tool result that failed: ok false, or a tool server's error given back as a successful call."""
+    return event.get("ok") is False or bool(FAILED_OUTPUT_RE.match(str(event.get("output") or "")))
 
 
 def check(model_file, want):
@@ -64,8 +80,19 @@ def check(model_file, want):
                 "pieces": facts.get("components"), "volume": facts.get("volume")}, []
     def near(a, b):
         return abs(a - b) <= SIZE_TOL * b
+    placed = assembly_check.check(want["layout"], model_file) if want.get("layout") else {}
+    # "a body about 120 mm long": the body's length, not the whole car's (3rep, Qwen4's Blender car: the body 120 mm, the
+    # wheels 4 mm past it at each end, 128 mm overall, failed)
+    body_len = (placed.get("found") or {}).get("body_length")
+    if body_len:
+        out["body_length"] = round(body_len, 4)
     for scale, unit in ((1000, "m"), (1, "mm")):
         dims = [x * scale for x in size]
+        if body_len and "longest" in want:
+            if near(body_len * scale, want["longest"]):
+                out["unit"] = unit
+                break
+            continue
         if "size" in want and all(near(a, b) for a, b in zip(dims, sorted(want["size"], reverse=True))):
             out["unit"] = unit
             break
@@ -79,7 +106,8 @@ def check(model_file, want):
         if not ok:
             why.append(evidence)
     if "size" in want or "longest" in want:
-        add("size", "unit" in out, f"size {size} is {'as asked' if 'unit' in out else 'not ' + str(want.get('size') or want.get('longest')) + ' mm'} (in metres or millimetres)")
+        what = f"the body's length {out['body_length']}" if "body_length" in out else f"size {size}"
+        add("size", "unit" in out, f"{what} is {'as asked' if 'unit' in out else 'not ' + str(want.get('size') or want.get('longest')) + ' mm'} (in metres or millimetres)")
     if "genus" in want:
         add("holes", facts.get("genus") == want["genus"], f"{facts.get('genus')} holes through it, {'as asked' if facts.get('genus') == want['genus'] else 'not ' + str(want['genus'])}")
     if "pieces" in want:
@@ -88,7 +116,6 @@ def check(model_file, want):
         add("closed", facts.get("watertight"), "closed (watertight)" if facts.get("watertight") else "not closed (watertight)")
     if want.get("layout"):
         # where the parts are, not only how many (the review of 0.10.1: a car passed with a wheel under its middle)
-        placed = assembly_check.check(want["layout"], model_file)
         out["layout"] = placed.get("found")
         for cid, c in (placed.get("checks") or {}).items():
             if cid != "pieces":           # Forma's own count above
@@ -203,7 +230,7 @@ def main():
                     res = studio.send(ws, PROMPT[arm].format(what=table[obj], name=obj, path=path), a.model).wait(
                         on_event=events.append, on_approval=lambda ev: "accept", minutes=a.minutes)
                     calls = [e for e in events if e.get("type") == "tool_call"]
-                    bad = [e for e in events if e.get("type") == "tool_result" and e.get("ok") is False]
+                    bad = [e for e in events if e.get("type") == "tool_result" and call_failed(e)]
                     tools = sorted({str(c.get("name", "")).split("__")[-1] for c in calls})
                     servers_used = sorted({str(c.get("name", "")).split("__")[1] for c in calls if str(c.get("name", "")).startswith("mcp__")})
                     picture = os.path.join(out, "renders", name + ".png")

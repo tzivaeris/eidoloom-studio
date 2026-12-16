@@ -5,6 +5,7 @@ import http.client
 import importlib.util
 import glob
 import json
+import math
 import os
 import shutil
 import socket
@@ -7948,6 +7949,51 @@ def test_assembly_check(tmp):
     boxes_glb(up, [((x, z, y), (sx, sz, sy)) for (x, y, z), (sx, sy, sz) in [body, *axles, *wheels]])
     res = ac.check("car", up)
     check("the same car with Z up passes too (Blender's own axes)", res["ok"] and res["found"]["up"].endswith("z"), res)
+    # the 3-rep benchmark's review (2026-12-16): "a body about 120 mm long" is the body's length, not the whole car's
+    long_axles = [((x, 0.012, 0), (0.005, 0.005, 0.072)) for x in (-0.06, 0.06)]
+    long_wheels = [((x, 0.012, z), (0.024, 0.024, 0.009)) for x in (-0.06, 0.06) for z in (-0.036, 0.036)]
+    past = os.path.join(folder, "car-wheels-past.glb")
+    boxes_glb(past, [body, *long_axles, *long_wheels])
+    res = ac.check("car", past)
+    check("wheels standing past the body's ends: the body's own length is found (0.12), not the whole car's (0.144)",
+          res["ok"] and abs(res["found"]["body_length"] - 0.12) < 1e-6, res.get("found"))
+    square = [((0, 0, 0), (1, 0, 0), (1, 0, 1)), ((0, 0, 0), (1, 0, 1), (0, 0, 1))]
+    cross = [((0.4, 0, 0), (0.6, 0, 0), (0.6, 0, 1)), ((0.4, 0, 0), (0.6, 0, 1), (0.4, 0, 1)),
+             ((0, 0, 0.4), (1, 0, 0.4), (1, 0, 0.6)), ((0, 0, 0.4), (1, 0, 0.6), (0, 0, 0.6))]
+    disc = [((0, 0, 0), (math.cos(2 * math.pi * k / 64), 0, math.sin(2 * math.pi * k / 64)),
+             (math.cos(2 * math.pi * (k + 1) / 64), 0, math.sin(2 * math.pi * (k + 1) / 64))) for k in range(64)]
+    fills = [ac.footprint_fill(t, 0, 2) for t in (square, disc, cross)]
+    check("a base seen from above: a square covers its box, a disc about 78%, a cross of 20% arms about 36% (a stepped "
+          "round pedestal is judged by this, not by volume)", fills[0] > 0.98 and 0.74 < fills[1] < 0.82 and 0.3 < fills[2] < 0.42, fills)
+    import forma_trial
+    check("a Blender error given back as a successful call counts as a failed call (3rep: Swift's gear, 11 of them, 0 counted)",
+          forma_trial.call_failed({"ok": True, "output": "Error executing code: Communication error with Blender"})
+          and forma_trial.call_failed({"ok": True, "output": "Rejected by safe mode: lambda"})
+          and forma_trial.call_failed({"ok": False, "output": ""}) and not forma_trial.call_failed({"ok": True, "output": "Code executed successfully"}))
+    import studio as sm
+    saved_app, saved_guard = getattr(sm, "APP", None), sm.guard_event
+    seen = []
+    sm.APP, sm.guard_event = types.SimpleNamespace(cfg={}), (lambda run, *a, **k: seen.append(a))
+    try:
+        def asked(text):
+            return types.SimpleNamespace(session={"messages": [{"role": "user", "content": text}]})
+        bracket = asked("an L-shaped bracket bent from 3 mm plate, 50 × 40 mm on the outside: one leg 50 mm long, the other 40 mm")
+        out = "OK [2ms] parts=1 unit=mm\n- bracket: V=8 F=12 WT=ok g=4 vol=1 bbox=[0,0,0]..[50,30,43] size=[50.00,30.00,43.00]\n"
+        note = sm.with_size_note(bracket, out)[len(out):]
+        check("a Forma part 50 × 30 × 43 mm against the user's «50 × 40 mm» gets a note naming the 40 mm it lacks (3rep: both models stood the leg on the base)",
+              "«50 × 40 mm»" in note and "40 mm is not among" in note and seen and seen[-1][1:3] == ("size_check", "size_differs"), note)
+        check("the same size again in the run gets no second note", sm.with_size_note(bracket, out) == out)
+        right = out.replace("43.00]", "40.00]")
+        check("a part with the asked size gets none", sm.with_size_note(bracket, right) == right)
+        check("sizes in centimetres, with a unit after each number, compare in millimetres",
+              sm.asked_sizes(asked("a tray 12 cm x 8 cm x 1.5 cm")) == [("12 cm x 8 cm x 1.5 cm", [120.0, 80.0, 15.0])]
+              and sm.asked_sizes(asked("bracket, 50 × 40 mm on the outside")) == [("50 × 40 mm", [50.0, 40.0])])
+        check("a request without a size list (\"about 9 cm tall\", \"3x speed\") gets no note",
+              sm.with_size_note(asked("a mug about 9 cm tall with a 3x zoom"), out) == out)
+        sm.APP = types.SimpleNamespace(cfg={"size_check": False})
+        check("size_check false turns it off", sm.with_size_note(asked("a plate 50 × 40 mm"), out) == out)
+    finally:
+        sm.APP, sm.guard_event = saved_app, saved_guard
 
 
 def test_forma(tmp):
