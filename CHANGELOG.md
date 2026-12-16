@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Test detection also finds a plain test script with no build file (`node test.js`, `*.test.js`, `ruby test.rb`, a Java test class with a main) and Maven or Gradle projects, so test checks and the evidence checks have tests to run in small projects.
+
 - **Evidence before the end.** The agent is no longer taken at its word that the work is done. Before a run that changed files ends, Studio runs the project's tests (asking first unless auto-run is on) and, when they fail, sends the agent what failed once, so it fixes the code before ending (`test_feedback`). An edit or delete that makes tests from before the run check less (fewer assertions or tests, a skip added, a test file deleted) always asks, even with Auto-apply, and names what it removes (`judge_check`). A plan can say what will show the task is done (`done_when`, shown as Done when on the plan card), and the agent is asked for the evidence of each line from a command before it ends (`done_check`). Tests failing exactly the same way after the agent's changes get a note to change approach (`stall_check`), and in a bug fix in a project with tests, the first change to the code asks for a test that fails without the fix (`repro_check`). Each is a config switch, on by default and off in the benchmark runners. Reminders and one card, not walls: a command can still change a test. Not yet measured with a real model.
 
 ## 0.14.0 (2026-12-15)

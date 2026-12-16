@@ -1983,6 +1983,12 @@ def test_improvements(c, projects, cfg_path):
     write("package.json", "[" * 200000)
     check("a very deep package.json is harmless", sm.detect_test_command(probe) == "make test")
     check("a broken package.json is harmless", (write("STUDIO.md", ""), write("Makefile", ""), write("package.json", "{"), sm.detect_test_command(probe))[3] == "python3 -m pytest -q")
+    small = lambda files: (lambda d: ([open(os.path.join(d, n), "w").write(t) for n, t in files.items()], sm.detect_test_command(d))[1])(tempfile.mkdtemp(dir=projects))
+    check("a plain test script with no build file is found: node, ruby, a Java test with a main",
+          small({"semver.js": "", "test.js": ""}) == "node test.js" and small({"a.test.js": ""}) == "node --test"
+          and small({"t.rb": "", "test.rb": ""}) == "ruby test.rb"
+          and "java -cp" in (small({"A.java": "", "ATest.java": "class ATest { public static void main(String[] a) {} }"}) or "")
+          and small({"pom.xml": ""}) == "mvn -q test" and small({"ATest.java": "class ATest {}"}) is None)
     checked = os.path.join(projects, "checked")
     os.makedirs(checked)
     with open(os.path.join(checked, "README.md"), "w") as fh:

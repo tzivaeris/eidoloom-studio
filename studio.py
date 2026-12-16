@@ -17841,6 +17841,29 @@ def detect_test_command(root):
         path = os.path.join(root, folder)
         if os.path.isdir(path) and any(re.fullmatch(r"test.*\.py", name) for name in os.listdir(path)):
             return f"python3 -m unittest discover -s {folder} -p '{pattern}'"
+    if os.path.exists(os.path.join(root, "pom.xml")):
+        return "mvn -q test"
+    if os.path.exists(os.path.join(root, "build.gradle")) or os.path.exists(os.path.join(root, "build.gradle.kts")):
+        return "./gradlew test" if os.path.exists(os.path.join(root, "gradlew")) else "gradle test"
+    # small projects with a plain test script and no build file (2026-12-16: test.js, test.rb and a Java test
+    # with a main were not found, so the evidence checks had no tests to run)
+    try:
+        names = set(os.listdir(root))
+    except OSError:
+        return None
+    for name in ("test.js", "test.mjs", "test.cjs", "tests.js"):
+        if name in names:
+            return f"node {name}"
+    if any(re.fullmatch(r"[\w-]+\.test\.m?js", n) for n in names):
+        return "node --test"
+    for name in ("test.rb", "tests.rb"):
+        if name in names:
+            return f"ruby {name}"
+    if any(re.fullmatch(r"test_\w+\.rb|\w+_test\.rb", n) for n in names):
+        return "for f in test_*.rb *_test.rb; do [ -e \"$f\" ] && { ruby \"$f\" || exit 1; }; done"
+    mains = sorted(n for n in names if re.fullmatch(r"\w+Tests?\.java", n) and "static void main" in read(n))
+    if len(mains) == 1:
+        return (f"d=$(mktemp -d) && javac -d \"$d\" *.java && java -cp \"$d\" {mains[0][:-5]}; s=$?; rm -rf \"$d\"; exit $s")
     return None
 
 
