@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Android: `tests/android_isolation.py` checks with real Docker two users' sandboxed emulators booted at once: each adb sees only its own emulator, neither reaches the other's adb or emulator ports, files, processes and settings stay apart, a screen change failing halfway is put back on the real device, and after a killed emulator, a restarted container and a restarted Studio each comes back alone; a third is refused at the limit. 29/29 here; not in the CI (needs KVM and the Android image).
 - Android: changing the emulator's screen is all or nothing. When `wm density` fails after `wm size` worked, the size is put back as it was, and when putting it back fails too the answer says the screen may be half changed. Tested with faults injected into a fake adb.
 
 - Test detection also finds a plain test script with no build file (`node test.js`, `*.test.js`, `ruby test.rb`, a Java test class with a main) and Maven or Gradle projects, so test checks and the evidence checks have tests to run in small projects.
