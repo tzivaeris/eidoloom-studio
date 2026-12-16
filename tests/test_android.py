@@ -528,7 +528,95 @@ def phone_tests(st, ws, model, state):
         check("phone: a phone that is gone cannot be chosen", "not connected" in str(e), e)
 
 
+def test_image_updates():
+    """Updates and the Android image (2026-12-16): the image carries the SDK it was built from; a changed SDK offers a
+    rebuild, which keeps the earlier image, tries the new one and puts the earlier back when the build or the try
+    fails; idle Android sandboxes are made again from it, busy ones are left. With the fake docker, in process."""
+    print("Updates: the Android image follows the SDK")
+    tmp = tempfile.mkdtemp()
+    home = os.path.join(tmp, "android")
+    for rel, text in (("sdk/platform-tools/adb", ""), ("sdk/emulator/emulator", ""), ("avd/studio-36.ini", ""), ("jdk/release", "JAVA_VERSION=17"),
+                      ("sdk/platforms/android-36/package.xml", "<revision>3</revision>"), ("gradle-9.9.4/bin/gradle", "")):
+        os.makedirs(os.path.dirname(os.path.join(home, rel)), exist_ok=True)
+        open(os.path.join(home, rel), "w").write(text)
+    state = os.path.join(tmp, "state.json")
+    dstate = state + ".docker.json"
+
+    def fake(**change):
+        st = json.load(open(dstate)) if os.path.exists(dstate) else {"containers": {}, "log": []}
+        st.update(change)
+        json.dump(st, open(dstate, "w"))
+        return st
+    fake(images={"strata-sandbox:universal": {"id": "sha256:base1", "created": "2026-12-01"},
+                 "strata-sandbox:android": {"id": "sha256:old", "created": "2026-12-15T09:00:00Z"}})
+    saved_env = {k: os.environ.get(k) for k in ("PATH", "FAKE_ANDROID_STATE")}
+    os.environ["PATH"] = os.path.join(ROOT, "tests", "fake_android") + os.pathsep + os.environ["PATH"]
+    os.environ["FAKE_ANDROID_STATE"] = state
+    import types, threading
+    import studio as sm
+    import updates
+    saved_app = getattr(sm, "APP", None)
+    sm.APP = types.SimpleNamespace(cfg=dict(sm.DEFAULT_CONFIG, android_dir=home), data_dir=os.path.join(tmp, "data"), lock=threading.RLock(),
+                                   runs={}, terminals={}, workspaces={})
+    try:
+        os.makedirs(sm.APP.data_dir)
+        u = updates.Updates(sm.APP.data_dir, ROOT, {"busy": lambda: None, "android_image_state": sm.android_image_state,
+                                                    "android_image_rebuild": sm.android_image_rebuild, "android_image_restore": sm.android_image_restore})
+        item = u.items["android-image"]
+        found = u.check_androidimage(item)
+        check("an image built before the label is offered a rebuild, and says why", found["available"] and "before Studio recorded" in found["detail"], found)
+        fake(containers={"strata-sandbox-idle": {"work": tmp, "args": [], "image": "strata-sandbox:android"},
+                         "strata-sandbox-busy": {"work": tmp, "args": [], "image": "strata-sandbox:android"},
+                         "strata-sandbox-plain": {"work": tmp, "args": [], "image": "strata-sandbox:universal"}})
+        sm.APP.terminals = {"t1": types.SimpleNamespace(ws_id="busy")}
+        message = u.update_androidimage(item)
+        st = fake()
+        check("the rebuild keeps the earlier image as -prev and labels the new one with the SDK",
+              st["images"]["strata-sandbox:android-prev"]["id"] == "sha256:old" and st["images"]["strata-sandbox:android"]["label"], st["images"])
+        check("an idle Android sandbox is made again from it; one with a terminal open and a universal one are left",
+              set(st["containers"]) == {"strata-sandbox-busy", "strata-sandbox-plain"} and "1 idle" in message and "1 in use" in message, (message, list(st["containers"])))
+        found = u.check_androidimage(item)
+        check("then the same SDK: nothing offered", not found["available"] and found["latest"] == "same SDK", found)
+        open(os.path.join(home, "sdk", "platforms", "android-36", "package.xml"), "w").write("<revision>4</revision>")
+        found = u.check_androidimage(item)
+        check("an SDK package updated in Tools & setup: a rebuild is offered", found["available"] and found["latest"] == "the SDK changed", found)
+        u.update_androidimage(item)
+        fake(images=dict(fake()["images"], **{"strata-sandbox:universal": {"id": "sha256:base2", "created": "2026-12-16"}}))
+        found = u.check_androidimage(item)
+        check("a rebuilt sandbox image (the base) offers a rebuild too", found["available"], found)
+        built = fake()["images"]["strata-sandbox:android"]
+        fake(fail_test=True)
+        try:
+            u.update_androidimage(item)
+            check("a rebuilt image that fails its try is not kept", False)
+        except Exception as e:
+            st = fake(fail_test=False)
+            check("a rebuilt image that fails its try is not kept: the earlier one is back and the reason given",
+                  st["images"]["strata-sandbox:android"] == built and "put back" in str(e), (str(e), st["images"]["strata-sandbox:android"]))
+        fake(fail_build=True)
+        try:
+            u.update_androidimage(item)
+            check("a failed build leaves the earlier image", False)
+        except Exception as e:
+            st = fake(fail_build=False)
+            check("a failed build leaves the earlier image in place", st["images"]["strata-sandbox:android"] == built and "put back" in str(e), str(e))
+        u.update_androidimage(item)
+        rebuilt = fake()["images"]["strata-sandbox:android"]
+        message = u.rollback_androidimage(item, {})
+        check("rolling back puts the image of before the rebuild back", fake()["images"]["strata-sandbox:android"] == built and rebuilt != built, message)
+        fake(images={k: v for k, v in fake()["images"].items() if k != "strata-sandbox:android"})
+        check("no Android image built here: Updates lists it as not installed", u.absent(item))
+    finally:
+        sm.APP = saved_app
+        for k, v in saved_env.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+
+
 if __name__ == "__main__":
+    test_image_updates()
     state = os.path.join(tempfile.mkdtemp(), "state.json")
     test_parsing()
     test_settle()

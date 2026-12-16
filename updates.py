@@ -83,6 +83,10 @@ def catalog(root):
         {"id": "sandbox-image", "group": "docker", "name": "Sandbox image (strata-sandbox:universal)", "kind": "sandbox", "auto_ok": False,
          "dockerfile": os.path.join(root, "sandbox", "images", "universal.Dockerfile"),
          "note": "Rebuilt from its Dockerfile with fresh base images and tools (a large download). New sandboxes use it; running ones keep theirs until recreated."},
+        {"id": "android-image", "group": "docker", "name": "Android sandbox image (strata-sandbox:android)", "kind": "androidimage", "auto_ok": False,
+         "note": "Built from what Tools & setup → Android installed, so it downloads nothing. Offered when the SDK, JDK, Gradle or the "
+                 "sandbox image changed since it was built; the earlier image is kept for rolling back. Idle Android sandboxes "
+                 "are created from the new one on next use; folders and their homes stay."},
         # ---- Local models: the checkouts Tools & setup installed (or the config names); their own setup.sh updates them
         {"id": "polystrata", "group": "models", "name": "PolyStrata (local models)", "kind": "localmodel", "key": "polystrata_dir", "home": "terminal", "model_check": True,
          "auto_ok": False, "note": "Gets the newest code, rebuilds the engine for the card and updates the models' settings (its own setup.sh --update). "
@@ -238,6 +242,9 @@ class Updates:
             return not os.path.exists(item["python"])
         if kind == "localmodel":
             return not self.local_path(item)
+        if kind == "androidimage":
+            state = self.hooks.get("android_image_state")
+            return not shutil.which("docker") or not state or state() is None
         if kind == "npx":
             return self.npx_dir(item["package"])[1] is None
         if kind == "npm":
@@ -305,6 +312,27 @@ class Updates:
         age = (time.time() - time.mktime(time.strptime(built, "%Y-%m-%d"))) / 86400 if built else None
         return {"current": f"built {built}" if built else "not built", "latest": "rebuild for fresh tools", "available": age is None or age > 30,
                 "detail": "Offered once the image is more than 30 days old." if age is not None else ""}
+
+    def check_androidimage(self, item):
+        state = self.hooks["android_image_state"]()
+        current = f"built {state['built']}"
+        if not state["now"]:
+            return {"current": current, "latest": "", "available": False,
+                    "detail": "The Android SDK is not installed here any more (Tools & setup → Android), so it cannot be rebuilt."}
+        if not state["stamp"]:
+            return {"current": current, "latest": "rebuild from the SDK here", "available": True,
+                    "detail": "Built before Studio recorded the SDK it came from."}
+        same = state["stamp"] == state["now"]
+        return {"current": current, "latest": "same SDK" if same else "the SDK changed", "available": not same,
+                "detail": "" if same else "The SDK, JDK, Gradle or the sandbox image changed since this image was built."}
+
+    def update_androidimage(self, item):
+        message = self.hooks["android_image_rebuild"]()
+        self.info(item["id"])["prev"] = {"image": "earlier"}       # kept by the hook as <image>-prev
+        return message
+
+    def rollback_androidimage(self, item, prev):
+        return self.hooks["android_image_restore"]()
 
     def npx_dir(self, package):
         found = [d for d in glob.glob(os.path.join(HOME, ".npm", "_npx", "*", "node_modules", *package.split("/"), "package.json"))]

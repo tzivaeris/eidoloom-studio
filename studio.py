@@ -6247,16 +6247,136 @@ def kvm_flags(image):
     return ["--device", "/dev/kvm", "--group-add", str(gid)]
 
 
-def build_android_image():
+ANDROID_SDK_LABEL = "studio.android.sdk"
+
+
+def android_sdk_stamp(paths):
+    """What the Android image is made of, as a short hash: each SDK package's package.xml (its revision), the JDK's
+    release file, the Gradle folder, the Dockerfile and studio-avd, and the base image. Kept on the image as a label, so
+    Updates can say when the SDK changed after it was built. Gradle's dependency cache is left out (it grows with use)."""
+    h = hashlib.sha256()
+
+    def add(name, data):
+        h.update(name.encode() + b"\0" + data + b"\0")
+    base = os.path.realpath(paths["sdk"])
+    for root, dirs, files in os.walk(base):
+        dirs.sort()
+        if root[len(base):].count(os.sep) >= 4:      # system-images/android-36/google_apis/x86_64 is the deepest package
+            dirs[:] = []
+        if "package.xml" in files:
+            try:
+                with open(os.path.join(root, "package.xml"), "rb") as fh:
+                    add(os.path.relpath(root, base), fh.read())
+            except OSError:
+                pass
+    for name, path in (("jdk", os.path.join(paths["jdk"], "release")),
+                       ("dockerfile", os.path.join(SCRIPT_DIR, "sandbox", "images", "android.Dockerfile")),
+                       ("studio-avd", os.path.join(SCRIPT_DIR, "sandbox", "images", "studio-avd"))):
+        try:
+            with open(path, "rb") as fh:
+                add(name, fh.read())
+        except OSError:
+            add(name, b"")
+    add("gradle", os.path.basename(os.path.dirname(paths["gradle"])).encode() if paths.get("gradle") else b"")
+    found = docker("image", "inspect", "-f", "{{.Id}}", DEFAULT_CONFIG["sandbox_image"])
+    add("base", found.stdout.strip().encode() if found.returncode == 0 else b"")
+    return h.hexdigest()[:16]
+
+
+def android_image_state():
+    """None when the Android image is not built here; else {built, stamp (the SDK it was built from, "" for an image
+    from before the label), now (the SDK installed now, "" when it is gone)}."""
+    found = docker("image", "inspect", "-f", "{{.Created}}|{{index .Config.Labels \"" + ANDROID_SDK_LABEL + "\"}}", android_image())
+    if found.returncode:
+        return None
+    created, _, stamp = found.stdout.strip().partition("|")
+    paths = android.found_sdk(APP.cfg.get("android_dir") or "~/.local/opt/android")
+    return {"built": created[:10], "stamp": "" if stamp in ("", "<no value>") else stamp, "now": android_sdk_stamp(paths) if paths else ""}
+
+
+def android_image_test():
+    """(ok, why): the image's JDK, adb and emulator start, and studio-avd is there."""
+    found = docker("run", "--rm", "--entrypoint", "sh", android_image(), "-c",
+                   "java -version >/dev/null 2>&1 && adb version >/dev/null && test -x /opt/android/sdk/emulator/emulator "
+                   "&& command -v studio-avd >/dev/null", timeout=180)
+    return found.returncode == 0, (found.stderr or found.stdout).strip()[-300:] or f"exit {found.returncode}"
+
+
+def refresh_android_sandboxes():
+    """After the Android image changed: removes the containers of that image that nothing uses now (no run, terminal or
+    emulator in their folder), so the next use creates them from the new image; folders and homes are bind mounts and
+    stay. Returns (refreshed, kept busy) as container names."""
+    listed = docker("ps", "-a", "--filter", "name=strata-sandbox-", "--format", "{{.Names}}")
+    names = [n for n in listed.stdout.split() if n.startswith("strata-sandbox-")] if listed.returncode == 0 else []
+    image = android_image()
+    hubs = APP.__dict__.get("android_ws", {})
+    busy_ws = {r.ws.get("id") for r in list(APP.runs.values()) if not r.finished and isinstance(r.ws, dict)}
+    busy_ws |= {getattr(t, "ws_id", None) for t in list(APP.terminals.values())}
+    busy_ws |= {wid for wid, hub in list(hubs.items()) if hub.running()}
+    refreshed, kept = [], []
+    for name in names:
+        uses = docker("inspect", "-f", "{{.Config.Image}}", name)
+        if uses.returncode or uses.stdout.strip() != image:
+            continue
+        wid = name[len("strata-sandbox-"):]
+        if wid in busy_ws:
+            kept.append(name)
+            continue
+        hub = hubs.pop(wid, None)
+        if hub:
+            try:
+                hub.stop()
+            except Exception:
+                pass
+        with SANDBOX_LOCK:
+            docker("rm", "-f", name)
+            SANDBOX_VERIFIED.pop(name, None)
+        refreshed.append(name)
+    return refreshed, kept
+
+
+def android_image_rebuild():
+    """Updates' rebuild: the image as it is kept as <image>-prev, a new one built from the SDK installed now and tried;
+    a failed build or try puts the earlier one back. Returns the words for the Updates row."""
+    image = android_image()
+    prev = image + "-prev"
+    if docker("tag", image, prev).returncode:
+        raise ApiError(503, "the Android image is not built here, so there is nothing to rebuild")
+    try:
+        build_android_image(force=True)
+        ok, why = android_image_test()
+    except ApiError as e:
+        ok, why = False, e.message
+    if not ok:
+        docker("tag", prev, image)
+        raise ApiError(503, f"the rebuilt Android image failed ({why}), so the earlier one was put back")
+    refreshed, kept = refresh_android_sandboxes()
+    return ("Rebuilt the Android image from the SDK installed now"
+            + (f"; {len(refreshed)} idle Android sandbox{'es' if len(refreshed) != 1 else ''} will be created from it on next use" if refreshed else "")
+            + (f"; {len(kept)} in use keep{'s' if len(kept) == 1 else ''} the earlier image until removed in Sandbox settings" if kept else "") + ".")
+
+
+def android_image_restore():
+    """Updates' rollback: the image kept by the last rebuild back in place."""
+    image = android_image()
+    if docker("tag", image + "-prev", image).returncode:
+        raise ApiError(503, "no earlier Android image is kept")
+    refreshed, kept = refresh_android_sandboxes()
+    return "Put the earlier Android image back" + (f"; {len(kept)} sandbox{'es' if len(kept) != 1 else ''} in use keep the rebuilt one until removed" if kept else "") + "."
+
+
+def build_android_image(force=False):
     """The Sandbox's Android image, built from what Tools & setup installed for Android here (each file checked against
     its pinned sha256 when it was downloaded), so the build downloads nothing: the JDK, Gradle, the SDK and Gradle's
-    dependency cache are hard-linked (or copied) into a build folder beside sandbox/images/studio-avd."""
-    if docker("image", "inspect", android_image()).returncode == 0:
+    dependency cache are hard-linked (or copied) into a build folder beside sandbox/images/studio-avd. force builds it
+    again over one that exists (Updates, when the SDK changed)."""
+    if not force and docker("image", "inspect", android_image()).returncode == 0:
         return
     paths = android.found_sdk(APP.cfg.get("android_dir") or "~/.local/opt/android")
     if not paths:
         raise ApiError(503, "the Android image is built from Tools & setup → Android apps and emulator; an admin installs that first")
     build_universal_image()
+    stamp = android_sdk_stamp(paths)
     home = paths["home"]
     stage = os.path.join(APP.data_dir, "android", "image-build")
     shutil.rmtree(stage, ignore_errors=True)
@@ -6278,7 +6398,8 @@ def build_android_image():
             shutil.copytree(cache, os.path.join(stage, "modules-2"), symlinks=True, copy_function=link, dirs_exist_ok=True)
         shutil.copy2(os.path.join(SCRIPT_DIR, "sandbox", "images", "studio-avd"), stage)
         dockerfile = os.path.join(SCRIPT_DIR, "sandbox", "images", "android.Dockerfile")
-        result = docker("build", "-t", android_image(), "-f", dockerfile, "--build-arg", f"BASE={DEFAULT_CONFIG['sandbox_image']}",
+        result = docker("build", "-t", android_image(), "-f", dockerfile, "--label", f"{ANDROID_SDK_LABEL}={stamp}",
+                        "--build-arg", f"BASE={DEFAULT_CONFIG['sandbox_image']}",
                         "--build-arg", f"GRADLE={gradle}", "--build-arg", f"SANDBOX_UID={os.getuid()}",
                         "--build-arg", f"SANDBOX_GID={os.getgid()}", stage, timeout=3600)
     finally:
@@ -22319,7 +22440,9 @@ def make_updates():
     hooks = {"busy": updates_busy, "restart_server": APP.mcp.restart, "server_ready": updates_server_ready, "test": test,
              "server_enabled": lambda name: bool((APP.mcp.spec(name) or {}).get("enabled")),
              "config_get": lambda key: APP.cfg.get(key), "local_stop": local_stop,
-             "models_of": updates_models_of, "model_check": updates_model_check, "restart_app": updates_restart_app}
+             "models_of": updates_models_of, "model_check": updates_model_check, "restart_app": updates_restart_app,
+             "android_image_state": android_image_state, "android_image_rebuild": android_image_rebuild,
+             "android_image_restore": android_image_restore}
     return updates.Updates(APP.data_dir, os.path.dirname(os.path.abspath(__file__)), hooks)
 
 

@@ -24,9 +24,41 @@ def done(code=0, out=""):
     save()
     sys.stdout.write(out)
     sys.exit(code)
+# images, when a test keeps them ({"images": {tag: {"id", "label", "created"}}}); without, every image "exists" as before
+images = st.get("images")
+def opt(flag):
+    return args[args.index(flag) + 1] if flag in args else None
 if args[:1] == ["inspect"]:
     name = args[-1]
-    done(0, "true\n") if name in st["containers"] else done(1)
+    if name not in st["containers"]:
+        done(1)
+    if opt("-f") == "{{.Config.Image}}":
+        done(0, st["containers"][name].get("image", "") + "\n")
+    done(0, "true\n")
+if args[:2] == ["image", "inspect"] and images is not None:
+    img = images.get(args[-1])
+    if not img:
+        sys.stderr.write(f"Error: No such image: {args[-1]}\n"); done(1)
+    fmt = opt("-f") or ""
+    if "Labels" in fmt:
+        done(0, f"{img['created']}|{img.get('label') or '<no value>'}\n")
+    done(0, img["id"] + "\n" if "Id" in fmt else "[{}]\n")
+if args[:1] == ["build"] and images is not None:
+    if st.get("fail_build"):
+        sys.stderr.write("build failed (fault injected)\n"); done(1)
+    label = (opt("--label") or "=").split("=", 1)[1]
+    st["builds"] = st.get("builds", 0) + 1
+    images[opt("-t")] = {"id": f"sha256:built{st['builds']}", "label": label, "created": "2026-12-16T10:00:00Z"}
+    done(0)
+if args[:1] == ["tag"] and images is not None:
+    if args[1] not in images:
+        sys.stderr.write(f"Error: No such image: {args[1]}\n"); done(1)
+    images[args[2]] = dict(images[args[1]])
+    done(0)
+if args[:1] == ["run"] and "--rm" in args:
+    done(1 if st.get("fail_test") or (images is not None and args[args.index("--entrypoint") + 2] not in images) else 0)
+if args[:2] == ["ps", "-a"]:
+    done(0, "".join(n + "\n" for n in st["containers"]))
 if args[:2] == ["image", "inspect"] or args[:1] in (["network"], ["start"], ["build"]):
     done(0)
 if args[:1] == ["rm"]:
@@ -35,7 +67,7 @@ if args[:1] == ["rm"]:
 if args[:1] == ["run"]:
     name = args[args.index("--name") + 1]
     work = next(a.split(":")[0] for a in args if a.endswith(":/work"))
-    st["containers"][name] = {"work": work, "args": args}
+    st["containers"][name] = {"work": work, "args": args, "image": args[args.index("infinity") - 1] if "infinity" in args else ""}
     done(0, "fakeid\n")
 if args[:1] == ["exec"]:
     rest = args[1:]
