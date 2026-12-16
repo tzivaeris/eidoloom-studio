@@ -434,7 +434,8 @@ def plan(req):
         if "evidence red" in ut:
             red = any("Studio ran the project's tests" in n for n in notes)
             if calls.count("write_file") == 0:
-                return "", "Fixing it.", ("write_file", {"path": "calc.py", "content": "def add(a, b):\n    return a * b\n"})
+                # not the right fix's length: written in the same second, Python would run the stale .pyc (CI, 2026-12-16)
+                return "", "Fixing it.", ("write_file", {"path": "calc.py", "content": "def add(a, b):\n    return a * b  # wrong\n"})
             if red and calls.count("write_file") == 1:
                 return "", "Fixing it properly.", ("write_file", right)
             return "", "Done.", ("finish", {"summary": "Fixed add." + (" Tests were red, fixed again." if red else "")})
