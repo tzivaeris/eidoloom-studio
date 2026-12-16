@@ -158,8 +158,8 @@ DEFAULT_CONFIG = {
     "test_feedback": True,        # the project's tests, red when the model ends, go back to it once with what failed
     "judge_check": True,          # an edit or delete weakening tests that were there before the run asks, even with Auto-apply
     "done_check": True,           # a plan's "done when" lines need evidence from a command before the run ends
-    "stall_check": True,          # tests failing the same way after edits get a note to change approach
-    "repro_check": True,          # a bug fix in a project with tests is asked for a test that fails without the fix
+    "stall_check": False,         # tests failing the same way after edits get a note to change approach (off: no gain measured)
+    "repro_check": False,         # a bug fix in a project with tests is asked for a test that fails without the fix (off: no gain measured)
     "backup_interval_h": 24,
     "backup_keep": 14,
     "mcp": True,
@@ -18145,7 +18145,7 @@ def stall_check(run, command, ok, output):
         run.test_fail = None
         return None
     run.saw_red = True
-    if not APP.cfg.get("stall_check", True):
+    if not APP.cfg.get("stall_check", False):
         return None
     sig = failure_signature(output)
     before, run.test_fail = run.test_fail, (sig, run.edits)
@@ -18189,7 +18189,7 @@ def with_repro_note(run, rel, result):
     """After the first edit of a source file in a bug-fix run that has neither touched a test nor seen one fail: a note
     asking for a failing test first (once a run)."""
     ok = result[0] if isinstance(result, tuple) else False
-    if (not ok or not APP.cfg.get("repro_check", True) or run.repro_noted or run.tests_touched or run.saw_red or run.plan_mode
+    if (not ok or not APP.cfg.get("repro_check", False) or run.repro_noted or run.tests_touched or run.saw_red or run.plan_mode
             or not rel.lower().endswith(CODE_EXTS) or is_test_file(rel) or run.timeskip):
         return result
     command = repro_wanted(run)

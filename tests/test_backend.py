@@ -8767,7 +8767,7 @@ def main():
         json.dump({"host": "127.0.0.1", "port": st_port, "gateway": f"http://127.0.0.1:{gw_port}",
                    "workspace_roots": [projects], "default_model": "quartz:strata",
                    "max_turns": 10, "command_timeout_s": 20, "user_root": os.path.join(projects, "studio-users"), "installer_catalog": "test",
-                   "strata_vocab": make_vocab(tmp)}, fh)
+                   "strata_vocab": make_vocab(tmp), "stall_check": True, "repro_check": True}, fh)
     gw = subprocess.Popen([sys.executable, os.path.join(ROOT, "mock_gateway.py"), str(gw_port)],
                           stdout=subprocess.DEVNULL)
     studio = None
