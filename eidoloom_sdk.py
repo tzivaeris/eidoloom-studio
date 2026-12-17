@@ -124,7 +124,7 @@ class Studio:
     def new_chat(self, ws):
         return self.call("POST", "/api/agent/sessions", {"ws": ws})["id"]
 
-    def send(self, ws, message, model, session=None, auto_apply=True, auto_commands=True, goal=False, effort=None, tools=None):
+    def send(self, ws, message, model, session=None, auto_apply=True, auto_commands=True, goal=False, effort=None, tools=None, minutes=None):
         """Sends a message (a new chat unless session is given) and returns its Run. `tools`: "full", "lean" (only files,
         search and commands, no tool servers), or a list of tool names to turn off (Studio tools, "mcp:<server>",
         "user_tools"); the chat keeps it for later messages."""
@@ -137,6 +137,8 @@ class Studio:
         if tools is not None:
             body["tool_set"] = ({"set": tools, "off": []} if isinstance(tools, str)
                                 else {"set": "custom", "off": list(tools)} if tools else {"set": "full", "off": []})
+        if minutes:
+            body["time_limit_s"] = float(minutes) * 60      # Studio tells the model when little time is left
         data = self.call("POST", "/api/agent/send", body)
         return Run(self, data["run"], ws, session)
 

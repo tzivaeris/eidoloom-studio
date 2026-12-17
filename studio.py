@@ -161,7 +161,7 @@ DEFAULT_CONFIG = {
     "done_check": True,           # a plan's "done when" lines need evidence from a command before the run ends
     "stall_check": False,         # tests failing the same way after edits get a note to change approach (off: no gain measured)
     "repro_check": False,         # a bug fix in a project with tests is asked for a test that fails without the fix (off: no gain measured)
-    "size_check": True,           # a 3D part whose size differs from the "A × B × C mm" the user asked for gets a note
+    "size_check": True, "many_rules_check": False, "probe_check": True, "deadline_note": True,           # a 3D part whose size differs from the "A × B × C mm" the user asked for gets a note
     "backup_interval_h": 24,
     "backup_keep": 14,
     "mcp": True,
@@ -8324,6 +8324,9 @@ class Run:
             APP.stream_at = time.time()
         if type_ == "file_changed":
             self.files_made = getattr(self, "files_made", 0) + 1     # progress for progress_check
+            if isinstance(data.get("path"), str) and not checking_file(data["path"]):
+                self.calls_since_code = 0                            # probe_check: the code itself changed
+                self.code_changed = True
             self.edits = getattr(self, "edits", 0) + 1
             if isinstance(data.get("path"), str) and is_test_file(data["path"]):
                 self.tests_touched = True
@@ -10959,7 +10962,9 @@ def rules_unchecked(run):
     if not APP.cfg.get("rule_checks", True) or run.rules_noted or not run.changed or run.plan_mode or not run.tools_enabled:
         return False
     asked = user_requests(run)
-    many = APP.cfg.get("verify_rule", True)     # part of the same change, so one switch turns both off for comparisons
+    # one request with many rules: its rules are the verify rule's job before finish; a second round after it took 21-26% of
+    # every model request on a 24-task coding benchmark (2026-12-16, 38 of 48 runs), so it is opt-in since 2026-12-17
+    many = APP.cfg.get("many_rules_check", False) and APP.cfg.get("verify_rule", True)     # part of the same change, so one switch turns both off for comparisons
     return len(asked) >= 2 or any(SAME_BEHAVIOUR_RE.search(t) or (many and many_requirements(t)) for t in asked)
 
 
@@ -10984,8 +10989,8 @@ MANY_RULES_NOTE = ("\nA request lists several rules. Go through them one at a ti
 # A request that something keeps behaving as it does: on-r1 test 22 of the v3 benchmark ("Without it, the script behaves
 # exactly as now") printed every command in plain runs too, and its summary said "behaves exactly as before".
 SAME_BEHAVIOUR_RE = re.compile(r"\bexactly as (?:now|before|it (?:does|did)|today)\b|\b(?:behaviou?r|output) (?:stays|remains|is) (?:the same|unchanged)\b|"
-                               r"\bsame (?:output|behaviou?r) as (?:now|before)\b|\bwithout changing (?:its|the|how)\b|"
-                               r"ακριβώς όπως (?:τώρα|πριν|σήμερα)|χωρίς να αλλάξει (?:η|το|τι|πώς)", re.I)
+                               r"\bsame (?:output|behaviou?r) as (?:now|before)\b|\bwithout changing (?:how it (?:works|behaves)|what (?:it|they) (?:does|do|prints?|outputs?|returns?)|(?:its|the) (?:behaviou?r|output))\b|"
+                               r"ακριβώς όπως (?:τώρα|πριν|σήμερα)|χωρίς να αλλάξει (?:η συμπεριφορά|η έξοδος|τι (?:κάνει|τυπώνει|επιστρέφει)|πώς (?:δουλεύει|λειτουργεί))", re.I)
 SAME_BEHAVIOUR_NOTE = ("\nA request asks that something keeps behaving as it does («{clause}»). Check that by running the version "
                        "from before your change and the new one with the same input and comparing their output character for character "
                        "(recreate the old file from what you read, for example in a temporary folder), not by reading the code: any "
@@ -13868,10 +13873,12 @@ MAX_SKILLS = 200
 MAX_SKILL_NAME = 80
 MAX_SKILL_DESCRIPTION = 300
 MAX_SKILL_TEXT = 20000
+# Saving on its own (2026-12-17): "before you call finish, ask yourself whether…" made the model save a skill in 42 of 48
+# runs of a coding benchmark, each with its own thinking and a turn; the user's choice since: only when asked.
 SKILLS_PROMPT = """\
 Skills are your own notes, kept between tasks and projects. The user's requests and project rules always come first.
 At the start of every task, look at the saved skills listed below. Once you know what the task involves, if one could apply, call use_skill and follow it before you edit anything.
-Before you call finish, ask yourself whether you worked out something you would do the same way in another project. If so, save it with save_skill first, unless a saved skill already covers it. Write general steps, without this project's paths. Never put passwords, keys or personal data in a skill. Do not save routine things such as a plain typo fix."""
+Save a skill with save_skill only when the user asks you to keep a way of working ("save this as a skill", "remember how to do this"), not on your own at the end of a task. Write general steps, without this project's paths. Never put passwords, keys or personal data in a skill. Do not save routine things such as a plain typo fix."""
 
 
 SKILLS_NOT_PREFERENCES = ("A skill is a way of doing a kind of task. What the user prefers or wants in general (languages, tools, style) is a note "
@@ -16663,18 +16670,73 @@ UNSAVED_NOTE = ("Studio note: you have made {n} calls to {program} since your wo
                 "and save again after each step.")
 
 
+# Checking the check (2026-12-17): on a 24-task coding benchmark the agent made three times the moves of another harness
+# with the same model, much of it writing its own check script and editing it again and again (c-utf8: 161 calls, 56 edits
+# to its own test file, gcc 43 times, objdump; out of time with the code half-changed). PROBE_CALLS tool calls in a row that
+# change no file of the project's code (only tests, check scripts, files outside it, or nothing) get PROBE_NOTE, once more
+# after as many again; only after the run has changed code once, so a question that only reads is left alone.
+PROBE_CALLS = 20
+PROBE_NOTE_MAX = 2
+CHECK_NAME_RE = re.compile(r"(?:check|probe|verify|debug|scratch|tmp|temp|repro|_diff|_old|try)[^/]*$", re.I)
+PROBE_NOTE = ("Studio note: your last {n} tool calls changed none of the project's code, only tests, your own check scripts or "
+              "nothing. Checking your checks is not progress. If the existing tests and the cases the request names pass, stop "
+              "here: delete any check script of yours and call finish, saying what you checked. If one of them fails, change the "
+              "code itself. Do not write another check script for the same thing.")
+
+
+def checking_file(rel):
+    """A file that checks rather than does the work: a test file, a script named check/probe/verify/debug…, or a path
+    outside the project."""
+    rel = (rel or "").replace(os.sep, "/")
+    return rel.startswith("/") or rel.startswith("..") or is_test_file(rel) or bool(CHECK_NAME_RE.search(rel))
+
+
+def probe_note(run, name):
+    if not APP.cfg.get("probe_check", True) or name in ("finish", "plan") or getattr(run, "plan_mode", False):
+        return None
+    run.calls_since_code = getattr(run, "calls_since_code", 0) + 1
+    told = getattr(run, "probe_notes", 0)
+    if not getattr(run, "code_changed", False) or told >= PROBE_NOTE_MAX or run.calls_since_code < PROBE_CALLS * (told + 1):
+        return None
+    run.probe_notes = told + 1
+    guard_event(run, "triggered", "probe_check", "checking_the_check", calls=run.calls_since_code)
+    return PROBE_NOTE.format(n=run.calls_since_code)
+
+
+# A run given a time limit (`eidoloom run --minutes`, the SDK's send(minutes=)) is told once when little is left, so it
+# leaves the code working rather than half-changed when it is stopped (c-utf8 above stopped mid-edit and did not build).
+DEADLINE_NOTE = ("Studio note: about {left} of the {total} this run was given remain. Finish now: no new experiments; make sure "
+                 "the code builds and its tests pass as they stand, remove scratch files of yours, then call finish and say what "
+                 "is done and what is not.")
+
+
+def deadline_note(run):
+    end = getattr(run, "deadline", None)
+    if not end or not APP.cfg.get("deadline_note", True) or getattr(run, "deadline_noted", False):
+        return None
+    total = getattr(run, "time_limit", 0) or 0
+    left = end - time.time()
+    if left > max(120, 0.15 * total):
+        return None
+    run.deadline_noted = True
+    guard_event(run, "triggered", "deadline_note", "time_almost_out", left=int(left))
+    fmt = lambda s: f"{max(1, round(s / 60))} minute" + ("" if round(s / 60) == 1 else "s")
+    return DEADLINE_NOTE.format(left=fmt(max(left, 0)), total=fmt(total))
+
+
 def progress_check(run, name, args, made):
     """After each tool call: notes for a run that circles the same few tools with nothing made, and for a program's work
     that is never saved. On 2026-12-02 Inkling, building an island in Blender, changed the sky colour and exposure, rendered
     and looked about 40 times over 40 minutes, with island.blend never saved; turn_guard missed it, since every call
     differed a little. Progress is a changed or new file in the project, or a new step of the plan (progress "3/8")."""
+    early = [n for n in (probe_note(run, name), deadline_note(run)) if n]
     if not APP.cfg.get("progress_check", True):
-        return None
+        return "\n\n".join(early) or None
     step = parse_progress(args.get("progress")) if isinstance(args, dict) else None
     log = run.__dict__.setdefault("loop_log", [])
     log.append((name, step[0] if step else None, made))
     del log[:-LOOP_WINDOW]
-    notes = []
+    notes = early
     window = log[-LOOP_WINDOW:]
     names = {n for n, _, _ in window}
     since = run.turns - run.__dict__.get("loop_noted_at", -10 ** 6)
@@ -19601,6 +19663,9 @@ def agent_send(req):
     run.owner = req.current_user["username"]
     run.vision = model_sees(model, known)
     run.plan_mode = req.field("plan_mode") is True
+    limit = req.field("time_limit_s")
+    if isinstance(limit, (int, float)) and not isinstance(limit, bool) and 0 < limit <= 7 * 86400:
+        run.time_limit, run.deadline = float(limit), time.time() + float(limit)     # deadline_note
     if chosen_set is not None:                   # eidoloom run --tools: the chat keeps it for later messages too
         chosen = chosen_set
         if chosen["set"] == "full":

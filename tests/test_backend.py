@@ -9197,6 +9197,46 @@ def test_evidence(c, projects, gw_port):
           and not no_tests("Do not change the tests; add one that would have caught it") and not no_tests("Find the cause and fix it"))
     check("a test script that hides its failure behind exit 0 still counts as red", sm.TEST_RED_RE.search("..F\nFAILED (failures=1)\n")
           and not sm.TEST_RED_RE.search("Ran 3 tests in 0.01s\n\nOK\n"))
+    # checking the check and the time limit (2026-12-17)
+    saved_app = sm.APP
+    sm.APP = types.SimpleNamespace(cfg=dict(sm.DEFAULT_CONFIG))
+    check("files that check rather than do the work are told apart: tests, check scripts, paths outside the project",
+          all(sm.checking_file(f) for f in ("tests/test_x.py", "check_edge_cases.py", "_diffcheck.py", "verify.c", "/tmp/q.c", "probe.js", "test_main.c"))
+          and not any(sm.checking_file(f) for f in ("ratelimit.py", "src/semver.js", "utf8.c", "app/main.go")))
+    events = []
+    prun = types.SimpleNamespace(plan_mode=False, emit=lambda t, **d: events.append((t, d)))
+    notes = [sm.probe_note(prun, "run") for _ in range(25)]
+    check("no note before the run has changed any code (a question that only reads)", not any(notes))
+    prun.code_changed, prun.calls_since_code = True, 0
+    notes = [sm.probe_note(prun, "run" if i % 2 else "replace_in_file") for i in range(45)]
+    at = [i + 1 for i, n in enumerate(notes) if n]
+    check("20 calls with no change to the code get the note, 20 more get it once again, then no more",
+          at == [20, 40] and "Checking your checks is not progress" in notes[19], at)
+    check("and each is a guard event", sum(t == "guard_triggered" and d.get("case") == "checking_the_check" for t, d in events) == 2)
+    prun2 = types.SimpleNamespace(plan_mode=False, code_changed=True, calls_since_code=0, emit=lambda t, **d: None)
+    for i in range(30):
+        if i % 10 == 9:
+            prun2.calls_since_code = 0                      # what Run.emit does on a change to the code
+        note = sm.probe_note(prun2, "run")
+    check("a change to the code itself starts the count again", not getattr(prun2, "probe_notes", 0))
+    check("finish and plan are not counted", sm.probe_note(types.SimpleNamespace(plan_mode=False, code_changed=True, calls_since_code=50, emit=lambda t, **d: None), "finish") is None)
+    drun = types.SimpleNamespace(deadline=time.time() + 600, time_limit=1200, emit=lambda t, **d: None)
+    check("plenty of time left: no deadline note", sm.deadline_note(drun) is None)
+    drun.deadline = time.time() + 170
+    first, again = sm.deadline_note(drun), sm.deadline_note(drun)
+    check("little time left: one note to finish with the code working, not two",
+          first and "about 3 minutes of the 20 minutes" in first and "builds" in first and again is None, first)
+    check("a run with no time limit never gets it", sm.deadline_note(types.SimpleNamespace(emit=lambda t, **d: None)) is None)
+    import eidoloom_sdk
+    sent = {}
+    fake = eidoloom_sdk.Studio.__new__(eidoloom_sdk.Studio)
+    fake.call = lambda method, path, body=None: sent.update(body or {}) or {"id": "s1", "run": "r1", "session": "s1"}
+    try:
+        fake.send("w", "hi", "m", minutes=20)
+    except Exception:
+        pass
+    check("the SDK passes a run's minutes to Studio as its time limit", sent.get("time_limit_s") == 1200, sent)
+    sm.APP = saved_app
     check("bug reports are told from other requests", sm.BUG_RE.search("The login is broken") and sm.BUG_RE.search("διόρθωσε το σφάλμα")
           and not sm.BUG_RE.search("Add a dark theme") and not sm.BUG_RE.search("Πρόσθεσε μια σελίδα"))
 
@@ -9995,13 +10035,21 @@ def test_repeat_and_stray(c, projects, gw_port):
               and not sm.many_requirements("Rename foo to bar everywhere and run the tests."))
         alone = types.SimpleNamespace(rules_noted=False, changed=True, plan_mode=False, tools_enabled=True,
                                       session={"messages": [{"role": "user", "content": spec}]})
-        check("such a request alone is checked before the run ends, rule by rule", sm.rules_unchecked(alone) and sm.MANY_RULES_NOTE in sm.rules_note(alone))
+        check("such a request alone gets no second round after finish by default: the verify rule checks its rules before (2026-12-17)",
+              not sm.rules_unchecked(alone))
+        sm.APP.cfg["many_rules_check"] = True
+        check("with many_rules_check it is checked before the run ends, rule by rule", sm.rules_unchecked(alone) and sm.MANY_RULES_NOTE in sm.rules_note(alone))
+        check("\"without changing the names\" is not a request to keep behaviour; \"without changing what it does\" is",
+              not sm.SAME_BEHAVIOUR_RE.search("Fix the three bugs without changing the public names or signatures.")
+              and sm.SAME_BEHAVIOUR_RE.search("Speed it up without changing what it prints.")
+              and sm.SAME_BEHAVIOUR_RE.search("Refactor it without changing its behaviour.")
+              and not sm.SAME_BEHAVIOUR_RE.search("χωρίς να αλλάξει το όνομα της συνάρτησης") and sm.SAME_BEHAVIOUR_RE.search("χωρίς να αλλάξει τι τυπώνει"))
         short = types.SimpleNamespace(rules_noted=False, changed=True, plan_mode=False, tools_enabled=True,
                                       session={"messages": [{"role": "user", "content": "Fix the typo in README.md"}]})
         check("a short request alone is not", not sm.rules_unchecked(short))
         sm.APP.cfg["verify_rule"] = False
         check("verify_rule off turns the rule-by-rule check off too, for comparisons", not sm.rules_unchecked(alone))
-        sm.APP.cfg["verify_rule"] = True
+        sm.APP.cfg["verify_rule"] = True; sm.APP.cfg["many_rules_check"] = False
         sm.APP.cfg["ask_tool"] = False
         check("asking with ask_user where it is off tells the model to ask in its reply",
               "write the question in your reply" in sm.execute_tool(types.SimpleNamespace(note_progress=lambda p: None), "ask_user", {})[2])
