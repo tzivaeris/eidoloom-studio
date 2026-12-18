@@ -10037,6 +10037,9 @@ def test_repeat_and_stray(c, projects, gw_port):
                                       session={"messages": [{"role": "user", "content": spec}]})
         check("such a request alone gets no second round after finish by default: the verify rule checks its rules before (2026-12-17)",
               not sm.rules_unchecked(alone))
+        alone.plan = ["Read the code", "Write semver.js", "Run the tests"]
+        check("... but a run that made a plan gets it: a ticked plan read as done (2026-12-18)", sm.rules_unchecked(alone))
+        alone.plan = None
         sm.APP.cfg["many_rules_check"] = True
         check("with many_rules_check it is checked before the run ends, rule by rule", sm.rules_unchecked(alone) and sm.MANY_RULES_NOTE in sm.rules_note(alone))
         check("\"without changing the names\" is not a request to keep behaviour; \"without changing what it does\" is",

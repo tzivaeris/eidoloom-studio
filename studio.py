@@ -10964,7 +10964,9 @@ def rules_unchecked(run):
     asked = user_requests(run)
     # one request with many rules: its rules are the verify rule's job before finish; a second round after it took 21-26% of
     # every model request on a 24-task coding benchmark (2026-12-16, 38 of 48 runs), so it is opt-in since 2026-12-17
-    many = APP.cfg.get("many_rules_check", False) and APP.cfg.get("verify_rule", True)     # part of the same change, so one switch turns both off for comparisons
+    # ... except in a run that made a plan: with every step ticked the model took the work as done, and without the round
+    # the full tool set lost 10 pairs of a coding benchmark and won 2, while the lean set (no plan tool) did not suffer (2026-12-18)
+    many = (APP.cfg.get("many_rules_check", False) or bool(getattr(run, "plan", None))) and APP.cfg.get("verify_rule", True)
     return len(asked) >= 2 or any(SAME_BEHAVIOUR_RE.search(t) or (many and many_requirements(t)) for t in asked)
 
 
