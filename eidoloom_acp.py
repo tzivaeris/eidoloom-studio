@@ -283,7 +283,7 @@ class Updates:
     def title(self, name, args):
         what = args.get("path") or args.get("url") or args.get("name") or ""
         if name == "run":
-            return "`" + " ".join(str(args.get("command") or "").split())[:300] + "`"
+            return " ".join(str(args.get("command") or "").split())[:300]          # plain: Zed and others show a command's title as it is
         if name == "search":
             return f"Search “{str(args.get('query') or '')[:120]}”"
         if name.startswith("mcp__"):
@@ -351,7 +351,7 @@ class Updates:
         entry = self.calls.get(self.current)
         if not entry or not entry["open"] or entry["kind"] != kind:         # e.g. the edit a command made, or Studio's test run
             call_id = "card-" + ev["approval_id"]
-            title = {"execute": "`" + " ".join(str(ev.get("command") or "").split())[:300] + "`",
+            title = {"execute": " ".join(str(ev.get("command") or "").split())[:300],
                      "edit": f"Edit {ev.get('path')}", "delete": f"Delete {ev.get('path')}"}.get(kind, str(ev.get("kind")).capitalize())
             self.call(call_id, title, kind, "pending", None, [{"path": self.place(ev["path"])}] if ev.get("path") else None)
             entry = self.calls[call_id]

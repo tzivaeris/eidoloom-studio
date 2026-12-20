@@ -31,6 +31,11 @@ def check(name, ok, detail=""):
         print("FAIL", name, str(detail)[:700], flush=True)
 
 
+def box_here():
+    """Whether bubblewrap may run on this machine: installed is not enough (Ubuntu 24.04, GitHub's runners included, can refuse it)."""
+    return subprocess.run([sys.executable, "-c", "import studio; print(studio.bwrap_works())"], cwd=ROOT, capture_output=True, text=True).stdout.strip() == "True"
+
+
 def until(test, seconds=20):
     end = time.time() + seconds
     while time.time() < end:
@@ -244,7 +249,8 @@ def test_edit(gw):
     e.call("session/set_mode", {"sessionId": sid, "modeId": "box"})
     e.say(sid, 'commands: ["echo fine", "git add -A"]')
     titles = [x["toolCall"]["title"] for x in e.asked]
-    check("Auto in a box asks for what the box does not hold", "`git add -A`" in titles and (titles == ["`git add -A`"] or not shutil.which("bwrap")), titles)
+    check("Auto in a box asks for what the box does not hold", titles == (["git add -A"] if box_here() else ["echo fine"])      # without a box the first asks, and the Always given there switches to Auto
+          , titles)
     e.call("session/set_mode", {"sessionId": sid, "modeId": "auto"})
     e.answer = lambda p: "no"
     e.say(sid, "push it")

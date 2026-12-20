@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **The tests say what a machine lacks.** Where bubblewrap is installed but may not run (Ubuntu 24.04's default, GitHub's runners included), two tests failed although Studio did the right thing and asked before every command. They now check that, the parts that need bubblewrap are listed as skipped, and GitHub's runs allow it, so the box is tested there too.
+- `eidoloom acp` tried in the real Zed (1.33): approvals, rejections, modes, Stop and a chat reopened after a restart. A command's title no longer shows its backticks.
 - **GitHub pull requests, always with your yes.** Save a GitHub token in Account & settings → GitHub, and in a folder cloned from GitHub the agent can open a pull request from its work, review one, comment, answer, or read the comments and failed checks to fix them. Everything sent shows first as a card with the exact text, branch, commits and files, even with every auto mode on, and it warns about commits that seem to hold a key or a file such as `.env`. A branch is never forced, and there is no merging, approving or closing. The token stays with Studio: the agent, its commands and the project's Git hooks never see it. Tested against a fake GitHub so far.
 - **Stop what the agent left running.** When a run ends with a server or another program of its own still running, the chat names it with its port and a Stop button, which ends that program and nothing else.
 - **A rejected change is remembered for the whole chat.** In a later message the same change always shows as a card that says you rejected it before, also under Auto-apply and when a command makes it. One yes settles it.

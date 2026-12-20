@@ -20,6 +20,9 @@ jobs:
       - name: Install ffmpeg and an English word list
         # the word list tells English from other languages' words in Greek text; without it those checks are skipped
         run: sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg wamerican bubblewrap
+      - name: Let bubblewrap run
+        # Ubuntu 24.04 refuses it by default; without it the box and the tests' jail would only be tested as missing
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - name: Git identity for the tests' repositories
         run: |
           git config --global user.name "Eidoloom tests"
@@ -53,8 +56,11 @@ jobs:
           node-version: 22
           cache: npm
           cache-dependency-path: tests/browser/package-lock.json
-      - name: Install ffmpeg
-        run: sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg
+      - name: Install ffmpeg and bubblewrap
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg bubblewrap
+      - name: Let bubblewrap run
+        # Ubuntu 24.04 refuses it by default; without it the box and the tests' jail would only be tested as missing
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - name: Git identity for the tests' repositories
         run: |
           git config --global user.name "Eidoloom tests"

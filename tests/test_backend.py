@@ -2900,7 +2900,7 @@ def test_auto_box(tmp, gw_port):
             check("with a yes it runs outside", len(asked) == 1 and "exit code 0" in text, text[-500:])
             check("exit codes and failures hidden in a pipe read as outside a box", "`python3` exited 3" in go(["python3 -c 'raise SystemExit(3)' | tail -1"])[1])
         asked, text, _ = go(["rm keep.bin", "git add -A"])
-        check("a delete and a Git change ask, and the card says why", len(asked) == 2 and "deletes keep.bin" in asked[0]["warning"] and "git add" in asked[1]["warning"] and not asked[0].get("must_ask")
+        check("a delete and a Git change ask, and the card says why", len(asked) == 2 and (not sm.bwrap_works() or "deletes keep.bin" in asked[0]["warning"] and "git add" in asked[1]["warning"]) and not asked[0].get("must_ask")
               and os.path.exists(os.path.join(folder, "keep.bin")), [a.get("warning") for a in asked])
         asked, _, _ = go(["git push origin main"])
         check("what must ask keeps its own warning", len(asked) == 1 and asked[0].get("must_ask") and "pushes to a Git remote" in asked[0]["warning"], asked)
@@ -4757,8 +4757,8 @@ def make_xlsx(path, sheets):
 def test_office_view(c, projects):
     print("Office documents in the editor: pages by LibreOffice in bubblewrap, workbooks as sheets")
     import studio as sm
-    if not (shutil.which("soffice") or shutil.which("libreoffice")) or not shutil.which("bwrap"):
-        skip("Office documents in the editor", "LibreOffice or bubblewrap is missing (sudo apt install libreoffice bubblewrap)")
+    if not (shutil.which("soffice") or shutil.which("libreoffice")) or not sm.bwrap_works():
+        skip("Office documents in the editor", "LibreOffice or bubblewrap is missing or may not run (sudo apt install libreoffice bubblewrap)")
         return
     folder = os.path.join(projects, "office-view")
     os.makedirs(folder)
@@ -8638,6 +8638,9 @@ def test_forma(tmp):
     binary = forma_mcp.forma_binary()
     if not (os.path.exists(binary) or shutil.which(binary)):
         skip("the Forma tool server", "Forma is not installed here (Tools & setup → 3D modelling)")
+        return
+    if not sm_bwrap_works():
+        skip("the Forma tool server", "bubblewrap may not run here, and Forma runs only inside it")
         return
     folder = os.path.join(tmp, "forma-root", "proj")
     os.makedirs(os.path.join(folder, ".strata-studio"))

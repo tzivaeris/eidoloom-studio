@@ -33,6 +33,8 @@ function project(name, files = {}) {
   return dir;
 }
 
+// whether bubblewrap may run on this machine: installed is not enough (Ubuntu 24.04 can refuse it)
+const boxRuns = execFileSync('python3', ['-c', 'import studio; print(studio.bwrap_works())'], { cwd: ROOT }).toString().trim() === 'True';
 const gwPort = await freePort(), port = await freePort(), voicePort = await freePort();
 fs.mkdirSync(projects);
 const cfg = path.join(tmp, 'app', 'config.json');
@@ -296,10 +298,10 @@ try {
     check('the arrow beside Auto-run offers the box, and the switch says so', JSON.stringify(await state()) === '["true","Auto-run in a box"]', JSON.stringify(await state()));
     await send('commands: ["rm keep.txt"]');
     await page.waitForSelector('.appr-warn', { timeout: 20000 });
-    check('a command the box does not cover shows a card that says why', (await page.locator('.appr-warn').last().textContent()).includes('deletes keep.txt'));
+    check('a command the box does not cover shows a card that says why', (await page.locator('.appr-warn').last().textContent()).includes(boxRuns ? 'deletes keep.txt' : 'bubblewrap'));
     await page.locator('[data-act="reject"]:visible').last().click();
     await ended();
-    if (execFileSync('python3', ['-c', 'import studio; print(studio.bwrap_works())'], { cwd: ROOT }).toString().trim() === 'True') {
+    if (boxRuns) {
       await send(`commands: ["python3 -c \\"import os; os.remove('keep.txt')\\""]`);
       await page.waitForSelector('.put-back', { timeout: 20000 });
       await ended();
@@ -2157,7 +2159,7 @@ z.close()`, bigXlsx]);
   {
     const office = project('office', { 'code.js': 'const a = 1;\n'.repeat(80) });
     // Word pages, Page view and the PDF made from Word need LibreOffice and bubblewrap; the code map and sheets do not
-    const hasOffice = (() => { try { execFileSync('sh', ['-c', 'command -v bwrap && { command -v soffice || command -v libreoffice; }'], { stdio: 'ignore' }); return true; } catch { return false; } })();
+    const hasOffice = (() => { try { execFileSync('sh', ['-c', 'command -v soffice || command -v libreoffice'], { stdio: 'ignore' }); return boxRuns; } catch { return false; } })();
     execFileSync('python3', ['-c', `import sys; sys.path.insert(0, sys.argv[1]); import studio, os
 d = sys.argv[2]
 open(os.path.join(d, 'letter.docx'), 'wb').write(studio.markdown_docx('# Επιστολή\\n\\nΚαλημέρα σας.\\n\\n\\\\pagebreak\\n\\n## Δεύτερη σελίδα\\n', 'Επιστολή'))
