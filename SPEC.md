@@ -118,7 +118,7 @@ Agent (one active run per workspace):
 - `POST /api/agent/sessions {"ws"}` → `{"id"}`; `GET /api/agent/sessions?ws=` → `{"sessions":[{"id","title","updated","model"}]}`
   (title = first 60 chars of the first user message); `GET /api/agent/session?id=` → `{"id","events":[...],"model"}`;
   `POST /api/agent/session/delete {"id"}`. Stored in `data/sessions/<id>.json` (UI events + model `messages`).
-- `POST /api/agent/send {"session","ws","message","model","auto_apply","auto_commands","context"?:{"path","selection"?:{"start_line","end_line","text"}}}`
+- `POST /api/agent/send {"session","ws","message","model","auto_apply","auto_commands","auto_box"?,"context"?:{"path","selection"?:{"start_line","end_line","text"}}}`
   → `{"run"}`; 409 if a run is active in that workspace.
 - `GET /api/agent/stream?run=&after=<seq>` → **SSE** of events; replays buffered events with seq > after, then live; closes after `done`.
 - `GET /api/agent/active?ws=` → `{"run": id|null, "session": id|null}` (to reattach after page reload).
@@ -152,7 +152,7 @@ Agent (one active run per workspace):
 - With `answer_check`, a run that has only read the folder (list_files, read_file, search) and ends on a `finish` whose
   summary is at most 300 characters, with no reply text that long in the run, is sent back once with a `Studio note`
   asking for the full answer in the summary, since otherwise the user sees only "Catalogued all the routes".
-- `POST /api/agent/settings {"run","auto_apply"?,"auto_commands"?}` changes the auto modes of a running agent; pending approvals of a kind switched on are accepted.
+- `POST /api/agent/settings {"run","auto_apply"?,"auto_commands"?,"auto_box"?}` changes the auto modes of a running agent; pending approvals of a kind switched on are accepted.
 - `POST /api/agent/undo {"ws","checkpoint"}` → restores files changed by that checkpoint → `{"restored":[paths]}`.
 - `POST /api/agent/decision` for an `ask_user` card (`approval{kind:"question", questions[{question, header, options[{label,
   description}], multi}]}`) takes `answers[{choices:[labels], text}]`, one per question; only offered labels, one unless `multi`,
@@ -236,7 +236,7 @@ timeout from config, returns exit code + output tail ≤ 6000 chars), `finish(su
 
 Approvals: edit tools compute the new content without writing. If `auto_apply` is false, emit `approval{kind:"edit",...}`
 and block until decided; accept → write + checkpoint + `file_changed`, tool result "applied"; reject → tool result
-"The user rejected this change." + note. `run` the same with `kind:"command"` unless `auto_commands`. Auto modes apply at
+"The user rejected this change." + note. `run` the same with `kind:"command"` unless `auto_commands`. With `auto_box` (and not `auto_commands`) a command runs without a card when `autobox.needs_yes` has nothing against it, inside bubblewrap or the folder's container; otherwise the card's `warning` says why. Auto modes apply at
 once but still checkpoint. Checkpoint = `data/checkpoints/<ws>/<id>.json` with each file's previous content (or absent).
 
 A reply that is cut off or ends in an unreadable tool call is sent back with a `Studio note:` up to twice before the run ends as `cut_off` (`retry_cut_off`). Tool calls written as bare JSON are recovered when the reply ends in nothing else and the tools exist (`text_tool_calls`).

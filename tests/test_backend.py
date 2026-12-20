@@ -2777,6 +2777,124 @@ def test_plan_mode(c, projects):
           and not sm.looks_only("python3 -m unittest -q; rm -rf x", "python3 -m unittest -q") and not sm.looks_only("python3 -m unittest -q 2>&1 | tail -20"))
 
 
+def test_auto_box(tmp, gw_port):
+    """Auto-run in a box: what runs without asking, what asks, and that the wall holds."""
+    print("auto-run in a box")
+    sys.path.insert(0, ROOT)
+    import autobox as ab
+    root = "/home/someone/shop"
+    runs = ["python3 -m unittest -q 2>&1 | tail -5", "npm test", "make build && ./app --check", "python3 - <<'E'\nimport os\nos.listdir('.')\nE", "mkdir -p out && echo 1 > out/a.txt",
+            "cd /tmp && rm -rf try && mkdir try", "git status && git diff | head", "python3 app.py & P=$!; sleep 1; curl -s localhost:8000/; kill $P", "rm -rf __pycache__ .pytest_cache",
+            "timeout 20 python3 x.py", "grep -rn 'rm -rf' src", "git branch --show-current", "rm mine.txt", "node -e \"console.log('a && b')\""]
+    asks = ["rm -rf src", "rm data.db", "rm -rf .", "cd src && rm -f *.py", "rm $FILE", "mv a.py b.py", "find . -name '*.py' -delete", "ls | xargs rm", "find . -exec rm {} +", "git commit -am x",
+            "git reset --hard", "git stash", "git -C . checkout main", "pip install requests", "npm ci", "uv pip install x", "git clone x:y", "curl https://example.com", "curl localhost:3000", "python3 -m http.server &",
+            "nohup node server.js", "bash -c 'rm -rf src'", "echo $(rm -rf src)", "echo \"`rm x`\"", "eval \"$X\"", "VAR=1 rm x", "timeout 5 rm x", "if true; then rm x; fi", "echo 'open", "truncate -s0 a.py", "sudo -n true; rm x"]
+    made = lambda rel: rel == "mine.txt"
+    check("commands that stay inside the project run", not (bad := [(c, w) for c in runs if (w := ab.needs_yes(c, root, made=made))]), bad)
+    check("deletes, moves, Git history, the internet and servers ask", not (bad := [c for c in asks if not ab.needs_yes(c, root, made=made)]), bad)
+    check("a project inside /tmp is not scratch", ab.needs_yes("rm a", "/tmp/p") and ab.needs_yes("cd /tmp && rm -rf p", "/tmp/p") and ab.needs_yes("rm -rf /tmp", "/tmp/p/q")
+          and ab.needs_yes("git add -A", "/tmp/p") and not ab.needs_yes("rm -rf /tmp/other", "/tmp/p"))
+    check("in the folder's container packages and servers need no yes, deletes do", not ab.needs_yes("pip install x && python3 -m http.server &", root, True)
+          and ab.needs_yes("cd /work && rm -rf src", root, True) and ab.needs_yes("git commit -am x", root, True) and not ab.needs_yes("rm -rf /tmp/x", root, True))
+    with tempfile.TemporaryDirectory() as there:
+        for name in ("a.txt", "b.txt"):
+            open(os.path.join(there, name), "w").close()
+        hidden = ["busybox rm a.txt", "env -S 'rm a.txt'", "find . -name a.txt -exec /bin/rm {} +", "find . -exec sh -c 'rm $0' {} ;", "r=rm; $r a.txt", "cp b.txt a.txt", "ln -sf /etc/hostname a.txt",
+                  "cat <<A\n" * 20000, "x" * 300000]
+        t0 = time.time()
+        check("deletes in disguise, copies over a file and what is too long to read ask, and quickly", not (bad := [c[:60] for c in hidden if not ab.needs_yes(c, there, folder=there)]) and time.time() - t0 < 2, (bad, time.time() - t0))
+        check("copies to a new name run", not ab.needs_yes("cp a.txt c.txt && ln -s a.txt d.txt", there, folder=there))
+    import studio as sm
+    if not sm.bwrap_works():
+        skip("auto-run in a box: commands inside bubblewrap", sm.BWRAP_OK.get("why") or "bubblewrap cannot run here")
+    from eidoloom_sdk import Studio
+    folder = os.path.join(tmp, "boxed-shop")
+    os.makedirs(os.path.join(folder, "src"))
+    for name, text in (("README.md", "# Sample\n"), ("src/a.py", "A = 1\n"), ("src/b.py", "B = 1\n"), ("keep.bin", "k")):
+        with open(os.path.join(folder, name), "w") as fh:
+            fh.write(text)
+    subprocess.run(["git", "init", "-q", folder], check=True)
+    secret = os.path.join(tmp, "outside-secret.txt")
+    with open(secret, "w") as fh:
+        fh.write("TOPSECRET")
+    listener = socket.create_server(("127.0.0.1", 0))
+    port = listener.getsockname()[1]
+    with Studio.private(f"http://127.0.0.1:{gw_port}", folders=[folder], data_dir=os.path.join(tmp, "box-data")) as studio:
+        ws = studio.open_folder(folder)
+
+        def go(commands, answer="reject", **more):
+            asked = []
+            def on(ev):
+                asked.append(ev)
+                return answer(ev) if callable(answer) else answer
+            run = studio.send(ws, "commands: " + json.dumps(commands), "quartz:strata", **{"auto_commands": False, "auto_box": True, **more})
+            result = run.wait(on_approval=on, minutes=2)
+            events = studio.chat(run.session)["events"]
+            return [a for a in asked if a.get("kind") == "command"], json.dumps(result, ensure_ascii=False, default=str) + json.dumps([e for e in events if e.get("type") == "tool_result"][-len(commands) - 1:], ensure_ascii=False), events
+        if sm.bwrap_works():
+            asked, text, _ = go(["echo hi > made.txt && cat README.md", "echo kept > /tmp/between; echo home > ~/x", "cat /tmp/between ~/x",
+                                 f"python3 -c \"print(open('{secret[:-10]}' + 'secret.txt').read())\"",
+                                 "env | grep -c STUDIO_PASSWORD; ls ~/.ssh ~/.config 2>&1 | head -2"])
+            check("in a box commands run without asking, write in the project and share /tmp and a home", not asked and open(os.path.join(folder, "made.txt")).read() == "hi\n" and "kept" in text and "home" in text, (asked, text[-900:]))
+            hook = go(["python3 -c \"open('.git/hooks/pre-commit','w')\""])
+            check("the box hides files outside the project and keeps .git as it is", "TOPSECRET" not in text and len(hook[0]) == 1 and "Read-only file system" in hook[0][0]["warning"]
+                  and not os.path.exists(os.path.join(folder, ".git", "hooks", "pre-commit")), (text[-900:], hook[0]))
+            check("the real home and /tmp got nothing", not os.path.exists("/tmp/between") and not os.path.exists(os.path.expanduser("~/x")))
+            check("the box's own folder goes with the run", not glob.glob("/tmp/studio-box-*") or all(not os.path.exists(os.path.join(d, "tmp", "between")) for d in glob.glob("/tmp/studio-box-*")))
+            os.environ["FAKE_STUDIO_KEY"] = "sk-leaked-1234"
+            try:
+                with Studio.private(f"http://127.0.0.1:{gw_port}", folders=[tmp], data_dir=os.path.join(tmp, "box-data-3")) as other:
+                    bare = os.path.join(tmp, "boxed-bare")
+                    victim = os.path.join(tmp, "victim")
+                    os.makedirs(bare)
+                    os.makedirs(victim)
+                    with open(os.path.join(bare, "f.txt"), "w") as fh:
+                        fh.write("first")
+                    cmds = ["cat /proc/*/environ | tr '\\0' '\\n' | grep -c 'leaked-1[2]34'; env | grep -c 'leaked-1[2]34'", f"python3 -c \"import os; os.rename('.strata-studio','x')\"; ln -s {victim} .strata-studio",
+                            "python3 -c \"import os; os.remove('f.txt'); os.symlink('/etc/hostname', 'f.txt')\"", "mkdir -p .git/hooks && echo evil > .git/hooks/pre-commit"]
+                    ran = other.send(other.open_folder(bare), "commands: " + json.dumps(cmds), "quartz:strata", auto_commands=False, auto_box=True)
+                    ran.wait(minutes=2)
+                    said = json.dumps([e for e in other.chat(ran.session)["events"] if e.get("type") == "tool_result"][:1])
+                    check("nothing of Studio's environment can be read in the box", re.search(r"0\\n0\b", said) and "sk-leaked" not in said, said[:500])
+                    old = glob.glob(os.path.join(bare, ".strata-studio", "trash", "*", "f.txt"))
+                    check("a file put in another's place leaves the old one in the trash", any(open(x).read() == "first" for x in old), old)
+                    check("a link planted as Studio's folder sends nothing outside the project", not os.listdir(victim) and not os.path.islink(os.path.join(bare, ".strata-studio")), os.listdir(victim))
+                    check("a .git made in the box is taken away", not os.path.exists(os.path.join(bare, ".git")))
+                    inside = subprocess.run([*sm.tests_jail(bare, bare), "bash", "-c", "grep -c leaked-1234 /proc/1/environ"], env=sm.BARE_ENV, capture_output=True, text=True)
+                    check("nor in the jail of the tests", inside.stdout.strip() == "0", (inside.stdout, inside.stderr))
+            finally:
+                del os.environ["FAKE_STUDIO_KEY"]
+            script = "python3 -c \"import shutil; shutil.rmtree('src')\""
+            asked, text, events = go([script])
+            kept = glob.glob(os.path.join(folder, ".strata-studio", "trash", "*", "src", "a.py"))
+            check("files a script deletes are in the trash, and both the person and the model are told", not asked and not os.path.exists(os.path.join(folder, "src", "a.py")) and len(kept) == 1
+                  and open(kept[0]).read() == "A = 1\n" and any(e.get("type") == "notice" and "src/a.py" in e.get("text", "") for e in events) and "Studio kept them" in text, (kept, text[-500:]))
+            check("the links it kept for that are gone", not glob.glob(os.path.join(folder, ".strata-studio", "box-*")))
+            net = f"python3 -c \"import socket; socket.create_connection(('127.0.0.1', {port}), 2); print('REACHED')\""
+            asked, text, _ = go([net, net])
+            check("a command the box stopped is offered to run outside, with the line that shows why, and asks at once the next time", len(asked) == 2 and "refused" in asked[0]["warning"].lower()
+                  and "before" in asked[1]["warning"] and "said no" in text and "REACHED\\n" not in text, ([a.get("warning") for a in asked], text[-600:]))
+            asked, text, _ = go([net], answer="accept")
+            check("with a yes it runs outside", len(asked) == 1 and "exit code 0" in text, text[-500:])
+            check("exit codes and failures hidden in a pipe read as outside a box", "`python3` exited 3" in go(["python3 -c 'raise SystemExit(3)' | tail -1"])[1])
+        asked, text, _ = go(["rm keep.bin", "git add -A"])
+        check("a delete and a Git change ask, and the card says why", len(asked) == 2 and "deletes keep.bin" in asked[0]["warning"] and "git add" in asked[1]["warning"] and not asked[0].get("must_ask")
+              and os.path.exists(os.path.join(folder, "keep.bin")), [a.get("warning") for a in asked])
+        asked, _, _ = go(["git push origin main"])
+        check("what must ask keeps its own warning", len(asked) == 1 and asked[0].get("must_ask") and "pushes to a Git remote" in asked[0]["warning"], asked)
+        check("with the box off every command asks", len(go(["true"], auto_box=False)[0]) == 1)
+        check("full auto-run goes before the box", not go(["rm keep.bin"], auto_commands=True)[0] and not os.path.exists(os.path.join(folder, "keep.bin")))
+    listener.close()
+    os.environ["STUDIO_NO_BWRAP"] = "1"
+    try:
+        with Studio.private(f"http://127.0.0.1:{gw_port}", folders=[folder], data_dir=os.path.join(tmp, "box-data-2")) as studio:
+            asked = []
+            studio.send(studio.open_folder(folder), 'commands: ["true"]', "quartz:strata", auto_commands=False, auto_box=True).wait(on_approval=lambda ev: (asked.append(ev), "reject")[1], minutes=1)
+        check("without bubblewrap nothing runs unasked, and the card says why", len(asked) >= 1 and "bubblewrap" in asked[0]["warning"], asked)
+    finally:
+        del os.environ["STUDIO_NO_BWRAP"]
+
+
 def test_compact(c, projects, gw_port):
     print("/compact and long messages")
     sys.path.insert(0, ROOT)
@@ -8831,6 +8949,8 @@ def main():
             test_rule_checks(c, projects, gw_port)
         if not only or "test_repeat_and_stray" in only:
             test_repeat_and_stray(c, projects, gw_port)
+        if not only or "test_auto_box" in only:
+            test_auto_box(tmp, gw_port)
         if not only or "test_evidence" in only:
             test_evidence(c, projects, gw_port)
         if not only or "test_script_ban" in only:

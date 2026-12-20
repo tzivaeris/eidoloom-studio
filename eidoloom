@@ -94,7 +94,7 @@ def cmd_run(a):
         if a.sandbox or a.internet:
             studio.sandbox(ws, True, a.internet)
         warn_host(a, studio.folder(ws), folder)
-        run = studio.send(ws, prompt, a.model, auto_apply=True, auto_commands=True, goal=a.goal, effort=a.effort, tools=tools_choice(a.tools), minutes=a.minutes)
+        run = studio.send(ws, prompt, a.model, auto_apply=True, auto_commands=not a.box, auto_box=a.box, goal=a.goal, effort=a.effort, tools=tools_choice(a.tools), minutes=a.minutes)
         if a.json:
             result = run.wait(on_approval=lambda ev: "accept" if a.yes else "reject",
                               on_event=lambda ev: print(json.dumps(ev, ensure_ascii=False), flush=True), minutes=a.minutes)
@@ -136,7 +136,8 @@ def warn_host(a, ws, folder):
     Studio has the Sandbox off, and with --yes nothing stops a push or a publish)."""
     if ws.get("sandbox"):
         return
-    print(HOST_WARNING.format(folder=folder), file=sys.stderr, flush=True)
+    if not a.box or a.yes:          # in a box a command reaches only the project, and what needs more is refused
+        print(HOST_WARNING.format(folder=folder), file=sys.stderr, flush=True)
     if a.yes:
         print(HOST_YES_WARNING, file=sys.stderr, flush=True)
 
@@ -185,6 +186,8 @@ def main(argv=None):
             s.add_argument("--model", required=True)
             s.add_argument("--dir", default=".", help="the project folder (default: here)")
             s.add_argument("--json", action="store_true", help="every event as a JSON line, then the summary")
+            s.add_argument("--box", action="store_true", help="auto-run only commands a box holds: the project can be written, no internet, no other "
+                           "files of yours; the rest is refused (or run, with --yes)")
             s.add_argument("--yes", action="store_true", help="say yes to cards that ask even with auto-run on (pushes, publishes, "
                            "deploys); prefer it with --sandbox")
             s.add_argument("--sandbox", action="store_true", help="run commands in the folder's container (Docker), not on this computer")
@@ -206,7 +209,7 @@ def main(argv=None):
     s.add_argument("--insecure", action="store_true", help="accept a self-signed certificate (Caddy's internal TLS)")
     s.add_argument("--gateway", help="the model server (default: this Studio's config, else Ollama)")
     s.add_argument("--model", help="the model new chats start with (default: the last one picked in the editor)")
-    s.add_argument("--mode", choices=("ask", "edits", "auto", "plan"), default="ask", help="how new chats start (default: ask)")
+    s.add_argument("--mode", choices=("ask", "edits", "box", "auto", "plan"), default="ask", help="how new chats start (default: ask)")
     s.add_argument("--tools", choices=("full", "lean"), default="full", help="lean: files, search and commands only")
     s.add_argument("--sandbox", action="store_true", help="run commands in the folder's container (Docker), not on this computer")
     s.add_argument("--internet", choices=("off", "install", "on"), help="the container's internet (implies --sandbox)")

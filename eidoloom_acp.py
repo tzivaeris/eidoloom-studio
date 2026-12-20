@@ -27,9 +27,10 @@ from eidoloom_sdk import Run, Studio, StudioError, remove_sandboxes
 PROTOCOL = 1
 MODES = [("ask", "Ask", "Every file change and command asks first"),
          ("edits", "Auto-apply edits", "Files are changed and deleted without asking (undo points are kept); commands ask"),
+         ("box", "Auto in a box", "File changes, and commands that stay inside the project, run without asking; the rest asks"),
          ("auto", "Auto", "File changes and commands run without asking; pushes, publishes, deploys and other risky steps still ask"),
          ("plan", "Plan first", "Look and propose a plan; nothing is changed until you approve it")]
-AUTO = {"ask": (False, False), "edits": (True, False), "auto": (True, True), "plan": (False, False)}
+AUTO = {"ask": (False, False), "edits": (True, False), "box": (True, False), "auto": (True, True), "plan": (False, False)}
 EFFORTS = ("none", "low", "medium", "high", "xhigh")
 COMMANDS = [("plan", "Look and propose a plan, changing nothing", "what to plan"),
             ("goal", "Keep working in rounds until this is reached (also: pause, resume, clear)", "the goal"),
@@ -522,7 +523,7 @@ class Session:
         if run:
             with contextlib.suppress(StudioError, OSError):
                 edits, commands = AUTO[mode]
-                self.folder.studio.call("POST", "/api/agent/settings", {"run": run.id, "auto_apply": edits, "auto_commands": commands})
+                self.folder.studio.call("POST", "/api/agent/settings", {"run": run.id, "auto_apply": edits, "auto_commands": commands, "auto_box": mode == "box"})
         if tell:
             self.update({"sessionUpdate": "current_mode_update", "currentModeId": mode})
             self.update({"sessionUpdate": "config_option_update", "configOptions": self.options()})
@@ -693,7 +694,7 @@ class Session:
         while True:
             edits, commands = AUTO[self.mode]
             planning = self.planning = bool(extra.get("plan_mode")) or self.mode == "plan"
-            body = {"session": self.id, "ws": ws, "message": text, "model": self.model, "auto_apply": edits and not planning, "auto_commands": commands and not planning,
+            body = {"session": self.id, "ws": ws, "message": text, "model": self.model, "auto_apply": edits and not planning, "auto_commands": commands and not planning, "auto_box": self.mode == "box" and not planning,
                     "tool_set": {"set": self.tools, "off": []}, **extra, **({"plan_mode": True} if planning else {})}
             reason = self.follow("/api/agent/send", {**body, **({"attachments": attachments} if attachments else {}), **({"mentions": mentions} if mentions else {})})
             if reason != "end_turn" or not planning or self.updates.done.get("reason") not in ("answered", "finished"):

@@ -346,7 +346,8 @@ const S = {
   models: [],
   model: lsGet('studio.model'),
   autoApply: lsGet('studio.autoApply') === '1',
-  autoCmd: lsGet('studio.autoCmd') === '1',
+  autoCmd: lsGet('studio.autoCmd') === '1',       // every command, but those that must ask
+  autoBox: lsGet('studio.autoBox') === '1',       // only the commands a box holds
   monaco: null, monacoFailed: false,
   xterm: false,
   wrap: lsGet('studio.wrap') === '1',
@@ -1921,9 +1922,31 @@ function paneModels(box) {
   draw();
 }
 function setToggle(btn, on) { btn.setAttribute('aria-checked', on ? 'true' : 'false'); }
-function syncAuto() { if (A.run) POST('/api/agent/settings', { run: A.run, auto_apply: S.autoApply, auto_commands: S.autoCmd }).catch(e => errToast(e, 'Could not update the running agent')); }
+function syncAuto() { if (A.run) POST('/api/agent/settings', { run: A.run, auto_apply: S.autoApply, auto_commands: S.autoCmd, auto_box: S.autoBox }).catch(e => errToast(e, 'Could not update the running agent')); }
 $('#tg-apply').onclick = () => { S.autoApply = !S.autoApply; lsSet('studio.autoApply', S.autoApply ? '1' : '0'); prefSet('auto_apply', S.autoApply); setToggle($('#tg-apply'), S.autoApply); syncAuto(); };
-$('#tg-cmd').onclick = () => { S.autoCmd = !S.autoCmd; lsSet('studio.autoCmd', S.autoCmd ? '1' : '0'); prefSet('auto_commands', S.autoCmd); setToggle($('#tg-cmd'), S.autoCmd); syncAuto(); };
+/* Auto-run is off, in a box (tests and programs that stay inside the project run, the rest asks) or everything; the arrow
+   beside it picks which of the two the switch turns on (studio.autoKind). */
+function paintAuto() {
+  const b = $('#tg-cmd'), box = S.autoBox && !S.autoCmd;
+  setToggle(b, S.autoCmd || box); b.classList.toggle('warn', !box);
+  b.querySelector('.long').textContent = box ? 'Auto-run in a box' : 'Auto-run commands'; b.querySelector('.short').textContent = box ? 'Box' : 'Auto-run';
+  b.title = box ? 'Auto-run in a box: commands that stay inside the project run without asking, the rest asks' : 'Auto-run commands: run agent shell commands without asking';
+}
+function setAutoRun(kind) {          // '' off, 'box', 'all'
+  if (kind) lsSet('studio.autoKind', kind);
+  for (const [key, pref, on] of [['autoCmd', 'auto_commands', kind === 'all'], ['autoBox', 'auto_box', kind === 'box']]) {
+    if (S[key] === on) continue;
+    S[key] = on; lsSet('studio.' + key, on ? '1' : '0'); prefSet(pref, on);
+  }
+  paintAuto(); syncAuto();
+}
+$('#tg-cmd').onclick = () => setAutoRun(S.autoCmd || S.autoBox ? '' : lsGet('studio.autoKind') === 'box' ? 'box' : 'all');
+$('#btn-cmd-kind').onclick = e => {
+  const r = e.currentTarget.getBoundingClientRect(), now = S.autoCmd ? 'all' : S.autoBox ? 'box' : '';
+  const item = (kind, label) => ({ label: (now === kind ? '✓ ' : '') + label, run: () => setAutoRun(kind) });
+  showContextMenu(r.left, r.bottom + 4, [item('', 'Ask before every command'), item('box', 'In a box: what stays inside the project runs, the rest asks'),
+    item('all', 'Everything, but pushes, publishes and the like')]);
+};
 $('#btn-toggle-agent').onclick = () => { $('#agent').classList.toggle('collapsed'); $('#split-right').classList.toggle('hidden', $('#agent').classList.contains('collapsed')); };
 
 /* ------------------------------------------------------------------ workspace */
@@ -7649,6 +7672,7 @@ async function openGoal() {
     cxRow, cxRow ? el('small', { class: 'dlg-note', text: 'New tokens are what Codex writes plus what it reads that is not from its cache. When either runs out, Codex is asked to stop at a good point (and stopped if it carries on), and the goal pauses; Resume grants it again. Leave a box empty for no limit.' }) : null,
     el('small', { class: 'dlg-note' + (auto ? '' : ' warn-text') }, auto
       ? 'The agent works in rounds until it calls the goal reached, needs you, or uses up its rounds. Auto-apply and Auto-run are on, so it can carry on without you.'
+      : S.autoApply && S.autoBox ? 'The agent works in rounds until it calls the goal reached, needs you, or uses up its rounds. Auto-run is in a box, so a command that needs more than the project stops and waits for you.'
       : 'The agent works in rounds until the goal is reached. Auto-apply edits or Auto-run commands is off, so it will stop and wait for each approval.'));
   const running = A.running && !g;
   const buttons = [{ label: 'Cancel', value: false }];
@@ -8663,7 +8687,7 @@ async function agentSend({ queue = false, item = null } = {}) {
     lsSet('studio.session.' + S.ws.id, A.session); prefSet('session:' + S.ws.id, A.session);
     const planned = S.planMode || A.planOnce; A.planOnce = false;
     const goal = A.goalOnce, goalExtra = A.goalExtra; A.goalOnce = false; A.goalExtra = null;
-    const body = { session: A.session, ws: S.ws.id, message: text, model: S.model, auto_apply: S.autoApply, auto_commands: S.autoCmd, ...(planned ? { plan_mode: true } : {}), ...(goal ? { goal: true, ...(goalExtra || {}) } : {}) };
+    const body = { session: A.session, ws: S.ws.id, message: text, model: S.model, auto_apply: S.autoApply, auto_commands: S.autoCmd, auto_box: S.autoBox, ...(planned ? { plan_mode: true } : {}), ...(goal ? { goal: true, ...(goalExtra || {}) } : {}) };
     if (S.prefs['git_branch:' + S.ws.id]) body.git_branch = true;
     if (asFile) body.as_file = true;
     const mentions = mentionsIn(text);
@@ -8865,7 +8889,7 @@ function paletteActions() {
     ['Give the chat a goal…', () => putInBox('/goal '), ''], ['Try a change on a copy (Time-skip)…', () => putInBox('/timeskip '), ''],
     ['Repeat a message (/loop)…', () => putInBox('/loop 10m '), ''], ['New task', () => taskForm(), 'run the agent on a timetable'],
     ['Tasks', () => showView('tasks', 'force'), ''], ['Stop the run', () => agentStop(), ''],
-    [`Auto-apply edits: ${S.autoApply ? 'turn off' : 'turn on'}`, () => $('#tg-apply').click(), ''], [`Auto-run commands: ${S.autoCmd ? 'turn off' : 'turn on'}`, () => $('#tg-cmd').click(), ''],
+    [`Auto-apply edits: ${S.autoApply ? 'turn off' : 'turn on'}`, () => $('#tg-apply').click(), ''], [`Auto-run commands: ${S.autoCmd ? 'turn off' : 'turn on'}`, () => setAutoRun(S.autoCmd ? '' : 'all'), ''], [`Auto-run in a box: ${S.autoBox ? 'turn off' : 'turn on'}`, () => setAutoRun(S.autoBox ? '' : 'box'), ''],
     ['Go to file…', () => openQuick(), 'Ctrl+P'], ['Search in files', () => showView('search', 'force'), 'Ctrl+Shift+F'], ['Find in the Explorer', () => openExFind(), 'Ctrl+Alt+F'], ['Explorer', () => showView('explorer', 'force'), 'Ctrl+Shift+E'],
     ['Source control', () => showView('git', 'force'), ''], ['Skills', () => showView('skills', 'force'), ''], ['Video', () => showView('video', 'force'), ''],
     ['Terminal', () => togglePanel(), 'Ctrl+`'], ['Model gauges', () => $('#btn-dash').click(), ''], ['Waiting room', () => $('#btn-room').click(), ''],
@@ -9008,7 +9032,8 @@ function prefApply(key, value) {
   S.prefs[key] = value;
   if (key === 'theme') { if (value !== currentTheme()) applyTheme(value); }
   else if (key === 'auto_apply') { S.autoApply = value; lsSet('studio.autoApply', value ? '1' : '0'); setToggle($('#tg-apply'), value); }
-  else if (key === 'auto_commands') { S.autoCmd = value; lsSet('studio.autoCmd', value ? '1' : '0'); setToggle($('#tg-cmd'), value); }
+  else if (key === 'auto_commands') { S.autoCmd = value; lsSet('studio.autoCmd', value ? '1' : '0'); paintAuto(); }
+  else if (key === 'auto_box') { S.autoBox = value; lsSet('studio.autoBox', value ? '1' : '0'); paintAuto(); }
   else if (key === 'wrap') { if (value !== S.wrap) setWrap(value); }
   else if (key === 'minimap') { if (value !== S.minimap) setMinimap(value); }
   else if (key === 'models_shown') { renderModels(); }
@@ -9071,7 +9096,7 @@ function configLater() {
 }
 async function bootApp() {
   $('#app').classList.remove('hidden');
-  setToggle($('#tg-apply'), S.autoApply); setToggle($('#tg-cmd'), S.autoCmd); setPlanMode(S.planMode);
+  setToggle($('#tg-apply'), S.autoApply); paintAuto(); setPlanMode(S.planMode);
   setWrap(S.wrap); setMinimap(S.minimap);
   // A page opened while Studio restarts gets an error page from the proxy for a few seconds: ask again rather than
   // carrying on with no settings, which hid the admin-only buttons (the phone) until a reload.
@@ -10048,7 +10073,7 @@ document.addEventListener('visibilitychange', () => { if (!document.hidden && !b
 const LAYOUT = { phone: matchMedia('(max-width: 760px)'), tablet: matchMedia('(max-width: 1100px)'), compact: matchMedia('(max-width: 1000px)'), moved: [] };
 const isPhone = () => LAYOUT.phone.matches;
 // Controls that do not fit in a narrow top bar move into the "More" sheet, keeping their handlers.
-const SHEET_CONTROLS = ['.model-pick', '#tg-sandbox', '#btn-sandbox-cfg', '#tg-apply', '#tg-cmd', '#btn-room', '#btn-dash', '#btn-cdash', '#btn-toggle-agent', '#btn-theme', '#btn-guide', '#btn-about', '#btn-account', '#btn-logout'];
+const SHEET_CONTROLS = ['.model-pick', '#tg-sandbox', '#btn-sandbox-cfg', '#tg-apply', '#tg-cmd', '#btn-cmd-kind', '#btn-room', '#btn-dash', '#btn-cdash', '#btn-toggle-agent', '#btn-theme', '#btn-guide', '#btn-about', '#btn-account', '#btn-logout'];
 function closeSheet() { $('#top-sheet').classList.add('hidden'); $('#btn-more').setAttribute('aria-expanded', 'false'); }
 function arrangeTopBar() {
   const sheet = $('#top-sheet');

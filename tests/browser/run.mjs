@@ -225,6 +225,30 @@ try {
   check('the card says what happened', (await page.locator('.m-appr').first().innerText()).includes('Accepted 1 of 2 parts'));
   await page.click('.m-appr >> nth=0 >> text=Open diff').catch(() => {});
 
+  section('auto-run in a box');
+  {
+    const boxed = project('boxed', { 'keep.txt': 'keep\n' });
+    await openProject(boxed);
+    const pick = async words => { await page.click('#btn-cmd-kind'); await page.click(`.menu-ctx .mi:has-text("${words}")`); };
+    const state = () => page.evaluate(() => [document.querySelector('#tg-cmd').getAttribute('aria-checked'), document.querySelector('#tg-cmd .long').textContent]);
+    await pick('In a box');
+    check('the arrow beside Auto-run offers the box, and the switch says so', JSON.stringify(await state()) === '["true","Auto-run in a box"]', JSON.stringify(await state()));
+    await send('commands: ["rm keep.txt"]');
+    await page.waitForSelector('.appr-warn', { timeout: 20000 });
+    check('a command the box does not cover shows a card that says why', (await page.locator('.appr-warn').last().textContent()).includes('deletes keep.txt'));
+    await page.locator('[data-act="reject"]:visible').last().click();
+    await ended();
+    await page.click('#tg-cmd');
+    const off = await state();
+    await page.click('#tg-cmd');
+    const on = await state();
+    check('the switch turns the chosen kind off and on', off[0] === 'false' && on[0] === 'true' && on[1] === 'Auto-run in a box', JSON.stringify([off, on]));
+    await pick('Everything');
+    check('Everything is the auto-run of before', JSON.stringify(await state()) === '["true","Auto-run commands"]', JSON.stringify(await state()));
+    await pick('Ask before');
+    check('and Ask turns it off', (await state())[0] === 'false');
+  }
+
   section('action cards');
   const lines = Array.from({ length: 40 }, (_, i) => `line ${i + 1}\n`).join('');
   const cards = project('cards', { 'lines.txt': lines, 'old.txt': 'remove me\n' });

@@ -124,14 +124,17 @@ class Studio:
     def new_chat(self, ws):
         return self.call("POST", "/api/agent/sessions", {"ws": ws})["id"]
 
-    def send(self, ws, message, model, session=None, auto_apply=True, auto_commands=True, goal=False, effort=None, tools=None, minutes=None):
+    def send(self, ws, message, model, session=None, auto_apply=True, auto_commands=True, goal=False, effort=None, tools=None, minutes=None, auto_box=False):
         """Sends a message (a new chat unless session is given) and returns its Run. `tools`: "full", "lean" (only files,
         search and commands, no tool servers), or a list of tool names to turn off (Studio tools, "mcp:<server>",
-        "user_tools"); the chat keeps it for later messages."""
+        "user_tools"); the chat keeps it for later messages. `auto_box` with auto_commands False runs without asking only the
+        commands a box holds (Auto-run in a box)."""
         session = session or self.new_chat(ws)
         if effort:
             self.call("POST", "/api/agent/session/settings", {"ws": ws, "id": session, "effort": effort})
         body = {"session": session, "ws": ws, "message": message, "model": model, "auto_apply": auto_apply, "auto_commands": auto_commands}
+        if auto_box:
+            body["auto_box"] = True
         if goal:
             body.update(goal=True)
         if tools is not None:

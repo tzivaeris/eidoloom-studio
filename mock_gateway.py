@@ -281,6 +281,13 @@ def plan(req):
             picture = words[6] if len(words) > 6 and words[5] == "as" else (found.group(1) if found else "none")
             return "", "Saving it.", ("save_picture", {"picture": picture, "path": words[4]})
         return "", "Done.", ("finish", {"summary": "Saved: " + str(messages[-1].get("content", ""))[:300]})
+    if user_text.startswith("commands: "):
+        # "commands: [JSON list of commands]": runs them one after another, then finishes with every result.
+        wanted = json.loads(user_text[10:].split("\n\n")[0])
+        if tools_seen < len(wanted):
+            return "", "Next.", ("run", {"command": wanted[tools_seen]})
+        outs = [str(m.get("content", "")) for m in messages[idx + 1:] if m["role"] == "tool"]
+        return "", "Done.", ("finish", {"summary": "Results: " + " | ".join(o.replace("\n", " ") for o in outs)})
     if "use mcp" in user_text.lower():
         # "use mcp <tool name> <JSON arguments>": calls it once, then finishes with what it returned.
         if tools_seen == 0:

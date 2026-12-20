@@ -227,8 +227,12 @@ def test_edit(gw):
     e.say(sid, "Please rename it")
     diffs = [c for x in e.rows() for c in x.get("content", []) if c["type"] == "diff"]
     check("in Auto nothing asks and the change is still shown", not e.asked and content(path) == "Demo\n" and len(diffs) == 1 and diffs[0]["oldText"] == "Sample\n", (e.asked, diffs))
-    e.call("session/set_mode", {"sessionId": sid, "modeId": "auto"})
     subprocess.run(["git", "init", "-q", path])
+    e.call("session/set_mode", {"sessionId": sid, "modeId": "box"})
+    e.say(sid, 'commands: ["echo fine", "git add -A"]')
+    titles = [x["toolCall"]["title"] for x in e.asked]
+    check("Auto in a box asks for what the box does not hold", "`git add -A`" in titles and (titles == ["`git add -A`"] or not shutil.which("bwrap")), titles)
+    e.call("session/set_mode", {"sessionId": sid, "modeId": "auto"})
     e.answer = lambda p: "no"
     e.say(sid, "push it")
     risky = [a for a in e.asked if a["toolCall"]["kind"] == "execute"]

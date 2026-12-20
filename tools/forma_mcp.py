@@ -118,6 +118,10 @@ def to_trash(path):
 JAIL_OK = {}
 
 
+# What bubblewrap itself is started with: a program in the jail can read it in /proc/1/environ, so never this server's own.
+BARE_ENV = {"PATH": "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"}
+
+
 def bwrap_path():
     return os.environ.get("FORMA_BWRAP") or shutil.which("bwrap") or ""
 
@@ -157,7 +161,7 @@ def jail_works():
                     JAIL_OK.update(ok=False, why="bubblewrap is not installed here (sudo apt install bubblewrap)")
                 else:
                     proc = subprocess.run(jail_argv(work) + [os.path.realpath(forma_binary()), "version"],
-                                          capture_output=True, text=True, timeout=20)
+                                          capture_output=True, text=True, timeout=20, env=BARE_ENV)
                     JAIL_OK["ok"] = proc.returncode == 0 and bool(no_userns(bwrap))
                     err = (proc.stderr or "").strip().splitlines()[-1:] or [""]
                     if proc.returncode == 0 and not no_userns(bwrap):     # 0.8+ only (the user's review of 0.10.1)
@@ -193,7 +197,7 @@ def forma(work, args, script, readable=None):
         raise Failure("Forma is not installed here: Account & settings → Tools & setup → 3D modelling (Forma)")
     try:
         proc = subprocess.run(jail(work, readable) + [os.path.realpath(binary) if os.path.exists(binary) else binary] + args,
-                              input=script, capture_output=True, text=True, timeout=TIMEOUT_S, cwd=work)
+                              input=script, capture_output=True, text=True, timeout=TIMEOUT_S, cwd=work, env=BARE_ENV)
     except subprocess.TimeoutExpired:
         raise Failure(f"Forma took more than {TIMEOUT_S} s; make the model simpler (fewer segments, subsurf levels or array copies)") from None
     return proc.returncode, proc.stdout, proc.stderr

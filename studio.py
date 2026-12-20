@@ -45,6 +45,7 @@ import tempfile
 import sys
 import tarfile
 import repomap
+import autobox
 import lsp
 import machine
 import android
@@ -1816,7 +1817,20 @@ def write_bytes(path, data):
         fh.write(data)
 
 
+def studio_folder(ws, *parts):
+    """The project's .strata-studio folder (or one in it), made if missing. A link in its place, which a command could plant to
+    make Studio write elsewhere, is removed first (2026-12-20)."""
+    path = ws["path"]
+    for part in (".strata-studio", *parts):
+        path = os.path.join(path, part)
+        if os.path.islink(path) or os.path.lexists(path) and not os.path.isdir(path):
+            os.unlink(path)
+        os.makedirs(path, exist_ok=True)
+    return path
+
+
 def move_to_trash(ws, abs_path):
+    studio_folder(ws, "trash")
     rel = rel_posix(abs_path, ws["path"])
     stamp = time.strftime("%Y%m%d-%H%M%S")
     dest = os.path.join(ws["path"], ".strata-studio", "trash", stamp, rel)
@@ -2266,7 +2280,7 @@ SYNC_ROUTES = {"/api/files/write": "files", "/api/files/create": "files", "/api/
                "/api/agent/session/rewind": "session", "/api/agent/session/settings": "session_list", "/api/agent/goal": "session", "/api/agent/session/branch": "session_list", "/api/workspace/sandbox": "workspace", "/api/skills/delete": "skills", "/api/skills/save": "skills", "/api/memory/save": "memory", "/api/memory/delete": "memory",
                "/api/tools/save": "skills", "/api/tools/delete": "skills", "/api/audio/save": "files", "/api/audio/slices": "files"}
 SYNC_LOG_SIZE = 500
-PREF_RE = re.compile(r"theme|auto_apply|auto_commands|model|models_shown|pc_names|wrap|minimap|goal_compact|last_ws|(session|git_branch):[0-9a-f]{1,40}")
+PREF_RE = re.compile(r"theme|auto_apply|auto_commands|auto_box|model|models_shown|pc_names|wrap|minimap|goal_compact|last_ws|(session|git_branch):[0-9a-f]{1,40}")
 THEME_NAMES = ("dark", "light", "sepia")
 
 
@@ -2293,7 +2307,7 @@ def prefs_path(username):
 def valid_pref(key, value):
     if key == "theme":
         return value in THEME_NAMES
-    if key in ("auto_apply", "auto_commands", "wrap", "minimap", "goal_compact") or key.startswith("git_branch:"):
+    if key in ("auto_apply", "auto_commands", "auto_box", "wrap", "minimap", "goal_compact") or key.startswith("git_branch:"):
         return isinstance(value, bool)
     if key == "models_shown":            # the models the picker shows; [] means all of them
         return isinstance(value, list) and len(value) <= 500 and all(isinstance(v, str) and 0 < len(v) <= 200 for v in value)
@@ -5934,7 +5948,7 @@ def office_convert(full, target):
             try:
                 subprocess.run(jail + [office, "-env:UserInstallation=file:///work/profile", "--headless", "--norestore", "--nolockcheck",
                                        "--convert-to", target, "--outdir", "/work", "/work/in" + ext],
-                               capture_output=True, timeout=120, stdin=subprocess.DEVNULL)
+                               capture_output=True, timeout=120, stdin=subprocess.DEVNULL, env=BARE_ENV)
             except subprocess.TimeoutExpired:
                 raise ApiError(504, "LibreOffice took more than two minutes to open this document") from None
         out = os.path.join(tmp, "in." + target)
@@ -8222,6 +8236,8 @@ class Run:
         self.tools_enabled = tools_enabled
         self.auto_apply = auto_apply
         self.auto_commands = auto_commands
+        self.box_dir, self.box_outside, self.box_unkept = None, set(), False      # the box's /tmp and home; commands it stopped in this run
+        self.auto_box = False                 # auto-run only what the box holds (box_choice); auto_commands goes before it
         self.context = context
         self.project_tree = None
         self.skills_prompt = None
@@ -8373,6 +8389,7 @@ class Run:
             self.finished = True
             self.cond.notify_all()
         audit_run_event(self, ev)
+        box_end(self)
         schedule_cleanup()
         APP.room.activity(self.owner)
         APP.room.changed()
@@ -8425,8 +8442,11 @@ class Run:
     def auto_allows(self, kind):
         return (kind in ("edit", "skill") and self.auto_apply) or (kind in ("command", "mcp") and self.auto_commands)
 
-    def set_auto(self, auto_apply, auto_commands):
-        """Change the auto modes mid-run. Waiting approvals of a kind just switched on are accepted."""
+    def set_auto(self, auto_apply, auto_commands, auto_box=None):
+        """Change the auto modes mid-run. Waiting approvals of a kind just switched on are accepted; a command waiting when
+        the box is switched on still waits, since the box would have asked too or the next one will not."""
+        if isinstance(auto_box, bool):
+            self.auto_box = auto_box
         if isinstance(auto_apply, bool):
             self.auto_apply = auto_apply
         if isinstance(auto_commands, bool):
@@ -10116,7 +10136,7 @@ def tool_view_page(run, args):
     if not isinstance(actions, list) or len(actions) > MAX_PAGE_ACTIONS or not all(isinstance(a, dict) and set(a) <= {"click", "type", "text", "press", "hold_ms", "wait_ms"} for a in actions):
         raise ApiError(400, f"actions must be a list of at most {MAX_PAGE_ACTIONS} steps, each with click, type (and text), press (and hold_ms) or wait_ms")
     steps = [f"{k} {a[k]}" + (f" for {a['hold_ms']} ms" if k == "press" and a.get("hold_ms") else "") for a in actions for k in ("click", "type", "press") if a.get(k)]
-    if not run.auto_commands:
+    if not (run.auto_commands or run.auto_box):          # the page opens in a browser that reaches only that address
         decision, note = run.ask(kind="command", command=f"view_page http://localhost:{port}{path}" + "".join(f"\n  then {s}" for s in steps))
         if decision != "accept":
             return False, "Page not opened", "The user rejected opening this page." + (f" Note: {note}" if note else "")
@@ -11464,6 +11484,12 @@ JAIL_ENV = ("PATH", "LANG", "LC_ALL", "LC_CTYPE", "TERM", "TZ", "USER", "LOGNAME
             "JAVA_HOME")
 
 
+# bubblewrap is the first process in its own /proc, so what it was started with can be read there (/proc/1/environ) whatever
+# --clearenv does for the program inside: every jail is started with this alone, never with Studio's environment, which may
+# hold keys (2026-12-20, found by a review of auto-run in a box; the tests' and Office's jails had it since they were made).
+BARE_ENV = {"PATH": "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"}
+
+
 def jail_system():
     """bubblewrap arguments for the system part of an allowlisted jail: system folders (or their links) and the allowed
     files of /etc, read-only, with /dev, /proc and an empty /tmp."""
@@ -11559,7 +11585,7 @@ def run_in_copy(run, command, script, flag, why=None):
     place = tests_place(run) if why else None
     if place == "jail":
         project = os.path.realpath(run.ws["path"])
-        inner = (" ".join(shlex.quote(a) for a in tests_jail(project, copy)) + ' --setenv STUDIO_RUN "$STUDIO_RUN"'
+        inner = ("env -i PATH=" + shlex.quote(BARE_ENV["PATH"]) + " " + " ".join(shlex.quote(a) for a in tests_jail(project, copy)) + ' --setenv STUDIO_RUN "$STUDIO_RUN"'
                  ' --setenv STUDIO_OP_ID "${STUDIO_OP_ID:-}" --setenv STUDIO_START_MARK "${STUDIO_START_MARK:-}" bash -c ' + shlex.quote(command))
         ok, summary, text = run_command(run, setup + inner)
     else:
@@ -11623,7 +11649,7 @@ def tool_run(run, args):
     if rule:
         guard_event(run, "blocked", "rule_checks", "stdlib_install")
         return False, "Not run: standard library only", STDLIB_HELD.format(rule=rule)
-    touched = None
+    touched, boxed = None, False
     if run.plan_mode and runs_tests_only(run, command):
         # Plan first and helper agents change nothing, but the tests run the project's own code, which may write files: they
         # run in a temporary copy of the project (the user's code review of 2026-12-06). Not for computer folders.
@@ -11663,7 +11689,8 @@ def tool_run(run, args):
             # one would know it ran (the user's review of 0.7.0, 2026-12-04)
             guard_event(run, "blocked", "run_journal", "not_noted_outward", why=unnoted)
             return False, "Not run: not noted", JOURNAL_FAILED_OUTWARD.format(why=unnoted, what=outward or "it repeats a command from before a stop")
-        if not run.auto_commands or touched or outward or again or unnoted:
+        boxed, why_ask = (False, "") if run.auto_commands or touched or outward or again or unnoted or real else box_choice(run, command)
+        if not (run.auto_commands or boxed) or touched or outward or again or unnoted:
             extra = {"warning": REJECTED_FILE_COMMAND.format(rel=", ".join(touched))} if touched else {}
             if real:
                 extra["warning"] = ((extra.get("warning") or "") + " " + COPY_CARD.format(script=real[0], flag=real[1])).strip()
@@ -11672,6 +11699,8 @@ def tool_run(run, args):
                 guard_event(run, "triggered", "outward_check", "outward_command", lapse=False, why=outward)
             if touched:
                 guard_event(run, "triggered", "repeat_check", "command_names_rejected", lapse=False, paths=touched)
+            if why_ask:
+                extra["warning"] = BOX_CARD.format(why=why_ask)
             if again:
                 op = getattr(run, "op_now", "") if getattr(run, "op_now", "") == restart_op(run, command) else ""
                 extra["warning"] = ((extra.get("warning") or "") + " " + RESTART_CARD + (RESTART_OP_CARD.format(op=op) if op else "")).strip()
@@ -11699,7 +11728,7 @@ def tool_run(run, args):
     run.cmd_executed = "copy" if real else "here"
     started = start_prefix(run) + command
     try:
-        result = run_in_copy(run, started, *real) if real else run_online_if_allowed(run, started)
+        result = run_in_copy(run, started, *real) if real else run_boxed(run, started, edits_before) if boxed else run_online_if_allowed(run, started)
     finally:
         run.start_mark = None
     if watched and (notes := check_rejected_after(run, watched)):
@@ -11967,6 +11996,178 @@ def outward_effect(run, command):
     return "; ".join(dict.fromkeys(reasons))
 
 
+# Auto-run in a box (2026-12-20, the user's request; asking a model about each
+# command would, on one local model, push the chat out of its cache). Over 17,787 commands agents ran here, 88% run
+# in the box without asking and 97% in a folder with the Sandbox on.
+BOX_CARD = "Auto-run in a box asks here: {why}."
+BOX_OUT_CARD = ("This command failed in the box ({line}). It may need the internet, a server on this machine or a file outside the "
+                "project. Allow runs it again outside the box, with your account's rights; what it already did in the project stays.")
+BOX_NOTE = ("Studio note: this ran in a box: only the project can be written (not .git), there is no internet, and servers of this "
+            "machine cannot be reached. The user was asked to run it outside the box and said no{note}. Do not work around it: "
+            "find a way that needs none of these, or say in your reply what you could not do.")
+BOX_LOST_NOTE = ("Studio note: the command deleted files that were in the project before it: {list}. Studio kept them in the project's "
+                 "trash ({trash}). If the user did not ask for that, put them back from there with cp.")
+BOX_FILES = 20000
+BOX_REPLACED_BYTES = 5 * 1024 * 1024
+
+
+def box_choice(run, command):
+    """(may this command run without asking because a wall holds it, else why not) when auto-run in a box is on."""
+    if not run.auto_box:
+        return False, ""
+    if run.ws.get("helper"):
+        return False, "this folder is on a person's computer, where Studio has no box"
+    inside = sandboxed(run.ws)
+    root = os.path.realpath(run.ws["path"])
+    if not inside:
+        if not bwrap_works():
+            return False, BWRAP_OK.get("why") or "bubblewrap cannot run here"
+        if (os.path.realpath(os.path.expanduser("~")) + "/").startswith(root.rstrip("/") + "/"):
+            return False, "this folder holds your home folder, so a box around it would protect nothing"
+        if command in run.box_outside:
+            return False, "it did not work in the box before"
+    why = autobox.needs_yes(command, root, boxed=inside, made=lambda rel: made_in_run(run, rel), folder=root)
+    return not why, why
+
+
+def box_jail(run):
+    """bubblewrap around one command on this machine: the project writable at its own path, .git and Studio's own folder in
+    it read-only, the program folders of tests_jail, and a /tmp and a home that last as long as the run."""
+    project = os.path.realpath(run.ws["path"])
+    if not run.box_dir:
+        run.box_dir = tempfile.mkdtemp(prefix="studio-box-")
+        for name in ("tmp", "home"):
+            os.mkdir(os.path.join(run.box_dir, name))
+    home = os.path.expanduser("~")
+    jail = [shutil.which("bwrap"), *jail_system(), "--bind", os.path.join(run.box_dir, "tmp"), "/tmp", "--tmpfs", "/home",
+            "--bind", os.path.join(run.box_dir, "home"), home]
+    for name in HOME_TOOLS:
+        path = os.path.join(home, name)
+        if os.path.exists(path):
+            jail += ["--ro-bind", path, path]
+    jail += ["--bind", project, project]
+    for name in (".git", ".strata-studio"):
+        path = os.path.join(project, name)
+        if os.path.exists(path):
+            jail += ["--ro-bind", path, path]
+    data = os.path.realpath(APP.data_dir)
+    if data.startswith(project + "/"):                       # Studio's own folder open as a project: its accounts stay hidden
+        jail += ["--tmpfs", data]
+        if os.path.isfile(APP.config_path):
+            jail += ["--ro-bind", "/dev/null", os.path.realpath(APP.config_path)]
+    jail += ["--unshare-all", *no_userns(jail[0]), "--die-with-parent", "--new-session", "--clearenv"]
+    for name in JAIL_ENV:
+        if os.environ.get(name):
+            jail += ["--setenv", name, os.environ[name]]
+    return jail + ["--setenv", "HOME", home, "--setenv", "TMPDIR", "/tmp", "--chdir", project]
+
+
+def box_links(run):
+    """Hard links to the project's files, so one a command deletes or replaces without saying so (a script's rmtree) can be put
+    in the trash afterwards. (folder, [paths], whether there was a .git) or None: too many files, or a file system without
+    links. In a container .git is linked too, since nothing there keeps a script from deleting it."""
+    root = run.ws["path"]
+    keep = os.path.join(studio_folder(run.ws), "box-" + secrets.token_hex(4))
+    git = os.path.join(root, ".git")
+    paths = []
+    files = iter_files(root, root)
+    if sandboxed(run.ws) and os.path.isdir(git) and not os.path.islink(git):
+        files = itertools.chain(files, ((os.path.join(d, n), rel_posix(os.path.join(d, n), root)) for d, _, names in os.walk(git) for n in names))
+    try:
+        for full, rel in files:
+            if os.path.islink(full) or not os.path.isfile(full):
+                continue
+            if len(paths) >= BOX_FILES:
+                raise OSError("too many files")
+            dest = os.path.join(keep, rel)
+            os.makedirs(os.path.dirname(dest), exist_ok=True)
+            os.link(full, dest)
+            paths.append(rel)
+    except OSError:
+        shutil.rmtree(keep, ignore_errors=True)
+        if not run.box_unkept:
+            run.box_unkept = True
+            run.emit("notice", text="This project is too large (or on a file system without links) for Studio to keep what a command deletes inside a script, "
+                                    "so auto-run in a box runs without that net here.")
+        return None, [], os.path.lexists(git)
+    return keep, paths, os.path.lexists(git)
+
+
+def box_lost(run, links, seen=None):
+    """What the command deleted, moved to the trash; the note for the model, or "". A file put in another's place (a new one
+    written after rm, a link) leaves the old one in the trash too, without a word, unless `seen` (command_edits_before) has
+    its text and so shows the change with an undo point. A .git the command made is taken away: Studio's own Git would
+    follow it later, outside the box."""
+    keep, paths, had_git = links
+    root, lost = run.ws["path"], []
+    git = os.path.join(root, ".git")
+    planted = os.path.islink(os.path.join(root, ".strata-studio"))      # the links went with the folder it replaced
+    trash = studio_folder(run.ws, "trash")
+    stamp = rel_posix(os.path.join(trash, time.strftime("%Y%m%d-%H%M%S") + "-" + secrets.token_hex(2)), root)
+    git_gone = had_git and not os.path.exists(os.path.join(git, "HEAD")) and not os.path.isfile(git)
+    try:
+        for rel in [] if planted or not keep else paths:
+            if rel.startswith(".git/") and not git_gone:          # Git itself replaces and packs its files
+                continue
+            now, old = os.path.join(root, rel), os.path.join(keep, rel)
+            gone = not os.path.lexists(now)
+            if not gone and (os.path.samestat(os.lstat(now), os.lstat(old)) or (seen or {}).get(rel, (0, 0, None))[2] is not None
+                             or os.path.getsize(old) > BOX_REPLACED_BYTES):
+                continue
+            if made_in_run(run, rel):
+                continue
+            dest = os.path.join(root, stamp, rel)
+            os.makedirs(os.path.dirname(dest), exist_ok=True)
+            os.replace(old, dest)
+            if gone:
+                lost.append(rel)
+    finally:
+        if keep:
+            shutil.rmtree(keep, ignore_errors=True)
+    if not had_git and os.path.lexists(git):
+        lost.append(move_to_trash(run.ws, git) and ".git (made by the command; Git changes ask)")
+    if not lost:
+        return ""
+    shown = ", ".join(lost[:12]) + (f" and {len(lost) - 12} more" if len(lost) > 12 else "")
+    guard_event(run, "recovered", "auto_box", "files_deleted", paths=lost[:50], trash=stamp)
+    run.emit("notice", text=f"A command that ran without asking deleted {shown}. Studio kept them in {stamp}.")
+    return BOX_LOST_NOTE.format(list=shown, trash=stamp)
+
+
+def run_boxed(run, command, seen=None):
+    """Runs a command box_choice let through: in the folder's container, or in bubblewrap on this machine, where one the box
+    stopped is offered to the person to run outside."""
+    links = box_links(run)
+    try:
+        if sandboxed(run.ws):
+            result = run_online_if_allowed(run, command)
+        else:
+            result = run_command(run, command, jail=box_jail(run))
+    finally:
+        lost = box_lost(run, links, seen)
+    ok, summary, text = result
+    stopped = None if ok or run.stop or sandboxed(run.ws) else autobox.STOPPED.search(text)
+    if stopped:
+        line = next((x.strip() for x in text.splitlines() if stopped.group(0) in x), stopped.group(0))[:200]
+        shown = unstarted(command)
+        run.box_outside.add(shown)
+        guard_event(run, "triggered", "auto_box", "stopped_by_box", lapse=False, line=line)
+        decision, note = run.ask(kind="command", command=shown, warning=BOX_OUT_CARD.format(line=line))
+        if decision == "accept":
+            ok, summary, text = run_online_if_allowed(run, command)
+        else:
+            text += "\n" + BOX_NOTE.format(note=f" ({note})" if note else "")
+    return ok, summary, text + ("\n" + lost if lost else "")
+
+
+def box_end(run):
+    """Removes the run's /tmp and home."""
+    if run.box_dir:
+        subprocess.run(["chmod", "-R", "u+rwX", run.box_dir], capture_output=True)       # Go's module cache is read-only
+        shutil.rmtree(run.box_dir, ignore_errors=True)
+        run.box_dir = None
+
+
 def run_online_if_allowed(run, command):
     online = sandboxed(run.ws) and sandbox_settings(run.ws)["network"] == "install" and INSTALL_RE.search(command)
     if not online:
@@ -12026,7 +12227,7 @@ def hidden_failure(command, statuses):
     return None
 
 
-def run_command(run, command, extra_env=None):
+def run_command(run, command, extra_env=None, jail=None):
     if run.ws.get("helper"):
         return helper_run(run, command, {**({"STUDIO_OP_ID": run.op_now} if getattr(run, "op_now", "") else {}),
                                          **({"STUDIO_START_MARK": run.start_mark} if getattr(run, "start_mark", None) else {}), **(extra_env or {})})
@@ -12041,8 +12242,10 @@ def run_command(run, command, extra_env=None):
     # The command travels in a variable, not on bash's command line, so `pkill -f <part of the command>` cannot kill
     # the shell running it, which every model tried at least once.
     # STUDIO_RUN marks every process the command starts, so Studio can tell afterwards what it left running (left_running).
-    proc = subprocess.Popen(sandbox_exec(run.ws, ["bash", "-lc", PIPE_SCRIPT], env=("STUDIO_CMD", "STUDIO_PIPE_MARK", "STUDIO_RUN", *extra_env)), cwd=run.ws["path"],
-                            env={**os.environ, "STUDIO_CMD": command, "STUDIO_PIPE_MARK": mark, "STUDIO_RUN": getattr(run, "id", "") or "", **extra_env}, stdin=subprocess.DEVNULL,
+    inside = {"STUDIO_CMD": command, "STUDIO_PIPE_MARK": mark, "STUDIO_RUN": getattr(run, "id", "") or "", **extra_env}
+    argv = [*jail, *(x for k, v in inside.items() for x in ("--setenv", k, v)), "bash", "-c", PIPE_SCRIPT] if jail else None
+    proc = subprocess.Popen(argv or sandbox_exec(run.ws, ["bash", "-lc", PIPE_SCRIPT], env=("STUDIO_CMD", "STUDIO_PIPE_MARK", "STUDIO_RUN", *extra_env)), cwd=run.ws["path"],
+                            env=BARE_ENV if jail else {**os.environ, "STUDIO_CMD": command, "STUDIO_PIPE_MARK": mark, "STUDIO_RUN": getattr(run, "id", "") or "", **extra_env}, stdin=subprocess.DEVNULL,
                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True)
     deadline = time.monotonic() + timeout
     output, note = b"", ""
@@ -18344,13 +18547,14 @@ def run_tests_now(run, why):
     command = detect_test_command(run.ws["path"])
     if not command:
         return None
-    if not run.auto_commands:
+    boxed = not run.auto_commands and box_choice(run, command)[0]
+    if not (run.auto_commands or boxed):
         decision, _ = run.ask(kind="command", command=command, purpose="check")
         if decision != "accept":
             run.checked = {"declined": True, "command": command}
             return None
     run.emit("status", text=f"{why}: {command}")
-    ok, summary, output = run_online_if_allowed(run, command)
+    ok, summary, output = run_boxed(run, command) if boxed else run_online_if_allowed(run, command)
     run.checked = {"command": command, "ok": ok, "summary": summary, "output": output[-4000:], "events": len(run.events)}
     return command, ok, summary, output
 
@@ -18483,13 +18687,14 @@ def check_finished_run(run, reason):
             run.emit("check", status="passed" if done["ok"] else "failed", command=command, summary=done["summary"],
                      output=done["output"], claimed=reason == "finished")
             return
-    if not run.auto_commands:
+    boxed = not run.auto_commands and box_choice(run, command)[0]
+    if not (run.auto_commands or boxed):
         decision, _ = run.ask(kind="command", command=command, purpose="check")
         if decision != "accept":
             run.emit("check", status="skipped", command=command)
             return
     run.emit("status", text=f"Running the tests: {command}")
-    ok, summary, output = run_online_if_allowed(run, command)
+    ok, summary, output = run_boxed(run, command) if boxed else run_online_if_allowed(run, command)
     run.emit("check", status="passed" if ok else "failed", command=command, summary=summary, output=output[-4000:], claimed=reason == "finished")
 
 
@@ -19673,6 +19878,7 @@ def agent_send(req):
               bool(req.field("auto_commands")), req.field("context"))
     run.owner = req.current_user["username"]
     run.vision = model_sees(model, known)
+    run.auto_box = req.field("auto_box") is True
     run.plan_mode = req.field("plan_mode") is True
     limit = req.field("time_limit_s")
     if isinstance(limit, (int, float)) and not isinstance(limit, bool) and 0 < limit <= 7 * 86400:
@@ -20190,7 +20396,7 @@ def admin_queue_move(req):
 
 @route("POST", "/api/agent/settings")
 def agent_settings(req):
-    get_run(req, req.field("run")).set_auto(req.field("auto_apply"), req.field("auto_commands"))
+    get_run(req, req.field("run")).set_auto(req.field("auto_apply"), req.field("auto_commands"), req.field("auto_box"))
     return {"ok": True}
 
 
@@ -21694,6 +21900,7 @@ def write_active():
     try:
         runs = [{"run": r.id, "session": r.session["id"], "started": getattr(r, "started", None), "ws": r.ws["id"], "owner": r.owner,
                  "model": r.model, "auto_apply": bool(r.auto_apply), "auto_commands": bool(r.auto_commands),
+                 "auto_box": bool(r.auto_box),
                  "goal": (r.session.get("goal") or {}).get("state") == "active" and not getattr(r, "unattended", False)
                  and not getattr(r, "quiet", False) and not getattr(r, "plan_mode", False)}
                 for r in list(APP.active.values()) if not r.finished]
@@ -22121,6 +22328,7 @@ def resume_goal(entry, queued=None):
     run = Run(ws, session, model, known.get(model, {}).get("tools") is not False, bool(entry.get("auto_apply")),
               bool(entry.get("auto_commands")), None)
     run.owner = name
+    run.auto_box = bool(entry.get("auto_box"))
     run.vision = model_sees(model, known)
     with APP.lock:
         clash = "its chat is working again" if session_busy(session["id"]) else \
