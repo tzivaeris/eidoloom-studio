@@ -148,9 +148,9 @@ class Studio:
 
     # -- a private Studio ------------------------------------------------------------------------------------------
     @classmethod
-    def private(cls, gateway, folders=(), data_dir=None, features=None, port=None, studio_py=None, log=None):
+    def private(cls, gateway, folders=(), data_dir=None, features=None, port=None, studio_py=None, log=None, keep_fds=()):
         """Starts a Studio of its own (its own data folder, a random port, an admin with a random password) that can open
-        `folders`, and signs in. Use it in a with block, or call close()."""
+        `folders`, and signs in. Use it in a with block, or call close(). keep_fds: open files it holds too (a lock)."""
         port = port or free_port()
         owned = data_dir is None
         data_dir = data_dir or tempfile.mkdtemp(prefix="eidoloom-")
@@ -163,7 +163,7 @@ class Studio:
         studio.data_dir, studio.owned = data_dir, owned
         out = open(log, "a") if log else open(os.path.join(data_dir, "studio.log"), "a")
         studio.process = subprocess.Popen([sys.executable, studio_py or os.path.join(HERE, "studio.py"), "--config", config],
-                                          stdout=out, stderr=subprocess.STDOUT, env={**os.environ, "PYTHONUNBUFFERED": "1"})
+                                          stdin=subprocess.DEVNULL, pass_fds=tuple(keep_fds), stdout=out, stderr=subprocess.STDOUT, env={**os.environ, "PYTHONUNBUFFERED": "1"})
         password = secrets.token_urlsafe(18)
         for _ in range(150):
             if studio.process.poll() is not None:

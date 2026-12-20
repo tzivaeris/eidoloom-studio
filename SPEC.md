@@ -276,6 +276,16 @@ An edit `approval` with two or more separate changes has `hunks`; `POST /api/age
 MCP tool servers (config `mcp`, `mcp_call_timeout_s`): admins list servers in `data/mcp.json` (private) through `GET|POST /api/admin/mcp` (`{servers:[{name,transport:"stdio"|"http",command,args,env,url,headers,enabled,approval:"always"|"with_commands",users,description}]}`; GET adds `state,error,server_info,log,tools`, and `env` and `headers` values come back as `••••••`, which keep the stored value when sent back) and `POST /api/admin/mcp/restart{name}`. Enabled servers start with Studio and when saved: a program over stdio (newline JSON-RPC, started in the home folder, on the host even when the folder is sandboxed) or Streamable HTTP (JSON or event-stream answers, `Mcp-Session-Id` kept). Studio answers the server's `ping`, refuses its other requests, and rereads tools on `notifications/tools/list_changed`. Each run takes the tools of the ready servers once, when it starts (users only get servers with `users: true`), as `mcp__<server>__<tool>` (≤ 64 characters), with an optional `progress` that is never sent to the server, and one system-prompt paragraph naming the servers. A call asks with `approval{kind:"mcp_ask"|"mcp",server,tool,arguments}`; `mcp` (servers set to `with_commands`) is skipped when `auto_commands` is on. Text results reach the model (≤ 12 000 characters); pictures and audio are described; structured output is shown when there is no text; `isError` fails the call. A stopped run cancels a waiting call. For a model whose capabilities include vision, pictures in a result (PNG, JPEG, WebP, GIF, at most 3 per call) are stored like attachments, the event `tool_picture{server,tool,images:[{id,name}]}` is sent, and after the turn's tool results a user message `Studio note: the pictures returned by … are attached.` carries them as image parts.
 Write the session file after each tool round and at the end.
 
+### In an editor: `eidoloom acp` (`eidoloom_acp.py`)
+
+An agent for the Agent Client Protocol, version 1: JSON-RPC, one message a line, on standard input and output. Methods: `initialize`,
+`session/new|load|resume|list|close|delete|prompt|set_mode|set_config_option`, `session/cancel`, `$/cancel_request`; it asks the editor only
+`session/request_permission`. Each folder has a private Studio with its data in `$XDG_DATA_HOME/eidoloom/acp/<name>-<hash>/<slot>/`, locked by one
+process (a second window takes the next slot). Runs go through `/api/agent/send`; modes ask, edits, auto and plan are its `auto_apply`,
+`auto_commands` and `plan_mode`; `must_ask` and Plan first cards get no `allow_always`. Any answer but an offered yes is a rejection. Private
+Studios get config `parent_pid` (Studio ends when that process does) and `editor_client` (the notes of the repeat checks name a new
+message, not the Allow again button). Tests: `tests/test_acp.py`.
+
 ## Frontend
 
 - Login / create-password card first.

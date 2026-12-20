@@ -66,6 +66,8 @@ A real run with a local Strata model, uncut, with captions added, at 1.6× speed
 - **Optional tools.** Web search, a browser the agent drives, pictures, video clips, voices, music, sound effects,
   Blender, Office documents, Greek checks, email and more, most installed with one button. See
   [Optional tools](#optional-tools).
+- **In your editor too.** `./eidoloom acp --setup` prints the settings for Zed and the JetBrains IDEs; the agent then works
+  inside them over the Agent Client Protocol, with diffs, questions and plans in the editor and the same checks.
 - **Phones too.** One section at a time, with big touch targets.
 
 ## How it fits together

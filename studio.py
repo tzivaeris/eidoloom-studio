@@ -12337,7 +12337,16 @@ def execute_tool(run, name, args):
         return False, exc.message, f"Error: {exc.message}"
     except OSError as exc:
         return False, str(exc.strerror or exc), f"Error: {exc}"
+    if not ok and APP.cfg.get("editor_client") and isinstance(output, str):
+        output = NO_ALLOW_BUTTON_RE.sub(NO_ALLOW_BUTTON, output)
     return ok, summary, output + plan_progress_note(run, name, args)
+
+
+# In an editor (eidoloom acp) a rejected card has no Allow again button, but every message is a run of its own, so asking for
+# the change in a new message does bring its card back. The notes of the repeat checks say that there instead.
+NO_ALLOW_BUTTON_RE = re.compile(r"unless the user presses Allow again on the rejected card \([^)]*\)"
+                                r"|\(only the Allow again button[^)]*\)")
+NO_ALLOW_BUTTON = "(end your turn; if the user asks for the change in a new message, it may be shown again)"
 
 
 def plan_progress_note(run, name, args):
@@ -22803,6 +22812,8 @@ def main():
     def on_term(signum, frame):
         raise KeyboardInterrupt
     signal.signal(signal.SIGTERM, on_term)       # so a stop by systemd or the SDK runs the clean-up below
+    if isinstance(cfg.get("parent_pid"), int):
+        threading.Thread(target=end_with_parent, args=(cfg["parent_pid"],), daemon=True).start()
     try:
         server.serve_forever()
     except KeyboardInterrupt:
@@ -22810,6 +22821,13 @@ def main():
     finally:
         server.server_close()
         stop_started_programs()
+
+
+def end_with_parent(pid):
+    """A private Studio whose editor was killed (eidoloom acp) ends by itself, cleanly, instead of staying behind."""
+    while os.getppid() == pid:
+        time.sleep(1)
+    os.kill(os.getpid(), signal.SIGTERM)
 
 
 def stop_started_programs():

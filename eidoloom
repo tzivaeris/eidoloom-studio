@@ -4,6 +4,7 @@
   eidoloom run --model qwen4-35b-a3b --gateway http://127.0.0.1:8806 "Add a README"     a private Studio, this folder
   eidoloom run --url https://studio.local --model quartz:strata --dir ~/app "Fix the tests"   a running Studio
   eidoloom models --gateway http://127.0.0.1:11434
+  eidoloom acp                          the agent inside an editor (Zed, JetBrains...): the editor starts this itself
 
 A run is an ordinary Studio run (tools, guards, journal), with Auto-apply and auto-run on. Cards that ask even then
 (a push, a publish, a repeat after a restart) are refused unless --yes. Commands run on this computer, as you, unless
@@ -150,6 +151,26 @@ def cmd_models(a):
         studio.close()
 
 
+def cmd_acp(a):
+    """The editor's side is the Agent Client Protocol (eidoloom_acp.py); settings come from this Studio's own config."""
+    import eidoloom_acp
+    here = os.path.dirname(os.path.realpath(__file__))
+    if a.setup:
+        mine = {"command": os.path.join(here, "eidoloom"), "args": [x for x in sys.argv[1:] if x != "--setup"], "env": {}}
+        for where, entry in (("Zed, in its settings (agent: open settings)", {"type": "custom", **mine}), ("JetBrains, in ~/.jetbrains/acp.json", mine)):
+            print(f"{where}:\n{json.dumps({'agent_servers': {'Eidoloom': entry}}, indent=2)}\n")
+        return 0
+    config = eidoloom_acp.read_json(os.path.join(here, "studio.config.json")) or {}
+    a.gateway = a.gateway or default_gateway()
+    a.default_model, a.max_turns = config.get("default_model"), a.max_turns or config.get("max_turns") or 200
+    a.features = {k: config[k] for k in ("gateway_key", "model_servers", "model_names") if config.get(k)} if not a.gateway_given else {}
+    try:
+        a.version = open(os.path.join(here, "VERSION"), encoding="utf-8").read().strip()
+    except OSError:
+        a.version = "0"
+    return eidoloom_acp.main(a)
+
+
 def main(argv=None):
     p = argparse.ArgumentParser(prog="eidoloom", description="Eidoloom Studio's agent from the command line.")
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -178,9 +199,23 @@ def main(argv=None):
             s.add_argument("--max-turns", type=int, help="a private Studio's step limit for a run (default 40; --url keeps that Studio's own)")
             s.add_argument("--no-guards", action="store_true", help="a private Studio with Studio's checks off (for comparisons)")
             s.add_argument("prompt", help="the message, or - to read it from standard input")
+    s = sub.add_parser("acp", help="the agent inside an editor, over the Agent Client Protocol")
+    s.add_argument("--setup", action="store_true", help="print what to add to the editor's settings, and exit")
+    s.add_argument("--url", help="use a running Studio on this computer (password in EIDOLOOM_PASSWORD), not a private one per folder")
+    s.add_argument("--user", default="admin")
+    s.add_argument("--insecure", action="store_true", help="accept a self-signed certificate (Caddy's internal TLS)")
+    s.add_argument("--gateway", help="the model server (default: this Studio's config, else Ollama)")
+    s.add_argument("--model", help="the model new chats start with (default: the last one picked in the editor)")
+    s.add_argument("--mode", choices=("ask", "edits", "auto", "plan"), default="ask", help="how new chats start (default: ask)")
+    s.add_argument("--tools", choices=("full", "lean"), default="full", help="lean: files, search and commands only")
+    s.add_argument("--sandbox", action="store_true", help="run commands in the folder's container (Docker), not on this computer")
+    s.add_argument("--internet", choices=("off", "install", "on"), help="the container's internet (implies --sandbox)")
+    s.add_argument("--max-turns", type=int, help="the step limit of a message (default: this Studio's config, else 200)")
     a = p.parse_args(argv)
+    if a.cmd == "acp":
+        a.gateway_given = bool(a.gateway)
     try:
-        return cmd_run(a) if a.cmd == "run" else cmd_models(a)
+        return {"run": cmd_run, "models": cmd_models, "acp": cmd_acp}[a.cmd](a)
     except StudioError as exc:
         print(f"eidoloom: {exc}", file=sys.stderr)
         return 2
