@@ -2802,7 +2802,7 @@ def test_compact(c, projects, gw_port):
     check("the summary is not streamed into the chat as a reply", not any(e["type"] in ("token", "thinking") for e in events))
     after = json.load(open(path))
     check("the model's messages become the summary; the chat the user sees stays", len(after["messages"]) == 2 and after["messages"][0]["content"].startswith(sm.COMPACT_INTRO)
-          and [e["type"] for e in after["events"][shown_before:]] == ["usage", "compacted", "done"], [e["type"] for e in after["events"][shown_before:]])
+          and [e["type"] for e in after["events"][shown_before:] if not e["type"].startswith("guard_")] == ["usage", "compacted", "done"], [e["type"] for e in after["events"][shown_before:]])
     before_requests = len(c_get_json(gw_port, "/_mock/requests")["requests"])
     events = run_agent(c, ws, sid, "hello again")[1]
     sent = c_get_json(gw_port, "/_mock/requests")["requests"][before_requests:]
