@@ -48,7 +48,7 @@ class GitHub:
     def call(self, method, path, body=None, accept="application/vnd.github+json", timeout=30):
         data = json.dumps(body).encode() if body is not None else None
         req = urllib.request.Request(self.api + path, data=data, method=method, headers={
-            "Accept": accept, "Authorization": "Bearer " + self.token, "X-GitHub-Api-Version": "2022-11-28", "User-Agent": "eidoloom-studio",
+            "Accept": accept, "Authorization": "Bearer " + self.token, "X-GitHub-Api-Version": "2022-11-28", "User-Agent": "eidoloom",
             **({"Content-Type": "application/json"} if data else {})})
         try:
             with OPENER.open(req, timeout=timeout) as res:

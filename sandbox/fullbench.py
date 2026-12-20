@@ -366,7 +366,7 @@ def run_3d(cell, model, task, arm, a):
         status, why = "ERROR", f"Forma refused {row['forma_refused']} calls (its jail could not run)"
     elif not row.get("glb"):
         elsewhere = [os.path.relpath(f, cell) for f in glob.glob(os.path.join(cell, "work", "**", "*.glb"), recursive=True)
-                     if "/.strata-studio/" not in f]
+                     if "/.strata-studio/" not in f and "/.eidoloom-data/" not in f]
         status, why = "FAIL", "no model file saved at the path asked" + (f" (one is at {elsewhere[0]})" if elsewhere else "")
     elif check.get("ok"):
         status, why = "PASS", "size, holes, closure and pieces as asked"

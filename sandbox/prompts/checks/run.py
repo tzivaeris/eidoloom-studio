@@ -4,7 +4,7 @@ Usage: python3 sandbox/prompts/checks/run.py NAME [project folder] [--fixture DI
 
 NAME is any checks/NAME.py. Inside the container the check runs in /tmp/project (a copy of the project), with the
 Tallybook baseline at /baseline, the test's original fixture at /fixture and the agent's final reply at /reply.txt
-(both empty when not given). Studio's own .strata-studio folder (trash, saved messages) and __pycache__ are removed from the copy first. A check whose first lines contain "# image: universal" runs in the sandbox's universal
+(both empty when not given). Studio's own .eidoloom-data folder (trash, saved messages) and __pycache__ are removed from the copy first. A check whose first lines contain "# image: universal" runs in the sandbox's universal
 image (Python and Node) instead of python:3.12-slim."""
 import argparse
 import os
@@ -49,7 +49,7 @@ def main():
         command = ["docker", "run", "--rm", *arena.LOCKDOWN, "--tmpfs", "/tmp:exec,size=1g", "-v", f"{project}:/work:ro",
                    "-v", f"{HERE}:/checks:ro", "-v", f"{BASELINE}:/baseline:ro", "-v", f"{fixture}:/fixture:ro",
                    "-v", f"{reply}:/reply.txt:ro", "-e", "HOME=/tmp", image_for(args.name), "timeout", "-s", "KILL", "180",
-                   "bash", "-c", f"cp -a /work /tmp/project && cd /tmp/project && rm -rf .strata-studio && find . -name __pycache__ -prune -exec rm -rf {{}} + ; python3 /checks/{args.name}.py"]
+                   "bash", "-c", f"cp -a /work /tmp/project && cd /tmp/project && rm -rf .strata-studio .eidoloom-data && find . -name __pycache__ -prune -exec rm -rf {{}} + ; python3 /checks/{args.name}.py"]
         result = subprocess.run(command)
     if result.returncode == 137:
         print("FAILED: the check was killed after 180 seconds, which usually means a deadlock or a hang")

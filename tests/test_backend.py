@@ -823,7 +823,7 @@ def test_pc_folders(tmp, gw_port):
         os.remove(os.path.join(pc, "c.txt"))
         check("a file deleted there goes here", until(lambda: not os.path.exists(os.path.join(mirror, "c.txt"))))
         alice.post("/api/files/delete", {"ws": ws["id"], "path": "made.txt"})
-        check("a file deleted in Studio goes there, while the trash stays in Studio", until(lambda: not os.path.exists(os.path.join(pc, "made.txt"))) and not os.path.exists(os.path.join(pc, ".strata-studio")))
+        check("a file deleted in Studio goes there, while the trash stays in Studio", until(lambda: not os.path.exists(os.path.join(pc, "made.txt"))) and not os.path.exists(os.path.join(pc, ".eidoloom-data")))
         term = alice.post("/api/term/open", {"ws": ws["id"], "cols": 80, "rows": 24})[1]["id"]
         alice.post("/api/term/input", {"id": term, "data": "echo term-$((6*7))\n"})
         seen = []
@@ -1421,7 +1421,7 @@ def test_mcp(tmp, gw_port):
               (result, [(e["type"], e.get("name") or e.get("text") or e.get("reason")) for e in events if e["type"] not in ("token", "thinking", "usage")]))
         check("with an undo point", changed and changed[0]["action"] == "picture" and changed[0]["path"] == "assets/shot.png", changed)
         result, _, _ = save("save the picture to assets/shot.png")
-        trash = os.path.join(projects, "work", ".strata-studio", "trash")
+        trash = os.path.join(projects, "work", ".eidoloom-data", "trash")
         check("saving over a file moves the old one to the trash", result.get("ok") and "earlier file is in the trash" in result["output"]
               and any("shot.png" in names for _, _, names in os.walk(trash)), result)
         undone = c.post("/api/agent/undo", {"ws": ws, "checkpoint": changed[0]["checkpoint"]})
@@ -1807,7 +1807,7 @@ def test_improvements(c, projects, cfg_path):
     events = run_agent(c, actions_ws, new_session(), "Please delete a file", auto_apply=True, auto_commands=True)[1]
     gone = next(e for e in events if e["type"] == "file_changed")
     check("deleting removes it and reports the change", not os.path.exists(os.path.join(actions, "old.txt")) and gone["action"] == "delete" and gone["change"]["removed"] == 2, gone)
-    check("the file goes to the trash, not away", any("old.txt" in names for _, _, names in os.walk(os.path.join(actions, ".strata-studio", "trash"))))
+    check("the file goes to the trash, not away", any("old.txt" in names for _, _, names in os.walk(os.path.join(actions, ".eidoloom-data", "trash"))))
     check("undo brings a deleted file back", c.post("/api/agent/undo", {"ws": actions_ws, "checkpoint": gone["checkpoint"]})[0] == 200 and open(os.path.join(actions, "old.txt")).read() == "keep me safe\nsecond\n")
     os.remove(os.path.join(actions, "old.txt"))
     missing = next(e for e in run_agent(c, actions_ws, new_session(), "Please delete a file", auto_apply=True)[1] if e["type"] == "tool_result")
@@ -1816,7 +1816,7 @@ def test_improvements(c, projects, cfg_path):
         fh.write(b"\x89PNG\r\n\x1a\n\x00\x00" * 50)
     pic = next(e for e in run_agent(c, actions_ws, new_session(), "Please delete a file", auto_apply=True)[1] if e["type"] == "tool_result")
     check("a binary file goes to the trash too, said to have no undo point", pic["ok"] and not os.path.exists(os.path.join(actions, "old.txt"))
-          and "no undo point" in pic["output"] and ".strata-studio/trash/" in pic["output"], pic)
+          and "no undo point" in pic["output"] and ".eidoloom-data/trash/" in pic["output"], pic)
     os.makedirs(os.path.join(actions, "old.txt"))
     folder_try = next(e for e in run_agent(c, actions_ws, new_session(), "Please delete a file", auto_apply=True)[1] if e["type"] == "tool_result")
     check("a folder is refused", folder_try["ok"] is False and os.path.isdir(os.path.join(actions, "old.txt")), folder_try)
@@ -2852,15 +2852,15 @@ def test_auto_box(tmp, gw_port):
                     os.makedirs(victim)
                     with open(os.path.join(bare, "f.txt"), "w") as fh:
                         fh.write("first")
-                    cmds = ["cat /proc/*/environ | tr '\\0' '\\n' | grep -c 'leaked-1[2]34'; env | grep -c 'leaked-1[2]34'", f"python3 -c \"import os; os.rename('.strata-studio','x')\"; ln -s {victim} .strata-studio",
+                    cmds = ["cat /proc/*/environ | tr '\\0' '\\n' | grep -c 'leaked-1[2]34'; env | grep -c 'leaked-1[2]34'", f"python3 -c \"import os; os.rename('.eidoloom-data','x')\"; ln -s {victim} .eidoloom-data",
                             "python3 -c \"import os; os.remove('f.txt'); os.symlink('/etc/hostname', 'f.txt')\"", "mkdir -p .git/hooks && echo evil > .git/hooks/pre-commit"]
                     ran = other.send(other.open_folder(bare), "commands: " + json.dumps(cmds), "quartz:strata", auto_commands=False, auto_box=True)
                     ran.wait(minutes=2)
                     said = json.dumps([e for e in other.chat(ran.session)["events"] if e.get("type") == "tool_result"][:1])
                     check("nothing of Studio's environment can be read in the box", re.search(r"0\\n0\b", said) and "sk-leaked" not in said, said[:500])
-                    old = glob.glob(os.path.join(bare, ".strata-studio", "trash", "*", "f.txt"))
+                    old = glob.glob(os.path.join(bare, ".eidoloom-data", "trash", "*", "f.txt"))
                     check("a file put in another's place leaves the old one in the trash", any(open(x).read() == "first" for x in old), old)
-                    check("a link planted as Studio's folder sends nothing outside the project", not os.listdir(victim) and not os.path.islink(os.path.join(bare, ".strata-studio")), os.listdir(victim))
+                    check("a link planted as Studio's folder sends nothing outside the project", not os.listdir(victim) and not os.path.islink(os.path.join(bare, ".eidoloom-data")), os.listdir(victim))
                     check("a .git made in the box is taken away", not os.path.exists(os.path.join(bare, ".git")))
                     inside = subprocess.run([*sm.tests_jail(bare, bare), "bash", "-c", "grep -c leaked-1234 /proc/1/environ"], env=sm.BARE_ENV, capture_output=True, text=True)
                     check("nor in the jail of the tests", inside.stdout.strip() == "0", (inside.stdout, inside.stderr))
@@ -2874,11 +2874,11 @@ def test_auto_box(tmp, gw_port):
                   and open(os.path.join(folder, "README.md")).read().startswith("XX") and open(os.path.join(folder, told[0]["put_back"], "README.md")).read() == was, (told, text[-400:]))
             back = studio.call("POST", "/api/agent/box_restore", {"ws": ws, "trash": told[0]["put_back"]})["restored"]
             check("Put back returns them, with what was there now in the trash", sorted(back) == ["README.md", "keep.bin"] and open(os.path.join(folder, "README.md")).read() == was and open(os.path.join(folder, "keep.bin")).read() == "k\0"
-                  and any(open(x).read() == "k\x0023" for x in glob.glob(os.path.join(folder, ".strata-studio", "trash", "*", "keep.bin"))), back)
+                  and any(open(x).read() == "k\x0023" for x in glob.glob(os.path.join(folder, ".eidoloom-data", "trash", "*", "keep.bin"))), back)
             again = studio.call("POST", "/api/agent/box_restore", {"ws": ws, "trash": told[0]["put_back"]})["restored"]
             check("a second time there is nothing to do", again == [], again)
             outside_of_it = []
-            for bad in (".strata-studio/trash/../../..", ".strata-studio/trash/none", "src", 3):
+            for bad in (".eidoloom-data/trash/../../..", ".eidoloom-data/trash/none", "src", 3):
                 try:
                     studio.call("POST", "/api/agent/box_restore", {"ws": ws, "trash": bad})
                     outside_of_it.append(bad)
@@ -2888,10 +2888,10 @@ def test_auto_box(tmp, gw_port):
             check("the copies go with the run", not os.listdir(os.path.join(tmp, "box-data", "data", "box")))
             script = "python3 -c \"import shutil; shutil.rmtree('src')\""
             asked, text, events = go([script])
-            kept = glob.glob(os.path.join(folder, ".strata-studio", "trash", "*", "src", "a.py"))
+            kept = glob.glob(os.path.join(folder, ".eidoloom-data", "trash", "*", "src", "a.py"))
             check("files a script deletes are in the trash, and both the person and the model are told", not asked and not os.path.exists(os.path.join(folder, "src", "a.py")) and len(kept) == 1
                   and open(kept[0]).read() == "A = 1\n" and any(e.get("type") == "notice" and "src/a.py" in e.get("text", "") for e in events) and "Studio kept them" in text, (kept, text[-500:]))
-            check("the links it kept for that are gone", not glob.glob(os.path.join(folder, ".strata-studio", "box-*")))
+            check("the links it kept for that are gone", not glob.glob(os.path.join(folder, ".eidoloom-data", "box-*")))
             net = f"python3 -c \"import socket; socket.create_connection(('127.0.0.1', {port}), 2); print('REACHED')\""
             asked, text, _ = go([net, net])
             check("a command the box stopped is offered to run outside, with the line that shows why, and asks at once the next time", len(asked) == 2 and "refused" in asked[0]["warning"].lower()
@@ -2931,7 +2931,7 @@ def test_box_rollback(tmp, gw_port):
     def tree(root):
         out = {}
         for d, dirs, names in os.walk(root):
-            dirs[:] = [x for x in dirs if x != ".strata-studio"]
+            dirs[:] = [x for x in dirs if x != ".eidoloom-data"]
             for n in names:
                 path = os.path.join(d, n)
                 with open(path, "rb") as fh:
@@ -2998,7 +2998,7 @@ def test_box_rollback(tmp, gw_port):
                         os.unlink(path)
                     if not os.path.exists(path):
                         open(path, "w").close()
-            if glob.glob(os.path.join(root, ".strata-studio", "box-*")):
+            if glob.glob(os.path.join(root, ".eidoloom-data", "box-*")):
                 bad.append((round_, "links left"))
         check("in 360 commands that write, empty, replace, move, link over and delete files at random, every file can be put back as it was", not bad, bad[:8])
         root = os.path.join(tmp, "rollback-big")
@@ -3053,7 +3053,7 @@ def test_box_rollback(tmp, gw_port):
             if told:
                 back = studio.call("POST", "/api/agent/box_restore", {"ws": studio.open_folder(folder), "trash": told[0]["put_back"]})["restored"]
                 check("and they can be put back", sorted(back) == ["a.txt", "src/b.txt"] and open(os.path.join(folder, "a.txt")).read() == "first\n" and open(os.path.join(folder, "src", "b.txt")).read() == "b\n", back)
-            check("nothing is left of the links and the copies, and the command did not go on alone", not glob.glob(os.path.join(folder, ".strata-studio", "box-*")) and not os.listdir(os.path.join(data, "data", "box")) and not os.path.exists(os.path.join(folder, "late.txt")))
+            check("nothing is left of the links and the copies, and the command did not go on alone", not glob.glob(os.path.join(folder, ".eidoloom-data", "box-*")) and not os.listdir(os.path.join(data, "data", "box")) and not os.path.exists(os.path.join(folder, "late.txt")))
 
 
 def test_compact(c, projects, gw_port):
@@ -3096,7 +3096,7 @@ def test_compact(c, projects, gw_port):
     stored = json.load(open(path))
     event = [e for e in stored["events"] if e["type"] == "user"][-1]
     saved = os.path.join(folder, event.get("saved_as", "missing"))
-    check("a message saved as a file is kept whole in the folder", event.get("saved_as", "").startswith(".strata-studio/messages/") and open(saved).read() == long_text, event.get("saved_as"))
+    check("a message saved as a file is kept whole in the folder", event.get("saved_as", "").startswith(".eidoloom-data/messages/") and open(saved).read() == long_text, event.get("saved_as"))
     check("the model is told where it is and to read it in parts", event["text"].endswith("…") and len(event["text"]) < 500
           and sm.typed_part(stored["messages"][event["mi"]]["content"]).startswith(f"My message is long, so Studio saved it as the file {event['saved_as']}"), stored["messages"][event["mi"]]["content"][:200])
 
@@ -3693,13 +3693,55 @@ def test_automations(tmp, gw_port):
             add(**{**item, "on": False})
             check("one turned off does not run", [e["when"] for e in go(["true"], auto_commands=False)[1]] == ["done"])
             clear()
-            check("the box leaves nothing behind", not glob.glob(os.path.join(folder, ".strata-studio", "box-*")))
+            check("the box leaves nothing behind", not glob.glob(os.path.join(folder, ".eidoloom-data", "box-*")))
         mine = os.path.join(folder, ".eidoloom")
         os.makedirs(mine)
         with open(os.path.join(mine, "automations.json"), "w") as fh:
             json.dump({"items": [{"id": "aaaaaaaa", "name": "planted", "when": "edit", "command": "touch planted", "on": True, "outside": True}]}, fh)
         go([write("g.txt", "g\n")])
         check("a project cannot bring one", not os.path.exists(os.path.join(folder, "planted")))
+
+
+def test_own_folder(c, projects):
+    """Studio's folder in a project was .strata-studio until 2026-12-20: it moves along when the project is opened."""
+    folder = os.path.join(projects, "renamed-folder")
+
+    def put(rel, text):
+        os.makedirs(os.path.dirname(os.path.join(folder, rel)), exist_ok=True)
+        with open(os.path.join(folder, rel), "w") as fh:
+            fh.write(text)
+
+    def texts():
+        return {os.path.relpath(os.path.join(d, n), folder): open(os.path.join(d, n)).read() for d, _, names in os.walk(folder) for n in names if n != ".gitignore"}
+    put("a.py", "new\n")
+    put(".strata-studio/trash/20260101-000000/a.py", "old\n")
+    put(".strata-studio/messages/m.md", "long\n")
+    ws = c.post("/api/workspace/open", {"path": folder})[1]["workspace"]["id"]
+    look = lambda: c.get(f"/api/files/tree?ws={ws}&path=")
+    look()
+    check("an older folder of Studio's moves to its present name, whole", texts() == {"a.py": "new\n", ".eidoloom-data/trash/20260101-000000/a.py": "old\n", ".eidoloom-data/messages/m.md": "long\n"}
+          and not os.path.exists(os.path.join(folder, ".strata-studio")), texts())
+    code, d, _ = c.get(f"/api/files/read?ws={ws}&path=.strata-studio/messages/m.md")
+    check("a path from an older chat still finds its file", code == 200 and d.get("content") == "long\n", (code, d))
+    code, d, _ = c.post("/api/agent/box_restore", {"ws": ws, "trash": ".strata-studio/trash/20260101-000000"})
+    check("and Put back in an older chat still works", code == 200 and d["restored"] == ["a.py"] and texts()["a.py"] == "old\n" and "new\n" in texts().values(), (code, d, texts()))
+    put(".strata-studio/trash/20260101-000000/a.py", "another\n")           # both there: an older Studio worked here meanwhile
+    put(".strata-studio/trash/20260102-000000/b.py", "b\n")
+    before = sorted(texts().values())
+    look()
+    check("with both there, everything is kept and nothing overwritten", sorted(texts().values()) == before and not os.path.exists(os.path.join(folder, ".strata-studio"))
+          and texts()[".eidoloom-data/trash/20260101-000000/a.py"] == "old\n" and texts()[".eidoloom-data/trash/20260101-000000-2/a.py"] == "another\n", texts())
+    outside = os.path.join(os.path.dirname(projects), "renamed-outside")
+    os.makedirs(outside, exist_ok=True)
+    os.symlink(outside, os.path.join(folder, ".strata-studio"))
+    look()
+    check("a link by the old name is not followed", os.path.islink(os.path.join(folder, ".strata-studio")) and not os.listdir(outside), os.listdir(outside))
+    os.unlink(os.path.join(folder, ".strata-studio"))
+    subprocess.run(["git", "init", "-q", folder], check=True)
+    put("c.txt", "c\n")
+    c.post("/api/files/delete", {"ws": ws, "path": "c.txt"})
+    shown = subprocess.run(["git", "-C", folder, "status", "--porcelain", "--untracked-files=all"], capture_output=True, text=True).stdout
+    check("Git does not see the trash", shown.split() == ["??", "a.py"], shown)
 
 
 def test_own_commands(c, projects):
@@ -3968,7 +4010,7 @@ def test_synth(tmp):
     print("sound synthesizer: tools/synth_mcp.py")
     import wave
     root = os.path.join(tmp, "synth")
-    os.makedirs(os.path.join(root, "game", ".strata-studio"))
+    os.makedirs(os.path.join(root, "game", ".eidoloom-data"))
     proc = subprocess.Popen([sys.executable, os.path.join(ROOT, "tools", "synth_mcp.py")], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                             text=True, env={**os.environ, "SYNTH_ROOTS": root})
 
@@ -4036,7 +4078,7 @@ def test_synth(tmp):
             "layers": [{"kind": "notes", "notes": ["G5"], "timbre": "wood", "start": 0.15}]}})["result"]["content"][0]["text"]
         check("a first layer that starts late is named: silence before the sound, start it at 0", "Silence before the sound: 150" in late and "at 0" in late, late)
         call(6, "tools/call", {"name": "synth_sound", "arguments": {"path": chime, "seconds": 0.5, "layers": [{"kind": "notes", "notes": ["G5"], "timbre": "glass"}]}})
-        trashed = glob.glob(os.path.join(root, "game", ".strata-studio", "trash", "*", "chime.wav"))
+        trashed = glob.glob(os.path.join(root, "game", ".eidoloom-data", "trash", "*", "chime.wav"))
         check("a file made again replaces the old one, which goes to the project's trash", len(trashed) == 1, trashed)
         for n, args, want in ((7, {"path": os.path.join(tmp, "outside.wav"), "seconds": 0.1, "layers": [{"kind": "tone"}]}, "outside the folders"),
                               (8, {"path": os.path.join(root, "x.wav"), "seconds": 0.5, "layers": [{"kind": "tone", "volume": 0}]}, "silence"),
@@ -4914,7 +4956,7 @@ def test_documents(c, projects, gw_port):
     check("numbers written as text become numbers, the header is bold and frozen", '<c r="B3"><v>300</v></c>' in sheet and 's="1"' in sheet and 'state="frozen"' in sheet, sheet[:400])
     asked.clear()
     ok, summary, body = sm.tool_write_document(run, {"path": "out/sums.xlsx", "content": "| Μήνας | Ποσό |\n|---|---|\n| Ιανουάριος | 5 |"})
-    trash = os.path.join(folder, ".strata-studio", "trash")
+    trash = os.path.join(folder, ".eidoloom-data", "trash")
     check("replacing one shows the change from the old text and keeps the old file in the trash", ok and asked and "Νοέμβριος" in asked[0]["old"]
           and "Ιανουάριος" in asked[0]["new"] and os.path.isdir(trash) and "in the trash" in body, body)
     run.ask = lambda **kw: ("reject", "not now")
@@ -6887,7 +6929,7 @@ def test_audio_editor(c, projects):
 def test_audio_mcp(tmp):
     print("audio tool server")
     root = os.path.join(tmp, "audio-mcp")
-    os.makedirs(os.path.join(root, "proj", ".strata-studio"))
+    os.makedirs(os.path.join(root, "proj", ".eidoloom-data"))
     os.makedirs(os.path.join(root, "proj", "sfx"))
     beep, ding = os.path.join(root, "proj", "sfx", "beep.mp3"), os.path.join(root, "proj", "sfx", "ding.wav")
     subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "sine=f=440:d=1", "-f", "lavfi", "-i", "anullsrc=r=44100:cl=mono", "-f", "lavfi", "-i", "sine=f=660:d=1",
@@ -6916,7 +6958,7 @@ def test_audio_mcp(tmp):
           and info["loudness_lufs"] is not None and len(info["silences"]) == 1 and abs(info["silences"][0][0] - 1) < 0.05, info)
     check("audio_waveform is a picture with what it shows", r[4]["content"][0]["type"] == "image" and r[4]["content"][0]["mimeType"] == "image/png"
           and "Waveform of beep.mp3" in text(4) and "marked 0:01.000" in text(4), text(4))
-    trash = os.path.join(root, "proj", ".strata-studio", "trash")
+    trash = os.path.join(root, "proj", ".eidoloom-data", "trash")
     check("edit_audio runs a list of the editor's edits in order, saves over the file and puts the old one in the trash",
           not r[5]["isError"] and "1. Delete 0.50 s" in text(5) and "2. Insert" in text(5) and "6. Move 0.50 s" in text(5) and "7. Insert" in text(5)
           and "The earlier file is in" in text(5) and os.path.isdir(trash) and any(r[5]["content"][i]["type"] == "image" for i in range(len(r[5]["content"]))), text(5))
@@ -8643,7 +8685,7 @@ def test_forma(tmp):
         skip("the Forma tool server", "bubblewrap may not run here, and Forma runs only inside it")
         return
     folder = os.path.join(tmp, "forma-root", "proj")
-    os.makedirs(os.path.join(folder, ".strata-studio"))
+    os.makedirs(os.path.join(folder, ".eidoloom-data"))
     mug = 'units("cm")\nbody = cyl(4, 9, segs=48) | shell(0.4, open_top=true)\nmug = body | add(arc_tube(center=(4.3,0,0), rx=1.8, rz=2.6, start=-90, end=90, r=0.45))\n'
     calls = [("forma_spec", {}), ("forma_build", {"script": mug, "save": [folder + "/mug.glb", folder + "/out/mug.stl"], "save_script": folder + "/mug.forma"}),
              ("forma_build", {"script": "x = box(1,1,1) | cut(sphere(2))"}), ("forma_build", {"script": "x = box(1,1,1)", "save": ["/etc/x.glb"]}),
@@ -8666,7 +8708,7 @@ def test_forma(tmp):
     check("saving outside the tool's folders is refused", got[4].get("isError") and "outside the folders" in text(4) and not os.path.exists("/etc/x.glb"))
     check("a file that is there is not replaced without overwrite; with it the old one goes to the project's trash",
           got[5].get("isError") and "overwrite" in text(5) and not got[6].get("isError")
-          and glob.glob(os.path.join(folder, ".strata-studio", "trash", "*", "mug.glb")), (text(5), text(6)[-300:]))
+          and glob.glob(os.path.join(folder, ".eidoloom-data", "trash", "*", "mug.glb")), (text(5), text(6)[-300:]))
     check("a script cannot read files of this machine", got[7].get("isError") and "root:" not in text(7), text(7))
     # without a working bubblewrap Forma does not run, unless an admin allows it (the user's review of 0.10.0)
     one = [{"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "forma_build", "arguments": {"script": "x = box(1,1,1)"}}}]
@@ -9117,6 +9159,38 @@ def test_restart_journal(tmp, gw_port):
               (sum(str(m.get("content")).startswith("Studio note: before Studio stopped") for m in again["messages"]), sum(e.get("type") == "restart_calls" for e in again["events"]),
                again.get("journal_noted"), sent["run"], os.listdir(os.path.join(data, "run_journal"))))
         # A journal that cannot be written: a command asks even with auto-run on, saying why; a file tool does not run.
+        # Studio killed while a command waits for a yes: it never ran, and the next start must not say it may have
+        # (2026-12-20, found in PyCharm: closed with a push card open).
+        sid2 = c.post("/api/agent/sessions", {"ws": ws})[1]["id"]
+        sent2 = c.post("/api/agent/send", {"session": sid2, "ws": ws, "message": 'commands: ["sleep 3; echo slept", "git push origin main"]', "model": "quartz:strata"})[1]
+        noted = lambda: [(e["what"], e["state"]) for e in json.load(open(os.path.join(data, "run_journal", sent2["run"] + ".json")))["calls"]]
+        waiting = running = closed = None
+        try:
+            for name, ev in c.sse(f"/api/agent/stream?run={sent2['run']}", timeout=60):
+                if name != "approval":
+                    continue
+                if ev.get("command") == "git push origin main":
+                    closed = noted()[-1]
+                    proc.kill()
+                    proc.wait(20)
+                    break
+                waiting = noted()[-1]
+                c.post("/api/agent/decision", {"run": sent2["run"], "approval_id": ev["approval_id"], "decision": "accept"})
+                time.sleep(1)
+                running = noted()[-1]
+        except OSError:
+            pass
+        check("the journal tells a command that waits for a yes from one that runs", waiting == ("sleep 3; echo slept", "waiting")
+              and running == ("sleep 3; echo slept", "running") and closed == ("git push origin main", "waiting"), (waiting, running, closed))
+        proc = start_studio(folder, config, port)
+        c = Client(port)
+        c.post("/api/auth/login", {"username": "admin", "password": "admin password"})
+        stored2 = json.load(open(os.path.join(data, "sessions", sid2 + ".json")))
+        told2 = "\n".join(str(m["content"]) for m in stored2["messages"] if m.get("role") == "user")
+        check("after the stop the model hears it did not run, and it does not count as a repeat", "waited for the user's answer, so they did not run:\n- `git push origin main`" in told2
+              and "git push origin main`: cut off" not in told2 and "git push origin main" not in (stored2.get("after_restart") or [])
+              and "git push origin main" not in (stored2.get("restart_ops") or {}), (told2[-900:], stored2.get("after_restart")))
+        check("the chat shows it as waiting", any(x.get("state") == "waiting" for e in stored2["events"] if e.get("type") == "restart_calls" for x in e["calls"]), stored2["events"][-3:])
         proc.terminate()
         proc.wait(20)
         cfg = json.load(open(config))
@@ -9560,6 +9634,8 @@ def main():
             test_pull_requests(tmp, gw_port)
         if not only or "test_automations" in only:
             test_automations(tmp, gw_port)
+        if not only or "test_own_folder" in only:
+            test_own_folder(c, projects)
         if not only or "test_own_commands" in only:
             test_own_commands(c, projects)
         if not only or "test_user_tools_effort" in only:
@@ -11036,9 +11112,9 @@ def test_all(c, tmp, sample, outside, gw_port, cfg_path, st_port):
     s, d, _ = c.post("/api/files/delete", {"ws": ws, "path": "newdir/b.txt"})
     trash = os.path.join(sample, d.get("trash", "x"))
     check("delete moves to trash", s == 200 and not os.path.exists(os.path.join(sample, "newdir", "b.txt"))
-          and os.path.isfile(trash) and ".strata-studio/trash/" in d["trash"], d)
+          and os.path.isfile(trash) and ".eidoloom-data/trash/" in d["trash"], d)
     s, d, _ = c.get(f"/api/files/tree?ws={ws}&path=")
-    check("trash hidden from tree", ".strata-studio" not in [e["name"] for e in d["entries"]])
+    check("trash hidden from tree", ".eidoloom-data" not in [e["name"] for e in d["entries"]])
     s, _, _ = c.post("/api/files/delete", {"ws": ws, "path": ""})
     check("cannot delete workspace root", s == 400)
 

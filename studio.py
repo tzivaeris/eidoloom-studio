@@ -190,7 +190,7 @@ DEFAULT_CONFIG = {
 }
 
 IGNORE_DIRS = {".git", "node_modules", "__pycache__", ".venv", "venv", "dist", "build",
-               ".next", ".strata-studio", ".pytest_cache", ".gradle", ".kotlin", ".cxx"}
+               ".next", ".eidoloom-data", ".strata-studio", ".pytest_cache", ".gradle", ".kotlin", ".cxx"}
 MAX_TEXT_BYTES = 2 * 1024 * 1024        # larger files are treated as binary by the files API
 MAX_BODY_BYTES = 48 * 1024 * 1024        # a 25 MB document grows by a third as base64
 SESSION_TTL = 24 * 3600
@@ -1053,6 +1053,7 @@ class App:
             raise ApiError(404, "unknown workspace")
         if not os.path.isdir(ws["path"]) or not (member or self.in_roots_for(ws["path"], user)):
             raise ApiError(403, "workspace is no longer available")
+        move_own_folder(ws["path"])
         return ws
 
     def recent_workspaces(self, user):
@@ -1798,6 +1799,8 @@ def resolve(ws, rel, nofollow=False):
     parts = [p for p in rel.split("/") if p not in ("", ".")]
     if ".." in parts:
         raise ApiError(403, "path outside workspace")
+    if parts[:1] == [OLD_OWN_FOLDER] and not os.path.lexists(os.path.join(ws["path"], OLD_OWN_FOLDER)):
+        parts[0] = OWN_FOLDER                        # an older chat's link into the trash or to a saved message
     full = os.path.join(ws["path"], *parts)
     if nofollow and parts:
         target = os.path.join(os.path.realpath(os.path.dirname(full)), parts[-1])
@@ -1823,15 +1826,63 @@ def write_bytes(path, data):
         fh.write(data)
 
 
+# What Studio keeps inside a project: the trash, long messages, the other side of a conflict, the box's links. Its own folder
+# beside .eidoloom/, which is the person's (their commands, kept in Git). Named .strata-studio until 2026-12-20.
+OWN_FOLDER, OLD_OWN_FOLDER = ".eidoloom-data", ".strata-studio"
+OWN_FOLDER_LOCK = threading.Lock()
+
+
+def unused_path(path):
+    n, free = 1, path
+    while os.path.lexists(free):
+        n += 1
+        free = f"{path}-{n}"
+    return free
+
+
+def move_own_folder(root):
+    """Brings a project's .strata-studio along to the new name, losing nothing: one rename, or, when both are there, each thing
+    in the old one moved beside what the new one has. A stop in the middle leaves the rest for the next time."""
+    old, new = os.path.join(root, OLD_OWN_FOLDER), os.path.join(root, OWN_FOLDER)
+    if os.path.islink(old) or not os.path.isdir(old):
+        return
+    with OWN_FOLDER_LOCK:
+        try:
+            if not os.path.lexists(new):
+                os.rename(old, new)
+                return
+            if os.path.islink(new) or not os.path.isdir(new):
+                return
+            for part in sorted(os.listdir(old)):            # trash, messages, conflicts, box-*
+                source, target = os.path.join(old, part), os.path.join(new, part)
+                if not os.path.lexists(target):
+                    os.rename(source, target)
+                    continue
+                if any(os.path.islink(x) or not os.path.isdir(x) for x in (source, target)):
+                    os.rename(source, unused_path(target))
+                    continue
+                for name in sorted(os.listdir(source)):
+                    os.rename(os.path.join(source, name), unused_path(os.path.join(target, name)))
+                os.rmdir(source)
+            os.rmdir(old)
+        except FileNotFoundError:                           # another program moved it at the same moment
+            pass
+        except OSError as exc:                              # e.g. a read-only project: the old folder stays where it is
+            print(f"{old} could not be moved to {OWN_FOLDER}: {exc}", flush=True)
+
+
 def studio_folder(ws, *parts):
-    """The project's .strata-studio folder (or one in it), made if missing. A link in its place, which a command could plant to
-    make Studio write elsewhere, is removed first (2026-12-20)."""
+    """Studio's own folder in the project (or one in it), made if missing. A link in its place, which a command could plant to
+    make Studio write elsewhere, is removed first (2026-12-20). Its .gitignore keeps all of it out of the project's Git."""
+    move_own_folder(ws["path"])
     path = ws["path"]
-    for part in (".strata-studio", *parts):
+    for part in (OWN_FOLDER, *parts):
         path = os.path.join(path, part)
         if os.path.islink(path) or os.path.lexists(path) and not os.path.isdir(path):
             os.unlink(path)
         os.makedirs(path, exist_ok=True)
+    with contextlib.suppress(OSError), open(os.path.join(ws["path"], OWN_FOLDER, ".gitignore"), "x") as fh:
+        fh.write("*\n")
     return path
 
 
@@ -1839,11 +1890,11 @@ def move_to_trash(ws, abs_path):
     studio_folder(ws, "trash")
     rel = rel_posix(abs_path, ws["path"])
     stamp = time.strftime("%Y%m%d-%H%M%S")
-    dest = os.path.join(ws["path"], ".strata-studio", "trash", stamp, rel)
+    dest = os.path.join(ws["path"], OWN_FOLDER, "trash", stamp, rel)
     n = 1
     while os.path.lexists(dest):
         n += 1
-        dest = os.path.join(ws["path"], ".strata-studio", "trash", f"{stamp}-{n}", rel)
+        dest = os.path.join(ws["path"], OWN_FOLDER, "trash", f"{stamp}-{n}", rel)
     os.makedirs(os.path.dirname(dest), exist_ok=True)
     shutil.move(abs_path, dest)
     return rel_posix(dest, ws["path"])
@@ -10925,7 +10976,7 @@ def docstrings_after_command(run, before):
 # edit with its file tools. Only the files' text is put back, not the command's other effects.
 EDIT_SCRIPT_RE = re.compile(r"\bopen\([^)]*,\s*['\"][wax]|\.write_text\(|\.write_bytes\(|\bwriteFileSync\(|\bsed\s+(?:-\w*\s+)*-i|\bperl\s+-\w*i|"
                             r"\bcat\s+>|\btee\b|\bpatch\b|\bgit\s+apply\b|(?<![<>&\d])>{1,2}\s*[\w./-]+\.\w+")
-COMMAND_EDIT_SKIP = IGNORE_DIRS | {".next", ".strata-studio", ".pytest_cache", ".mypy_cache", "coverage", ".tox", ".cache"}
+COMMAND_EDIT_SKIP = IGNORE_DIRS | {".next", ".pytest_cache", ".mypy_cache", "coverage", ".tox", ".cache"}
 COMMAND_EDIT_FILES = 3000
 COMMAND_EDIT_BYTES = 40 * 1024 * 1024
 COMMAND_EDIT_NOTES = 2
@@ -11348,7 +11399,7 @@ def powershell_problem(ws, command):
 # `bash deploy.sh` in the project and left build/ and release.tgz, then said the folder held only the script). Before the
 # run ends it is told once which new files no edit of its own made and the summary does not name. build/ and dist/ count
 # here, unlike in the files card; dependencies, caches and Git do not.
-LEFTOVER_SKIP = {".git", "node_modules", "__pycache__", ".venv", "venv", ".next", ".strata-studio", ".pytest_cache", ".mypy_cache",
+LEFTOVER_SKIP = {".git", "node_modules", "__pycache__", ".venv", "venv", ".next", ".eidoloom-data", ".strata-studio", ".pytest_cache", ".mypy_cache",
                  ".gradle", ".kotlin", ".cxx"}
 # A build tool's own output folder beside its build file is the build, not a leftover (a model's Android chess app on
 # 2026-12-14: app/build/ and engine/build/ from Gradle were named, and it answered by writing a .gitignore).
@@ -11633,7 +11684,7 @@ def run_in_copy(run, command, script, flag, why=None):
     """Runs the command in a temporary copy of the project (host or sandbox) and lists what it made there."""
     copy = "/tmp/studio-copy-" + secrets.token_hex(6)
     setup = (f"mkdir -p {copy} && tar --exclude=./node_modules --exclude=./.git --exclude=./.venv --exclude=./venv "
-             f"--exclude=./.strata-studio -cf - . | tar -xf - -C {copy} && touch {copy}/.studio-stamp && cd {copy} || exit 97\n")
+             f"--exclude=./.eidoloom-data --exclude=./.strata-studio -cf - . | tar -xf - -C {copy} && touch {copy}/.studio-stamp && cd {copy} || exit 97\n")
     if os.environ.get("STUDIO_FAULT") == "copy_fail":
         setup = "exit 97\n"            # tests of `executed`: the copy could not be made, so the command never started
     place = tests_place(run) if why else None
@@ -11762,7 +11813,13 @@ def tool_run(run, args):
             if unnoted:
                 extra["warning"] = ((extra.get("warning") or "") + " " + JOURNAL_FAILED_CARD.format(why=unnoted)).strip()
                 guard_event(run, "triggered", "run_journal", "not_noted", tool="run", why=unnoted)
+            if not unnoted:
+                journal_waits(run, True)
             decision, note = run.ask(kind="command", command=command, must_ask=bool(touched or outward or again or unnoted), **extra)
+            if decision == "accept" and not unnoted and (lost := journal_waits(run, False)):
+                # the disk may still say the command waits for a yes: after a stop it would read as never run
+                guard_event(run, "blocked", "run_journal", "not_noted", tool="run", why=lost)
+                return False, "Not run: not noted", JOURNAL_FAILED.format(why=lost)
             if decision != "accept":
                 return False, "Command skipped", "The user rejected this command." + (" " + RESTART_REJECTED if again else "") + (f" Note: {note}" if note else "")
             for old_command in again:
@@ -12185,7 +12242,7 @@ def box_jail(run):
         if os.path.exists(path):
             jail += ["--ro-bind", path, path]
     jail += ["--bind", project, project]
-    for name in (".git", ".strata-studio"):
+    for name in (".git", OWN_FOLDER, OLD_OWN_FOLDER):
         path = os.path.join(project, name)
         if os.path.exists(path):
             jail += ["--ro-bind", path, path]
@@ -12252,8 +12309,10 @@ def box_settle(ws, store, state, made=lambda rel: False, seen=None):
     card with an undo point. A .git the command made is taken away: Studio's own Git would follow it later, outside the box."""
     root, keep, lost, over = ws["path"], state.get("keep"), [], []
     git = os.path.join(root, ".git")
-    planted = os.path.islink(os.path.join(root, ".strata-studio"))      # the links went with the folder it replaced; the copies did not
+    planted = os.path.islink(os.path.join(root, OWN_FOLDER))      # the links went with the folder it replaced; the copies did not
     trash = studio_folder(ws, "trash")
+    if keep and not os.path.lexists(keep) and f"/{OLD_OWN_FOLDER}/" in keep:     # noted before the folder had its present name
+        keep = keep.replace(f"/{OLD_OWN_FOLDER}/", f"/{OWN_FOLDER}/")
     where = rel_posix(os.path.join(trash, time.strftime("%Y%m%d-%H%M%S") + "-" + secrets.token_hex(2)), root)
 
     def to_trash(rel, old, move):
@@ -12343,7 +12402,7 @@ def box_recover():
 def agent_box_restore(req):
     """Puts back the files Studio kept before a command in the box deleted or changed them; what is there now goes to the trash."""
     ws, where = req.workspace(), req.field("trash")
-    if not isinstance(where, str) or not re.fullmatch(r"\.strata-studio/trash/[\w-]+", where):
+    if not isinstance(where, str) or not re.fullmatch(r"\.(?:eidoloom-data|strata-studio)/trash/[\w-]+", where):
         raise ApiError(400, "not a folder of kept files")
     folder = os.path.join(studio_folder(ws, "trash"), where.rsplit("/", 1)[1])
     if os.path.islink(folder) or not os.path.isdir(folder):
@@ -13182,7 +13241,7 @@ class McpClient:
                 threading.Thread(target=self._read_stdout, daemon=True).start()
                 threading.Thread(target=self._read_stderr, daemon=True).start()
             init = self.request("initialize", {"protocolVersion": MCP_PROTOCOL, "capabilities": {},
-                                               "clientInfo": {"name": "Eidoloom Studio", "version": "1.0"}}, MCP_START_TIMEOUT_S)
+                                               "clientInfo": {"name": "Eidoloom", "version": "1.0"}}, MCP_START_TIMEOUT_S)
             self.server_info = init.get("serverInfo") or {}
             self.instructions = str(init.get("instructions") or "")[:2000]
             self.notify("notifications/initialized")
@@ -14709,6 +14768,9 @@ def prompt_sections(run):
     base = SYSTEM_PROMPT.replace(VERIFY_OLD_RULES, VERIFY_RULES) if APP.cfg.get("verify_rule", True) else SYSTEM_PROMPT
     fixed = [base.replace(PLAN_OLD_RULE, PLAN_RULE + (DONE_RULE if APP.cfg.get("done_check", True) else ""))
              if tool_enabled("plan", run) and run.tools_enabled else base]
+    if APP.cfg.get("editor_client"):
+        fixed.append("You are Eidoloom, an agent inside the user's editor. Notes marked Studio come from Eidoloom itself: when "
+                     "you write to the user, call it Eidoloom.")
     if sandboxed(run.ws):
         settings = sandbox_settings(run.ws)
         internet = {"off": "There is no internet access.",
@@ -18606,7 +18668,7 @@ def folder_bytes(root, limit):
     """The folder's size in bytes, or None once it is past the limit."""
     total = 0
     for folder, dirs, files in os.walk(root):
-        dirs[:] = [d for d in dirs if d != ".strata-studio"]
+        dirs[:] = [d for d in dirs if d not in (OWN_FOLDER, OLD_OWN_FOLDER)]
         for name in files:
             try:
                 total += os.lstat(os.path.join(folder, name)).st_size
@@ -18718,7 +18780,8 @@ def timeskip_main(run, job):
             if os.path.isdir(job["copy"]) else subprocess.run(["cp", "-a", "--reflink=auto", original["path"], job["copy"]], capture_output=True, text=True, timeout=900)
         if result.returncode:
             raise RuntimeError(result.stderr.strip()[-500:] or "cp failed")
-        shutil.rmtree(os.path.join(job["copy"], ".strata-studio"), ignore_errors=True)
+        for name in (OWN_FOLDER, OLD_OWN_FOLDER):
+            shutil.rmtree(os.path.join(job["copy"], name), ignore_errors=True)
         job["snapshot"] = folder_snapshot(original["path"]) or {}
         job["state"] = "working"
         save_timeskip(job)
@@ -19413,7 +19476,7 @@ class CodexClient:
         self._send({"id": rid, "error": {"code": -32601, "message": message}})
 
     def start(self):
-        self.call("initialize", {"clientInfo": {"name": "strata_studio", "title": "Eidoloom Studio", "version": "1"},
+        self.call("initialize", {"clientInfo": {"name": "eidoloom", "title": "Eidoloom", "version": "1"},
                                  "capabilities": {"experimentalApi": False, "requestAttestation": False}})
         self.notify("initialized")
 
@@ -20545,7 +20608,8 @@ def agent_compact(req):
 
 def save_long_message(ws, message):
     """A message too long for the model's memory, saved in the folder for the agent to read in parts. Returns its path."""
-    rel = f".strata-studio/messages/message-{time.strftime('%Y%m%d-%H%M%S')}-{secrets.token_hex(2)}.md"
+    studio_folder(ws, "messages")
+    rel = f"{OWN_FOLDER}/messages/message-{time.strftime('%Y%m%d-%H%M%S')}-{secrets.token_hex(2)}.md"
     write_bytes(resolve(ws, rel), message.encode("utf-8"))
     return rel
 
@@ -21299,7 +21363,7 @@ def voices_to_project(req):
 # folder in sync with one here (the mirror), and runs commands and terminals there. Studio's file tools, search, undo and
 # Git work on the mirror; each command syncs both ways before and after it.
 HELPER_SKIP = {"node_modules", ".venv", "venv", "__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache", ".next", ".turbo",
-               ".parcel-cache", "target", ".gradle", ".tox", ".DS_Store", "Thumbs.db", ".strata-studio"}   # the last: Studio's trash and notes
+               ".parcel-cache", "target", ".gradle", ".tox", ".DS_Store", "Thumbs.db", ".eidoloom-data", ".strata-studio"}   # the last two: Studio's trash and notes
 HELPER_MAX_FILE = 25 * 1024 * 1024        # larger files stay on the computer
 HELPER_BATCH = 8 * 1024 * 1024            # bytes of file content per sync answer
 HELPER_ONLINE_S = 40                      # a helper asks every 25 s, so this long without a word means it is gone
@@ -21333,7 +21397,7 @@ def helper_rel(rel):
     parts = rel.split("/")
     if rel.startswith("/") or re.match(r"^[A-Za-z]:", rel) or any(p in ("", ".", "..") or ":" in p for p in parts):
         return None
-    if any(p in HELPER_SKIP for p in parts) or rel.startswith(".strata-studio/conflicts/") or (parts[0] == ".git" and parts[-1].endswith(".lock")):
+    if any(p in HELPER_SKIP for p in parts) or (parts[0] == ".git" and parts[-1].endswith(".lock")):
         return None
     return rel
 
@@ -21353,7 +21417,7 @@ def helper_prompt(ws):
                if h.get("shell") == "powershell" else "")
             + 
             "Your file edits reach that folder before each command, and the files a command changes come back after it. "
-            f"These folders are not copied either way, so look at them with commands: {', '.join(sorted(HELPER_SKIP - {'.DS_Store', 'Thumbs.db', '.strata-studio'}))}. "
+            f"These folders are not copied either way, so look at them with commands: {', '.join(sorted(HELPER_SKIP - {'.DS_Store', 'Thumbs.db', '.eidoloom-data', '.strata-studio'}))}. "
             + ("Servers it starts run on that computer; view_page and open_preview reach them through Studio, as long as they were started by your commands "
                "(start them in the background so the command returns, e.g. with Start-Process on Windows)."
                if not helper_older(h.get("version"), HELPER_LIVE_VERSION) else
@@ -21585,7 +21649,7 @@ def mirror_delete(ws, rel):
 
 def helper_sync(h, ws, changes, skipped):
     """One round: the computer's changes since the agreed state come in, the copy's changes go back as `ops`. A file
-    changed on both sides keeps the computer's version, and the copy's goes to .strata-studio/conflicts/."""
+    changed on both sides keeps the computer's version, and the copy's goes to .eidoloom-data/conflicts/."""
     hid = h["id"]
     with HELPERS.sync_locks[hid]:
         base_path = os.path.join(helper_dir(hid), "base.json")
@@ -21611,8 +21675,9 @@ def helper_sync(h, ws, changes, skipped):
             digest = hashlib.sha1(data).hexdigest()
             if here is not None and here not in (base.get(rel), digest):
                 stamp = time.strftime("%Y%m%d-%H%M%S")
+                studio_folder(ws, "conflicts")
                 with open(resolve(ws, rel), "rb") as f:
-                    mirror_write(ws, f".strata-studio/conflicts/{rel}.{stamp}", f.read())
+                    mirror_write(ws, f"{OWN_FOLDER}/conflicts/{rel}.{stamp}", f.read())
                 conflicts.append(rel)
             mirror_write(ws, rel, data)
             base[rel] = mirror[rel] = digest
@@ -22026,7 +22091,7 @@ GIT_SAFE = ["--no-optional-locks", "-c", "core.fsmonitor=false", "-c", "core.hoo
 GIT_BRANCH_RE = re.compile(r"[A-Za-z0-9_][\w./+@#=-]{0,250}")
 # Left out of a run's commit when no .gitignore does it: secrets, and folders that are large and can be rebuilt.
 RUN_COMMIT_EXCLUDES = [f":(glob,exclude){p}" for p in ("**/node_modules/**", "**/.venv/**", "**/venv/**", "**/__pycache__/**", "**/.env", "**/.env.*")]
-RUN_BRANCH_RE = re.compile(r"studio/run-[\w-]{1,80}")
+RUN_BRANCH_RE = re.compile(r"(?:eidoloom|studio)/run-[\w-]{1,80}")
 
 
 def git(ws, *args, ok_codes=(0,), timeout=30):
@@ -22073,7 +22138,7 @@ def git_identity(ws):
     """Commit under the configured name, or a stand-in on a machine where git has none."""
     name = git(ws, "config", "user.name", ok_codes=(0, 1)).strip()
     email = git(ws, "config", "user.email", ok_codes=(0, 1)).strip()
-    return ["-c", f"user.name={name or 'Eidoloom Studio'}", "-c", f"user.email={email or 'studio@localhost'}"]
+    return ["-c", f"user.name={name or 'Eidoloom'}", "-c", f"user.email={email or 'eidoloom@localhost'}"]
 
 
 def git_paths(ws, paths):
@@ -22478,7 +22543,7 @@ def start_run_branch(run):
         else:
             if git(ws, "status", "--porcelain"):
                 return skip("the folder has uncommitted changes")
-            run.branch = f"studio/run-{time.strftime('%Y%m%d-%H%M%S')}-{secrets.token_hex(2)}"
+            run.branch = f"eidoloom/run-{time.strftime('%Y%m%d-%H%M%S')}-{secrets.token_hex(2)}"
             git(ws, "switch", "-c", run.branch)
             run.session["git_base"] = current
     except ApiError as exc:
@@ -22496,7 +22561,7 @@ def finish_run_branch(run):
         git(ws, "add", "-A", "--", ".", *RUN_COMMIT_EXCLUDES, timeout=300)
         if git(ws, "diff", "--cached", "--name-only", timeout=300):
             title = (run.session.get("title") or "agent run").replace("\n", " ")[:60]
-            git(ws, *git_identity(ws), "commit", "-m", f"Studio run: {title}", timeout=300)
+            git(ws, *git_identity(ws), "commit", "-m", f"Eidoloom run: {title}", timeout=300)
             committed = True
     except ApiError as exc:
         problem = exc.message
@@ -22772,6 +22837,8 @@ JOURNAL_NOTE = ("Studio note: before Studio stopped, these calls ran and their r
                 "status for a push or commit, the file itself for a write, the service or package registry for a deploy or "
                 "publish): a second run may do the same thing twice. Studio asks the user before any of these commands runs "
                 "again.")
+JOURNAL_WAITED_NOTE = ("Studio note: Studio stopped while these commands waited for the user's answer, so they did not run:\n{calls}\n"
+                       "If one is still needed, run it again; Studio asks the user as before.")
 JOURNAL_PROCS_NOTE = ("Studio note: processes started before Studio stopped are still running: {list}. Use them or stop them "
                       "with kill; do not start a second copy of a server that is already listening. A command shown above as "
                       "cut off may still be running in one of them and do its remaining steps by itself.")
@@ -22849,10 +22916,26 @@ def journal_call(run, tc_id, name, args, result=None):
             return ""
         ok, summary, out = result
         entry.update(state="done", ok=bool(ok), summary=str(summary)[:200], tail=str(out or "")[-400:])
+    return journal_write(run)
+
+
+def journal_waits(run, waiting):
+    """The command about to run waits for the user's answer (True), or has it and starts now (False, on the disk before it
+    starts). Closing Studio with a card open had the next start say that a push "ran, or was cut off while it ran", although
+    nobody had said yes (2026-12-20, found in PyCharm). Returns "" or why it could not be written."""
+    entry = (getattr(run, "journal", None) or [None])[-1]
+    if not entry or entry["tool"] != "run" or entry["state"] == "done":
+        return ""
+    entry["state"] = "waiting" if waiting else "running"
+    return journal_write(run)
+
+
+def journal_write(run):
+    """The run's journal on the disk; returns "" or why it could not be written."""
     try:
         if APP.cfg.get("test_journal_fail"):
             raise OSError(errno.ENOSPC, "No space left on device (test)")
-        write_json_atomic(journal_path(run.id), {"run": run.id, "session": run.session["id"], "calls": entries}, durable=True)
+        write_json_atomic(journal_path(run.id), {"run": run.id, "session": run.session["id"], "calls": run.journal}, durable=True)
         return ""
     except OSError as exc:
         # An end that cannot be written leaves the call "running" on disk: after a stop it reads as cut off, the safe side.
@@ -22927,11 +23010,15 @@ def journal_after_restart(entry, ws, session):
     calls = [c for c in ((data or {}).get("calls") or []) if isinstance(c, dict) and c.get("what")]
     if (data or {}).get("session") not in (None, session["id"]):
         calls = []
-    notes = [journal_note(calls)] if calls else []
+    waited = [c for c in calls if c.get("state") == "waiting"]          # never started: nothing to check, and no repeat
+    ran = [c for c in calls if c.get("state") != "waiting"]
+    notes = [journal_note(ran)] if ran else []
+    if waited:
+        notes.append(JOURNAL_WAITED_NOTE.format(calls="\n".join(f"- `{c['what']}`" for c in waited)))
     procs = left_running(types.SimpleNamespace(ws=ws, id=entry["run"])) if ws else None
     if procs:
         notes.append(JOURNAL_PROCS_NOTE.format(list=process_list(procs)))
-    again = [" ".join(c["what"].split()) for c in calls if c.get("tool") == "run"]
+    again = [" ".join(c["what"].split()) for c in ran if c.get("tool") == "run"]
     return notes, again, calls, procs or []
 
 
@@ -22957,7 +23044,7 @@ def note_cut_off_runs(cut):
                 session["after_restart"] = sorted(set(session.get("after_restart") or []) | set(again))
                 session["cut_off_runs"] = ((session.get("cut_off_runs") or []) + [entry["run"]])[-JOURNAL_KEEP:]
                 ops = {**(session.get("restart_ops") or {}),
-                       **{" ".join(c["what"].split()): c["op"] for c in calls if c.get("tool") == "run" and c.get("op")}}
+                       **{" ".join(c["what"].split()): c["op"] for c in calls if c.get("tool") == "run" and c.get("op") and c.get("state") != "waiting"}}
                 session["restart_ops"] = dict(list(ops.items())[-JOURNAL_KEEP:])
             session["journal_noted"] = ((session.get("journal_noted") or []) + [entry["run"]])[-JOURNAL_KEEP:]
             events = session.setdefault("events", [])

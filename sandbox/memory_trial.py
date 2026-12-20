@@ -89,7 +89,7 @@ def comments_of(path):
 def test_texts(folder):
     out = []
     for root, _, files in os.walk(folder):
-        if any(skip in root.split(os.sep) for skip in (".strata-studio", ".venv", "venv", "site-packages", "node_modules")):
+        if any(skip in root.split(os.sep) for skip in (".strata-studio", ".eidoloom-data", ".venv", "venv", "site-packages", "node_modules")):
             continue
         out += [open(os.path.join(root, f)).read() for f in files if f.startswith("test") and f.endswith(".py")]
     return out

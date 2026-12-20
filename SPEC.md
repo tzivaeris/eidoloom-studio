@@ -98,12 +98,12 @@ Workspaces:
 
 Files (all take `ws`):
 - `GET /api/files/tree?ws=&path=` → one level `{"entries":[{"name","path","type":"dir"|"file","size"}]}`, dirs first, A–Z,
-  hiding `.git node_modules __pycache__ .venv venv dist build .next .strata-studio .pytest_cache` unless `all=1`.
+  hiding `.git node_modules __pycache__ .venv venv dist build .next .eidoloom-data .pytest_cache` unless `all=1`.
 - `GET /api/files/list?ws=` → `{"files":[relative paths]}` (max 20 000, same ignores) for quick-open.
 - `GET /api/files/read?ws=&path=` → `{"path","content","mtime","binary":false}`; binary or > 2 MB → `{"binary":true,...}`.
 - `POST /api/files/write {"ws","path","content","expected_mtime"?}` → `{"mtime"}`; 409 `{"error","mtime"}` if changed on disk.
 - `POST /api/files/create {"ws","path","type":"file"|"dir"}`; `POST /api/files/rename {"ws","from","to"}`;
-  `POST /api/files/delete {"ws","path"}` → moves into `<workspace>/.strata-studio/trash/<timestamp>/<path>` (never hard delete).
+  `POST /api/files/delete {"ws","path"}` → moves into `<workspace>/.eidoloom-data/trash/<timestamp>/<path>` (never hard delete).
 - `GET /api/files/search?ws=&q=&regex=0|1&case=0|1` → `{"matches":[{"path","line","text"}],"truncated"}` (≤ 500, ≤ 5 s,
   skip ignored dirs and binaries).
 
@@ -164,7 +164,7 @@ Agent (one active run per workspace):
   and before a `compacted` event. User events record `mi`, where the message starts in `messages`; older chats are counted.
 - `POST /api/agent/send` takes `plan_mode: true` (Plan first: edits are refused, commands that are not `looks_only` and MCP
   calls always ask, even with auto-run, and the message carries `PLAN_NOTE`; `done` gets `plan_mode` and `plan_steps`) and
-  `as_file: true` (the message is saved as `.strata-studio/messages/*.md`, and the model is told to read it in parts; the user
+  `as_file: true` (the message is saved as `.eidoloom-data/messages/*.md`, and the model is told to read it in parts; the user
   event gets `saved_as` and the first 400 characters).
 - `POST /api/agent/compact {ws, session, model?}` → `{run}`: a run that asks the model for a summary (not streamed) and
   replaces the chat's `messages` with it (`COMPACT_INTRO`); the events stay. It emits `compacted{before, after, summary}` and
@@ -183,7 +183,7 @@ Agent (one active run per workspace):
   that needs a yes is answered no at once and listed in `last.refused`. Look only is plan first with read-only commands
   allowed. Tasks get a new chat per run; loops send into their chat. Three failed runs in a row pause a task.
 - Time-skip: `POST /api/timeskip/start {ws, session, message, model, auto_commands}` → `{run, id}` copies the folder
-  (`cp -a --reflink=auto`, at most `timeskip_max_mb`, without `.strata-studio`) to `data/timeskip/<id>/work` and runs the agent
+  (`cp -a --reflink=auto`, at most `timeskip_max_mb`, without `.eidoloom-data`) to `data/timeskip/<id>/work` and runs the agent
   there (edits without asking; a sandboxed folder gets its own container). At the end Studio emits `timeskip{id, state:
   ready|nothing|failed, files[{path, status, change|binary}], total, checks{command, original, copy}}`, running the project's
   test command on both (asking unless auto-run). `POST /api/timeskip/decide {id, action: keep|discard, force?}`: keep writes
@@ -316,7 +316,7 @@ message, not the Allow again button). Tests: `tests/test_acp.py`.
 - `POST /api/helpers/pair` → `{code, expires_in}`: eight characters, 10 minutes, once. `GET /api/helpers` → `{helpers[], allowed, downloads}`. `POST /api/helpers/remove {id}`: the copy stays as an ordinary folder.
 - The helper's own calls carry `X-Helper-Key` (stored as its SHA-256 in `data/helpers.json`): `POST /api/helper/register {code, machine, os, shell: bash|powershell, folder}` → `{id, key, folder, skip, max_file}` (5 wrong codes a minute per address); `GET /api/helper/poll?wait=` → `{jobs, skip, max_file}` (long poll, at most 25 s; online while it asked within 40 s); `POST /api/helper/sync {changes: {path: {b64}|null}, skipped}` → `{ops: {path: {sha, b64}|null}, more, conflicts}`; `POST /api/helper/result {job, code, output, timed_out}`; `POST /api/helper/term {term, b64?, exit?}`.
 - Jobs: `run {script+env (bash, with PIPE_SCRIPT) | command (PowerShell), timeout}` (the helper syncs, runs it in the folder, syncs, answers), `kill {job}`, `term_open {term, cols, rows}`, `term_in {term, b64}`, `term_resize`, `term_close`.
-- Sync: both sides keep the agreed state (`data/helpers/<id>/base.json`, path → sha1). The computer sends what differs from it; Studio applies that to the copy and answers what changed in the copy. A file changed on both sides keeps the computer's version and moves Studio's to `.strata-studio/conflicts/`; one edited here and deleted there is kept. Not shared: `HELPER_SKIP` folders (node_modules, .venv, venv, __pycache__, caches, .next, target, .gradle, .tox, .strata-studio), `.git/*.lock`, symlinks and files over 25 MB. Paths are checked on both sides (no `..`, absolute paths, drive letters or `:`; the helper also refuses a parent that resolves outside its folder).
+- Sync: both sides keep the agreed state (`data/helpers/<id>/base.json`, path → sha1). The computer sends what differs from it; Studio applies that to the copy and answers what changed in the copy. A file changed on both sides keeps the computer's version and moves Studio's to `.eidoloom-data/conflicts/`; one edited here and deleted there is kept. Not shared: `HELPER_SKIP` folders (node_modules, .venv, venv, __pycache__, caches, .next, target, .gradle, .tox, .eidoloom-data), `.git/*.lock`, symlinks and files over 25 MB. Paths are checked on both sides (no `..`, absolute paths, drive letters or `:`; the helper also refuses a parent that resolves outside its folder).
 - The workspace record has `helper`; `public_ws` adds `helper {id, machine, os, shell, remote_path, online, last_seen, skipped}`. Such a folder is never sandboxed, its live ports are none, and the system prompt says which computer and shell its commands run in.
 - The helper on the computer: with no arguments it runs in the tray (Windows has no console window) and serves a form on `127.0.0.1:<random>` with a per-run token (`ui.json` in its settings folder; calls need `X-Token`, the right Host and no other Origin): `GET /api/state`, `POST /api/pair {server, code, folder, trust}` (answers `{need_trust, fingerprint, pin}` for a certificate this computer does not trust, until `trust` is that pin), `/api/remove`, `/api/reconnect`, `/api/browse` (native folder picker), `/api/open`, `/api/autostart {on}`, `/api/quit`. A second start opens the running helper's form. `--background` starts it without the form (used at sign-in). Its version (`tools/helper/VERSION`) travels in `User-Agent: studio-helper/<version>`; `GET /api/helpers` adds `latest`, and each helper `version` and `outdated`.
 
@@ -339,4 +339,4 @@ Left running: the event `left_running {run, processes:[{pid,cmd,ports}], total}`
 
 Automations: `GET /api/automations`, `POST /api/automations/save {automation:{id?,name,when,command,match,folder,outside,on}}` with `when` edit|command|end|done|wait, `POST /api/automations/delete {id}`. The command gets `STUDIO_WHEN`, `STUDIO_FOLDER` and, by moment, `STUDIO_FILE` and `STUDIO_FILES`, `STUDIO_COMMAND`, `STUDIO_REASON` and `STUDIO_SUMMARY`, or `STUDIO_ASK`. Event `automation {id,name,when,ok,summary,command,output,files?,quiet?}`.
 
-Files a boxed command deleted or wrote into: the `notice` event carries `put_back` (a folder in `.strata-studio/trash`), and `POST /api/agent/box_restore {ws, trash}` → `{restored}` puts them back, what is there now going to the trash.
+Files a boxed command deleted or wrote into: the `notice` event carries `put_back` (a folder in `.eidoloom-data/trash`), and `POST /api/agent/box_restore {ws, trash}` → `{restored}` puts them back, what is there now going to the trash.

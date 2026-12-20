@@ -18,7 +18,7 @@ are kept per browser.
 
 - Every edit the agent applies is an undo point. The edit's card has Undo, and the chat's last card lists every file
   the run changed. Undo points live in Studio's `data/` folder, not in your project.
-- Files deleted in the Explorer, or by the agent, go to `.strata-studio/trash/<time>/` inside the project. Delete that
+- Files deleted in the Explorer, or by the agent, go to `.eidoloom-data/trash/<time>/` inside the project. Delete that
   folder yourself to remove them for good.
 
 ## The project rules file

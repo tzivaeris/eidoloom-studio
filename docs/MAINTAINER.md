@@ -108,7 +108,7 @@ paths stay quiet, and Studio talks to Strata's or PolyStrata's own server, or st
 
 The project was called Strata Studio until 2026-11-20. These internal names were kept so that existing installs and the
 Strata gateway keep working: the `studio_session_*` cookies, the `X-Studio` headers,
-`.strata-studio/` in projects, the `strata-sandbox` images and network, and the gateway header
+`.eidoloom-data/` in projects, the `strata-sandbox` images and network, and the gateway header
 `X-Application-Name: Strata Studio`, which the gateway's exemptions match. The service was renamed `eidoloom-studio` in
 0.1.1; `install-service.sh` removes an old `strata-studio` service when it installs the new one.
 

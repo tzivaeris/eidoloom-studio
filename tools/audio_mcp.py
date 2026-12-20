@@ -4,7 +4,7 @@
 The edits are the editor's own (tools/audio_edit.py), so the agent and the person in the editor have the same tools:
 delete, keep, silence, insert silence, insert a part of another sound, move, fades, volume, normalize, speed, pitch,
 reverse, reverb, echo and the effects. A list of edits runs in order, each one on the result of the one before, and the
-result is written once. A file that is replaced goes to its project's trash (.strata-studio/trash), as when someone
+result is written once. A file that is replaced goes to its project's trash (.eidoloom-data/trash), as when someone
 saves in the editor. Results come with a waveform picture, so a model that can see can check its work.
 
 Files are read and written only inside AUDIO_ROOTS (default: ~/Projects, ComfyUI's output folder, ~/Music).
@@ -137,10 +137,10 @@ def load(path, work, name):
 
 
 def project_root(path):
-    """The nearest folder above path with a .strata-studio folder (a Studio project), else the file's own folder."""
+    """The nearest folder above path with an .eidoloom-data folder (a Studio project), else the file's own folder."""
     folder = os.path.dirname(path)
     while True:
-        if os.path.isdir(os.path.join(folder, ".strata-studio")):
+        if any(os.path.isdir(os.path.join(folder, name)) for name in (".eidoloom-data", ".strata-studio")):   # the second: its name until 2026-12-20
             return folder
         parent = os.path.dirname(folder)
         if parent == folder or not any(parent == r or parent.startswith(r + os.sep) for r in ROOTS):
@@ -151,11 +151,11 @@ def project_root(path):
 def to_trash(path):
     root = project_root(path)
     stamp = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
-    dest = os.path.join(root, ".strata-studio", "trash", stamp, os.path.relpath(path, root))
+    dest = os.path.join(root, ".eidoloom-data", "trash", stamp, os.path.relpath(path, root))
     n = 1
     while os.path.lexists(dest):
         n += 1
-        dest = os.path.join(root, ".strata-studio", "trash", f"{stamp}-{n}", os.path.relpath(path, root))
+        dest = os.path.join(root, ".eidoloom-data", "trash", f"{stamp}-{n}", os.path.relpath(path, root))
     os.makedirs(os.path.dirname(dest), exist_ok=True)
     shutil.move(path, dest)
     return dest

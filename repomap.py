@@ -15,7 +15,7 @@ import time
 import warnings
 
 IGNORE_DIRS = {".git", "node_modules", "__pycache__", ".venv", "venv", "env", "dist", "build", "target", ".next", ".nuxt", "vendor",
-               ".mypy_cache", ".pytest_cache", ".tox", ".idea", ".vscode", "coverage", ".gradle", "Pods", ".strata-studio", ".cache"}
+               ".mypy_cache", ".pytest_cache", ".tox", ".idea", ".vscode", "coverage", ".gradle", "Pods", ".eidoloom-data", ".strata-studio", ".cache"}
 MAX_FILES = 4000
 MAX_FILE_BYTES = 4_000_000
 SCAN_SECONDS = 8.0

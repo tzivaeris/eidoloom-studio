@@ -2582,7 +2582,7 @@ function startRename(path) {
 async function deletePaths(paths) {
   paths = topLevel(paths);
   if (paths.length === 1) return deletePath(paths[0], typeOf(paths[0]));
-  const ok = await dialog({ title: `Delete ${paths.length} items`, body: el('div', {}, 'Move these to the workspace trash (.strata-studio/trash)?',
+  const ok = await dialog({ title: `Delete ${paths.length} items`, body: el('div', {}, 'Move these to the workspace trash (.eidoloom-data/trash)?',
     el('ul', { class: 'up-taken' }, paths.slice(0, 8).map(p => el('li', { text: p })), paths.length > 8 ? el('li', { text: `and ${paths.length - 8} more` }) : null)),
     buttons: [{ label: 'Cancel', value: false }, { label: 'Delete', value: true, kind: 'primary' }] }) === true;
   if (!ok) return;
@@ -2639,7 +2639,7 @@ function downloadBtn(path, cls = 'link-btn card-link') {
     el('span', { html: ico('download', 14) }), el('span', { class: 'dl-label', text: 'Download' }));
 }
 async function deletePath(path, type) {
-  const ok = await confirmBox('Delete ' + (type === 'dir' ? 'folder' : 'file'), `Move "${path}" to the workspace trash (.strata-studio/trash)?`, 'Delete');
+  const ok = await confirmBox('Delete ' + (type === 'dir' ? 'folder' : 'file'), `Move "${path}" to the workspace trash (.eidoloom-data/trash)?`, 'Delete');
   if (!ok) return;
   try {
     await POST('/api/files/delete', { ws: S.ws.id, path });
@@ -8359,9 +8359,9 @@ function handleEvent(type, d, live) {
     case 'restart_calls': {       // what ran since the chat was last saved when Studio stopped (run_journal)
       finishCur();
       const box = el('div', { class: 'm-restart' }, el('div', { class: 'rc-head', text: 'Studio stopped while the agent worked. Since the chat was last saved:' }));
-      for (const c of d.calls || []) box.append(el('div', { class: 'rc-row', text: `${c.tool === 'run' ? '' : c.tool + ' '}${c.what} — ${c.state === 'done' ? (c.ok ? 'finished' : 'failed') : 'cut off while it ran'}` }));
+      for (const c of d.calls || []) box.append(el('div', { class: 'rc-row', text: `${c.tool === 'run' ? '' : c.tool + ' '}${c.what} — ${c.state === 'done' ? (c.ok ? 'finished' : 'failed') : c.state === 'waiting' ? 'waited for your answer, did not run' : 'cut off while it ran'}` }));
       for (const p of d.processes || []) box.append(el('div', { class: 'rc-row', text: `still running: pid ${p.pid} ${p.cmd}${p.ports && p.ports.length ? ' (port ' + p.ports.join(', ') + ')' : ''}` }));
-      if ((d.calls || []).some(c => c.tool === 'run')) box.append(el('div', { class: 'rc-foot', text: 'Studio asks before any of these commands runs again.' }));
+      if ((d.calls || []).some(c => c.tool === 'run' && c.state !== 'waiting')) box.append(el('div', { class: 'rc-foot', text: 'Studio asks before any of these commands runs again.' }));
       addBlock(box); break;
     }
     case 'done': {

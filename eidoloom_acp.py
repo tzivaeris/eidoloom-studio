@@ -178,7 +178,7 @@ class Folder:
         if not servers:
             return
         if not self.private:
-            log("the editor's tool servers are not passed to a running Studio; add them there")
+            log("the editor's tool servers are not passed to a running Eidoloom Studio; add them there")
             return
         for s in servers:
             name = re.sub(r"[^A-Za-z0-9_-]+", "-", str(s.get("name") or "")).strip("-_")[:32]
@@ -229,6 +229,25 @@ def saved_chats(cwd=None):
 # Studio's events as the editor's updates
 # ---------------------------------------------------------------------------
 
+# The name shown in an editor. Products whose name ends in the same word stay.
+OUR_NAME_RE = re.compile(r"\b(Eidoloom )?(?<!Android )(?<!Visual )(?<!LM )(?<!Strata )Studio\b")
+# A command's output is its own: only the sentences Studio adds to it are renamed.
+OUR_LINE_RE = re.compile(r"^(?:Studio (?:note|checked|put|kept|stopped|asks|asked|did|could|held|made|ran|saved|gave|showed)\b|Not run: |Not shown|The user rejected)")
+
+
+def named(text):
+    return OUR_NAME_RE.sub("Eidoloom", text) if isinstance(text, str) else text
+
+
+def named_lines(text):
+    """The same in a tool's output, for Studio's own lines and what follows them in the same paragraph."""
+    out, ours = [], False
+    for line in text.split("\n"):
+        ours = bool(OUR_LINE_RE.match(line)) or ours and bool(line.strip())
+        out.append(named(line) if ours else line)
+    return "\n".join(out)
+
+
 class Updates:
     """Turns a run's events into session/update notifications. `replay`: a saved chat is shown again, nothing asks."""
 
@@ -242,6 +261,14 @@ class Updates:
     def say(self, text, kind="agent_message_chunk"):
         if text:
             self.send({"sessionUpdate": kind, "content": {"type": "text", "text": text}, "messageId": f"{self.session.tag}-{self.n}"})
+
+    def beside(self, text):
+        """Says in the chat what a card carries besides its diff or command: why it asks, what is sent to GitHub, what a choice
+        means. Zed shows that on the card; PyCharm 2026.3 leaves it out of an edit's card and cuts it to one line for a command."""
+        if text and not self.replay and not self.session.server.shows_notes:
+            self.flush()
+            self.n += 1
+            self.say(text)
 
     def token(self, text):
         """Streams a reply. Greek replies wait for their end, because Studio may mend words or send the whole reply back, and a
@@ -324,6 +351,7 @@ class Updates:
         if not entry:
             return
         ok, out = ev.get("ok"), str(ev.get("output") or "")
+        out = named_lines(out) if entry["kind"] not in ("read", "search") else out          # a file is shown as it is
         if out.strip() and not (ok and entry["kind"] in EDITING):
             entry["notes"].append(text_block(fenced(out[-MAX_OUTPUT:]) if entry["kind"] == "execute" else out[:MAX_OUTPUT]))
         self.change(ev["id"], "completed" if ok else "failed")
@@ -360,14 +388,16 @@ class Updates:
             call_id = self.current
         notes = []
         if ev.get("warning"):
-            notes.append("⚠️ " + str(ev["warning"]))
-        if kind == "execute" and ev.get("command"):
-            notes.append(fenced(str(ev["command"])))
+            notes.append("⚠️ " + named(str(ev["warning"])))
+        command = str(ev.get("command") or "")
+        if kind == "execute" and command and command != entry["title"]:        # a short command is the title already
+            notes.append(fenced(command))
         if ev.get("server") == "GitHub":                # a pull request, a comment: what is sent, word for word
             notes.append(f"**{ev.get('tool')}**\n\n{fenced(str(ev.get('arguments') or ''))}")
         if ev.get("kind") == "skill":
             notes.append(f"**{ev.get('name') or ''}**: {ev.get('description') or ''}\n\n{ev.get('instructions') or ''}")
         entry["notes"] = [text_block("\n\n".join(notes))] if notes else []
+        self.beside("\n\n".join(notes))
         if kind in EDITING and ev.get("path"):
             path = self.place(ev["path"])
             entry["diffs"] = [d for d in entry["diffs"] if d["path"] != path]
@@ -416,6 +446,7 @@ class Updates:
             self.load = None
 
     def notice(self, text, severity="info"):
+        text = named(text)
         if self.session.server.client.get("session", {}).get("notices") is not None and not self.replay:
             self.send({"sessionUpdate": "notice", "severity": severity, "title": text})
         else:
@@ -597,7 +628,7 @@ class Session:
                 elif always and ev.get("kind") in ("command", "mcp"):
                     options.append(option("always", "Allow everything in this chat (Auto mode)", "allow_always"))
                 options.append(option("no", "Reject", "reject_once"))
-                warning = {"content": [text_block("⚠️ " + str(ev["warning"]))]} if ev.get("warning") else {}
+                warning = {"content": [text_block("⚠️ " + named(str(ev["warning"])))]} if ev.get("warning") else {}
                 chosen = self.permission({"toolCallId": call_id, "status": "pending", **self.card_call(call_id, warning)}, options)
                 if chosen in ("yes", "always"):
                     body["decision"] = "accept"
@@ -606,7 +637,7 @@ class Session:
             self.folder.studio.call("POST", "/api/agent/decision", body)
         except (StudioError, OSError) as exc:
             if getattr(exc, "status", None) != 404:          # 404: answered meanwhile, or the run ended
-                log(f"a card's answer did not reach Studio: {exc}")
+                log(f"a card's answer did not arrive: {exc}")
 
     def card_call(self, call_id, fallback):
         """What the question shows: the tool call's own title, kind and content, for editors that show only the question."""
@@ -621,6 +652,8 @@ class Session:
         for q in questions:
             options = [option(f"c{i}", o["label"], "allow_once") for i, o in enumerate(q["options"])] + [option("skip", "Answer in the chat instead", "reject_once")]
             about = "\n".join(f"- **{o['label']}**: {o['description']}" for o in q["options"] if o.get("description"))
+            if about:
+                self.updates.beside(f"{q['question']}\n\n{about}")
             chosen = self.permission({"toolCallId": call_id, "status": "pending", "title": q["question"], "kind": "other",
                                       **({"content": [text_block(about)]} if about else {})}, options)
             if chosen in (None, "skip"):
@@ -739,7 +772,7 @@ class Session:
         self.count += 1
         self.tag = f"{self.count}-{int(time.time())}"
         self.updates = updates = Updates(self)
-        gone = "Studio stopped. Open the chat again and send /continue to carry on."
+        gone = "Eidoloom stopped. Open the chat again and send /continue to carry on."
         try:
             run = Run(self.folder.studio, self.folder.studio.call("POST", route, body)["run"], self.folder.ws, self.id)
         except OSError as exc:
@@ -787,6 +820,7 @@ class Server:
         self.opts, self.stdin, self.stdout = opts, stdin, stdout
         self.out_lock, self.lock, self.folder_lock = threading.Lock(), threading.Lock(), threading.Lock()
         self.client, self.ready, self.n = {}, False, 0
+        self.shows_notes = False        # whether the editor shows the text on a card; see Updates.beside
         self.waiting, self.folders, self.sessions, self.prompts = {}, [], {}, {}
         self.known, self.closing = {}, False
 
@@ -879,9 +913,9 @@ class Server:
             result, after = result if isinstance(result, tuple) else (result, None)
             self.write({"id": rid, "result": result})
         except RpcError as exc:
-            self.write({"id": rid, "error": {"code": exc.code, "message": exc.message, **({"data": exc.data} if exc.data else {})}})
+            self.write({"id": rid, "error": {"code": exc.code, "message": named(exc.message), **({"data": exc.data} if exc.data else {})}})
         except StudioError as exc:
-            self.write({"id": rid, "error": {"code": INTERNAL, "message": str(exc.message)}})
+            self.write({"id": rid, "error": {"code": INTERNAL, "message": named(str(exc.message))}})
         except Exception as exc:                      # an answer is owed whatever happens; the trace goes to the editor's log
             import traceback
             traceback.print_exc()
@@ -964,6 +998,7 @@ class Server:
     # -- the methods -----------------------------------------------------------------------------------------------
     def initialize(self, params):
         self.client, self.ready = params.get("clientCapabilities") or {}, True
+        self.shows_notes = str((params.get("clientInfo") or {}).get("name") or "").lower().startswith("zed")
         return {"protocolVersion": PROTOCOL, "authMethods": [],
                 "agentInfo": {"name": "eidoloom", "title": "Eidoloom", "version": self.opts.version},
                 "agentCapabilities": {"loadSession": True, "promptCapabilities": {"image": True, "audio": False, "embeddedContext": True},

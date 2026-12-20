@@ -581,7 +581,7 @@ try {
   await send('Please rename the word');
   await page.waitForSelector('.branch-acts button:has-text("Throw away")', { timeout: 30000 });
   await ended();
-  check('the run is on its own branch', git(repo, 'symbolic-ref', '--short', 'HEAD').startsWith('studio/run-') && fs.readFileSync(path.join(repo, 'README.md'), 'utf8').includes('Demo'));
+  check('the run is on its own branch', git(repo, 'symbolic-ref', '--short', 'HEAD').startsWith('eidoloom/run-') && fs.readFileSync(path.join(repo, 'README.md'), 'utf8').includes('Demo'));
   await page.reload(); await page.waitForSelector('#app:not(.hidden)');
   await page.waitForSelector('.branch-acts button:has-text("Throw away")');
   check('Merge and Throw away survive a reload', await page.locator('.branch-acts button').count() === 2);
@@ -2956,7 +2956,7 @@ if sys.argv[3] == '1': open(os.path.join(d, 'paper.pdf'), 'wb').write(studio.off
     await page.click('.dialog button:has-text("Replace")');
     await page.waitForFunction(() => true);
     await page.waitForTimeout(800);
-    const trash = path.join(up, '.strata-studio', 'trash');
+    const trash = path.join(up, '.eidoloom-data', 'trash');
     check('Replace puts the old file in the trash', fs.readFileSync(path.join(up, 'take.wav'), 'utf8') === 'RIFF-new' && fs.existsSync(trash));
     await drop('#tree', [['take.wav', 'third']]);
     await page.waitForSelector('.dialog:has-text("already there")', { timeout: 5000 }).catch(() => {});

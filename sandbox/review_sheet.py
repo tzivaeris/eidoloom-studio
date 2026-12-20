@@ -74,7 +74,7 @@ def file_diffs(test, work):
     base = overnight.FIXTURES.get(test)
     if not base or not os.path.isdir(work):
         return []
-    skip = {"__pycache__", "node_modules", ".git", ".venv", ".strata-studio"}
+    skip = {"__pycache__", "node_modules", ".git", ".venv", ".strata-studio", ".eidoloom-data"}
 
     def files(root):
         out = {}

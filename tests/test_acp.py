@@ -257,6 +257,17 @@ def test_edit(gw):
     risky = [a for a in e.asked if a["toolCall"]["kind"] == "execute"]
     check("a push asks even in Auto, says why, and offers no Always", risky and all(o["kind"] != "allow_always" for o in risky[0]["options"])
           and "⚠️" in risky[0]["toolCall"]["content"][0]["content"]["text"], e.asked)
+    said = lambda: "".join(u["content"].get("text", "") for u in e.of("agent_message_chunk"))
+    check("why it asks is also said in the chat, for editors that leave it off the card", "pushes to a Git remote" in said(), said())
+    e.call("initialize", {"protocolVersion": 1, "clientCapabilities": {}, "clientInfo": {"name": "zed", "version": "1.33.0"}})
+    e.say(sid, "push it")
+    cards = [c["content"]["text"] for a in e.asked for c in a["toolCall"].get("content", []) if c["type"] == "content"]
+    check("the card names Eidoloom", any("Eidoloom asks" in c for c in cards) and "Studio" not in " ".join(cards), cards)
+    import eidoloom_acp as acp
+    check("other products keep their name, and a command's own output is left alone", acp.named("Studio asks; Android Studio, Visual Studio Code, Eidoloom Studio")
+          == "Eidoloom asks; Android Studio, Visual Studio Code, Eidoloom" and acp.named_lines("My Studio opened\n\nStudio note: Studio put it back\n- by Studio\n\nStudio flat")
+          == "My Studio opened\n\nEidoloom note: Eidoloom put it back\n- by Eidoloom\n\nStudio flat", acp.named_lines("My Studio opened\n\nStudio note: Studio put it back\n- by Studio\n\nStudio flat"))
+    check("but not twice in Zed, which shows it on the card", e.asked and "pushes to a Git remote" not in said(), said())
     e.close()
     check("only protocol messages (edits)", not e.bad, e.bad)
     return sid

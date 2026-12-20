@@ -73,7 +73,7 @@ BENCH = bench_tests()
 TITLES.update({k: v["title"] for k, v in BENCH.items()})
 FIXTURES.update({k: os.path.join(PROMPTS, "fixtures", v["fixture"]) for k, v in BENCH.items() if v["fixture"]})
 MIXED = re.compile(r"\b(?=\w*[Ͱ-Ͽἀ-῿])(?=\w*[A-Za-z])\w{4,}\b")
-SKIP = {"__pycache__", ".pytest_cache", "node_modules", ".venv", ".strata-studio"}
+SKIP = {"__pycache__", ".pytest_cache", "node_modules", ".venv", ".strata-studio", ".eidoloom-data"}
 
 
 class Runner:

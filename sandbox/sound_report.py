@@ -127,7 +127,7 @@ def main():
     outdir = os.path.join(trial, "work", "sfx", "out")
     found = {}
     for root, _, files in os.walk(os.path.join(trial, "work", "sfx")):
-        if "/.strata-studio" in root:
+        if "/.strata-studio" in root or "/.eidoloom-data" in root:
             continue
         for f in files:
             if f.endswith(".wav"):

@@ -492,11 +492,11 @@ def allowed(path):
 
 
 def project_trash(path):
-    """The trash of the project the file is in (a .strata-studio folder above it), or None."""
+    """The trash of the project the file is in (an .eidoloom-data folder above it), or None."""
     d = os.path.dirname(path)
     while d and d != os.path.dirname(d):
-        if os.path.isdir(os.path.join(d, ".strata-studio")):
-            return os.path.join(d, ".strata-studio", "trash", time.strftime("%Y%m%d-%H%M%S"))
+        if any(os.path.isdir(os.path.join(d, name)) for name in (".eidoloom-data", ".strata-studio")):   # the second: its name until 2026-12-20
+            return os.path.join(d, ".eidoloom-data", "trash", time.strftime("%Y%m%d-%H%M%S"))
         if any(d == r for r in ROOTS):
             break
         d = os.path.dirname(d)
