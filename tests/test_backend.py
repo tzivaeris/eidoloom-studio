@@ -3896,7 +3896,7 @@ def test_live(c, projects, st_port):
             exe = subprocess.run(["node", "-e", "const {createRequire}=require('module');const r=createRequire(process.argv[1]);console.log(r('playwright').chromium.executablePath())",
                                   os.path.join(ROOT, "tests", "browser", "package.json")], capture_output=True, text=True).stdout.strip()
             port, profile = free_port(), tempfile.mkdtemp()
-            chrome = subprocess.Popen([exe, "--headless=new", f"--remote-debugging-port={port}", f"--user-data-dir={profile}", "--proxy-server=http://127.0.0.1:9",
+            chrome = subprocess.Popen([exe, "--headless=new", "--no-sandbox", f"--remote-debugging-port={port}", f"--user-data-dir={profile}", "--proxy-server=http://127.0.0.1:9",
                                        "--proxy-bypass-list=<-loopback>", "about:blank"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             try:
                 cdp = f"http://127.0.0.1:{port}"
