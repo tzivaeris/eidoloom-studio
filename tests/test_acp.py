@@ -220,6 +220,12 @@ def test_edit(gw):
     e.say(sid, "Please rename it")
     check("an answer that was not offered is a no", content(path) == "Sample\n")
 
+    e.answer = lambda p: "yes"
+    e.say(sid, "Please rename it")
+    card = next(p for p in e.asked if p["toolCall"]["kind"] == "edit")
+    check("a change rejected in an earlier message says so and offers no Always; one yes settles it", "rejected this change" in json.dumps(card) and [o["kind"] for o in card["options"]] == ["allow_once", "reject_once"]
+          and content(path) == "Demo\n", card)
+    project("edit")
     e.answer = lambda p: "always"
     r = e.say(sid, "Please rename it")
     changes = [u["currentModeId"] for u in e.of("current_mode_update")]

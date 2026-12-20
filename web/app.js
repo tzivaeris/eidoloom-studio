@@ -960,7 +960,7 @@ function avatar(name, size = 34) {
 }
 const dateText = t => t ? new Date(t * 1000).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' }) : '—';
 const ACCOUNT_SECTIONS = [
-  ['profile', 'Profile & security', 'user', () => true], ['computers', 'My computers', 'pc', () => true], ['preferences', 'Preferences', 'gear', () => true], ['memory', 'Memory', 'brain', () => true], ['models', 'Models', 'brain', () => true], ['greek', 'Greek', 'book', () => true], ['codex', 'Codex', 'plug', () => isAdmin() && !!S.config?.codex],
+  ['profile', 'Profile & security', 'user', () => true], ['computers', 'My computers', 'pc', () => true], ['preferences', 'Preferences', 'gear', () => true], ['memory', 'Memory', 'brain', () => true], ['github', 'GitHub', 'branch', () => true], ['models', 'Models', 'brain', () => true], ['greek', 'Greek', 'book', () => true], ['codex', 'Codex', 'plug', () => isAdmin() && !!S.config?.codex],
   ['users', 'Users', 'users', isAdmin], ['servers', 'Tool servers', 'plug', isAdmin], ['card', 'Graphics card', 'gauge', mayCard], ['backups', 'Backups', 'download', isAdmin], ['setup', 'Tools & setup', 'box', isAdmin], ['updates', 'Updates', 'refresh', () => isAdmin() && S.config?.updates !== false]];
 function openAccount(section = 'profile') {
   const nav = el('nav', { class: 'ac-nav', 'aria-label': 'Account sections' }), pane = el('div', { class: 'ac-pane' });
@@ -971,7 +971,7 @@ function openAccount(section = 'profile') {
     el('div', { class: 'ac-body' }, nav, pane));
   const entry = openOverlay(dlg, { center: true });
   close.onclick = () => closeOverlay(entry);
-  const panes = { profile: paneProfile, computers: box => paneComputers(box, entry), preferences: panePreferences, memory: paneMemory, models: paneModels, greek: paneGreek, codex: paneCodex, users: paneUsers, servers: paneServers, card: paneCard, backups: paneBackups, setup: paneSetup, updates: paneUpdates };
+  const panes = { profile: paneProfile, computers: box => paneComputers(box, entry), preferences: panePreferences, memory: paneMemory, github: paneGitHub, models: paneModels, greek: paneGreek, codex: paneCodex, users: paneUsers, servers: paneServers, card: paneCard, backups: paneBackups, setup: paneSetup, updates: paneUpdates };
   const show = key => {
     lsSet('studio.accountSection', key);
     nav.querySelectorAll('button').forEach(b => b.classList.toggle('on', b.dataset.section === key));
@@ -1040,6 +1040,28 @@ async function paneComputers(box, entry) {
 }
 /* Memory: notes about the person the agent keeps between chats (remember / forget), each resting on their own words. */
 const MEM = { box: null };
+async function paneGitHub(box) {
+  const d = await GET('/api/github'), site = d.site.replace(/^https?:\/\//, '');
+  const head = acHead('GitHub', 'With a token of yours, the agent can read the pull requests of a project\'s GitHub repository, open one from its work, review, comment and answer. Nothing is sent without your yes.');
+  if (!d.enabled) return box.replaceChildren(head, el('div', { class: 'ac-card', text: 'Pull requests are switched off on this server (config "github").' }));
+  if (d.connected) {
+    const off = el('button', { class: 'btn sm danger', text: 'Remove token', onclick: async () => { try { await POST('/api/github/disconnect', {}); toast('Token removed', 'success', 2000); paneGitHub(box); } catch (e) { errToast(e); } } });
+    return box.replaceChildren(head, el('div', { class: 'ac-row gh-row' }, el('span', { html: ico('branch', 15) }), el('div', { class: 'grow' }, el('div', { text: `Connected to ${site} as ${d.login}` }),
+      el('small', { class: 'muted', text: `Token ending in ${d.ends}. The agent and its commands never see it.${d.repos.length ? ' Repositories you allowed: ' + d.repos.join(', ') : ''}` })), off),
+      el('p', { class: 'dlg-note', text: 'To end it everywhere, also delete the token on GitHub.' }));
+  }
+  const token = el('input', { class: 'dlg-input', type: 'password', autocomplete: 'off', placeholder: 'github_pat_…', 'aria-label': 'GitHub token' });
+  const save = el('button', { class: 'btn sm primary', text: 'Connect', onclick: async () => {
+    if (!token.value.trim()) return token.focus();
+    save.disabled = true;
+    try { const r = await POST('/api/github/connect', { token: token.value }); toast(`Connected as ${r.login}`, 'success', 3000); paneGitHub(box); } catch (e) { errToast(e, 'GitHub'); save.disabled = false; }
+  } });
+  box.replaceChildren(head, el('div', { class: 'ac-card' }, el('ol', { class: 'gh-steps' },
+    el('li', {}, 'On GitHub open ', el('a', { href: `${d.site}/settings/personal-access-tokens/new`, target: '_blank', rel: 'noopener', text: 'New fine-grained token' }), '.'),
+    el('li', { text: 'Choose only the repositories the agent should work with.' }),
+    el('li', { text: 'Give Contents and Pull requests “Read and write”. For test results also Checks “Read-only”, where GitHub offers it.' }),
+    el('li', { text: 'Paste the token here. It is kept on this server, readable only by Studio.' })), el('div', { class: 'ac-inline' }, token, save)));
+}
 async function paneMemory(box) {
   MEM.box = box;
   const d = await GET('/api/memory');
@@ -7041,7 +7063,7 @@ const A = {
   stick: true, doneSeen: false, retry: 0, stopping: false, queueHeld: false, lastReason: '', raf: 0, sendBusy: false,
 };
 const msgsEl = $('#msgs');
-const SSE_TYPES = ['user', 'words_left', 'text_fixed', 'status', 'token', 'thinking', 'tool_call', 'tool_result', 'approval', 'approval_resolved', 'rejection_allowed', 'file_changed', 'skill_saved', 'memory_saved', 'memory_forgot', 'plan', 'page_view', 'open_live', 'open_browser', 'open_android', 'android_view', 'tool_picture', 'tool_progress', 'sent_back', 'usage', 'check', 'git_branch', 'compacted', 'files', 'goal', 'timeskip', 'error', 'done', 'codex_usage', 'subagent', 'notice', 'automation'];
+const SSE_TYPES = ['user', 'left_running', 'words_left', 'text_fixed', 'status', 'token', 'thinking', 'tool_call', 'tool_result', 'approval', 'approval_resolved', 'rejection_allowed', 'file_changed', 'skill_saved', 'memory_saved', 'memory_forgot', 'plan', 'page_view', 'open_live', 'open_browser', 'open_android', 'android_view', 'tool_picture', 'tool_progress', 'sent_back', 'usage', 'check', 'git_branch', 'compacted', 'files', 'goal', 'timeskip', 'error', 'done', 'codex_usage', 'subagent', 'notice', 'automation'];
 
 function scrollNow() { msgsEl.scrollTop = msgsEl.scrollHeight; }
 function scrollMaybe() { if (A.stick) scrollNow(); }
@@ -7960,7 +7982,7 @@ function approvalCard(d, live) {
   } else if (isMcp) {
     const look = serverLook(d.server); card.style.setProperty('--srv', look.color); card.classList.add('mcp-appr');
     head.querySelector('.kind').prepend(el('span', { class: 'srv-ico', html: ico(look.icon, 12) }));
-    head.append(el('span', { class: 'p', text: `${d.server} · ${d.tool}`, title: `The MCP server ${d.server} runs this outside the project and the sandbox` }));
+    head.append(el('span', { class: 'p', text: `${d.server} · ${d.tool}`, title: d.server === 'GitHub' ? 'Studio sends this with your GitHub token' : `The MCP server ${d.server} runs this outside the project and the sandbox` }));
     a.view = el('div', { class: 'cmd mcp-args', text: d.arguments || '{}' }); card.append(a.view);
     acts.append(el('button', { class: 'btn sm', 'data-act': 'reject', onclick: () => agentDecide(a.id, 'reject') }, 'Skip'),
       el('button', { class: 'btn sm primary', 'data-act': 'accept', onclick: () => agentDecide(a.id, 'accept') }, 'Allow'));
@@ -8041,6 +8063,23 @@ function automationBlock(d) {
     d.files ? ': ' + d.files.join(', ') : '');
   if (d.output) n.append(el('details', {}, el('summary', { text: 'Output' }), el('pre', { text: `$ ${d.command}\n${d.output}` })));
   return n;
+}
+function leftRunningBlock(d) {          // what the run's commands left running, each with a Stop
+  const session = A.session, rows = el('div'), head = el('div', { class: 'rc-head', text: 'Still running, started by the agent:' });
+  const box = el('div', { class: 'm-restart m-left' }, head, rows);
+  const paint = list => {
+    if (!list.length) { box.classList.add('done'); head.textContent = 'What the agent left running has stopped'; return rows.replaceChildren(); }
+    rows.replaceChildren(...list.map(p => {
+      const stop = el('button', { class: 'btn sm', 'data-pid': p.pid, text: 'Stop', onclick: async () => {
+        stop.disabled = true;
+        try { paint((await POST('/api/agent/left_running/stop', { ws: S.ws.id, session, run: d.run, pid: p.pid })).processes); } catch (e) { stop.disabled = false; errToast(e, 'Stop'); }
+      } });
+      return el('div', { class: 'rc-row left-row' }, el('span', { class: 'grow', text: p.cmd + (p.ports.length ? ` (port ${p.ports.join(', ')})` : ''), title: 'Process ' + p.pid }), stop);
+    }));
+  };
+  paint(d.processes || []);
+  GET(`/api/agent/left_running?session=${encodeURIComponent(session)}&run=${encodeURIComponent(d.run)}`).then(r => paint(r.processes)).catch(() => {});      // an older chat: what still runs now
+  return box;
 }
 function putBackButton(trash) {          // what a command in the box deleted or changed, as it was before it
   const b = el('button', { class: 'btn sm put-back', text: 'Put back', onclick: async () => {
@@ -8309,6 +8348,7 @@ function handleEvent(type, d, live) {
     case 'shell': { finishCur(); toolResult(shellCard(d.command), d); break; }
     case 'git_branch': { finishCur(); addBlock(branchBlock(d)); if (live) gitRefresh(); break; }
     case 'error': { finishCur(); addBlock(el('div', { class: 'm-err', text: d.text || 'Error' })); break; }
+    case 'left_running': finishCur(); addBlock(leftRunningBlock(d)); break;
     case 'words_left': {          // Greek words named in files during the run that the files still hold (file_spelling)
       finishCur();
       const box = el('div', { class: 'm-restart m-words-left' }, el('div', { class: 'rc-head', text: 'Greek in the files that may still need a correction:' }));

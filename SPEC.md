@@ -333,6 +333,10 @@ Tool servers may name a program they need: `app_command` (command line, `~` allo
 
 Your own commands: `GET /api/commands?ws` → `{commands, project}` (the project's Markdown files in `.eidoloom/commands`, `.claude/commands`, `.qwen/commands`), `POST /api/commands/save {command:{name,text,description,plan}, old_name?}`, `POST /api/commands/delete {name}`. The page puts the words after `/name` at `{{args}}` or `$ARGUMENTS`, else after the text, and sends that as the message.
 
+GitHub: `GET /api/github` → `{enabled, connected, login, ends, site, repos}`, `POST /api/github/connect {token}` → `{login}`, `POST /api/github/disconnect`. The agent's `pull_request {action: list|read|open|comment|reply|review, …}` is offered only in a folder whose origin is on `github_url` to a person with a token; its cards are `approval` events of kind `mcp` with `server: "GitHub"`, always `must_ask`.
+
+Left running: the event `left_running {run, processes:[{pid,cmd,ports}], total}` at a run's end, `GET /api/agent/left_running?session&run` → `{processes}` (what still runs now), `POST /api/agent/left_running/stop {ws, session, run, pid}` (needs the agent right).
+
 Automations: `GET /api/automations`, `POST /api/automations/save {automation:{id?,name,when,command,match,folder,outside,on}}` with `when` edit|command|end|done|wait, `POST /api/automations/delete {id}`. The command gets `STUDIO_WHEN`, `STUDIO_FOLDER` and, by moment, `STUDIO_FILE` and `STUDIO_FILES`, `STUDIO_COMMAND`, `STUDIO_REASON` and `STUDIO_SUMMARY`, or `STUDIO_ASK`. Event `automation {id,name,when,ok,summary,command,output,files?,quiet?}`.
 
 Files a boxed command deleted or wrote into: the `notice` event carries `put_back` (a folder in `.strata-studio/trash`), and `POST /api/agent/box_restore {ws, trash}` → `{restored}` puts them back, what is there now going to the trash.

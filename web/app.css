@@ -2498,6 +2498,11 @@ html.phone .msrv-form { grid-template-columns: 1fr; }
 /* Memory notes: the skill card's shape, its own icon */
 .m-memory.gone .skill-name { text-decoration: line-through; color: var(--fg-dim); }
 .mem-row { align-items: flex-start; }
+.gh-steps { margin: 0 0 10px; padding-left: 20px; line-height: 1.7; }
+.left-row { display: flex; align-items: center; gap: 10px; }
+.left-row .grow { min-width: 0; }
+.m-left.done { border-left-color: var(--border); }
+.m-left.done .rc-head { color: var(--fg-dim); margin: 0; }
 .mem-text { overflow-wrap: anywhere; color: var(--fg-bright); }
 .mem-text textarea { width: 100%; }
 

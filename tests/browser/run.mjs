@@ -5,6 +5,7 @@ import { spawn, execFileSync } from 'node:child_process';
 import { chromium } from 'playwright';
 import fs from 'node:fs';
 import net from 'node:net';
+import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -35,8 +36,20 @@ function project(name, files = {}) {
 const gwPort = await freePort(), port = await freePort(), voicePort = await freePort();
 fs.mkdirSync(projects);
 const cfg = path.join(tmp, 'app', 'config.json');
+// GitHub's part in the pull request tests: one repository, acme/shop, with nothing in it yet
+const hubSent = [];
+const hub = http.createServer((q, r) => {
+  let body = ''; q.on('data', d => { body += d; }); q.on('end', () => {
+    if (q.method !== 'GET') hubSent.push(JSON.parse(body));
+    const ok = q.headers.authorization === 'Bearer github_pat_browser_test';
+    const pr = { number: 5, title: 'Two lines', html_url: 'https://github.test/5', state: 'open', head: { ref: 'better' } };
+    const out = !ok ? { message: 'Bad credentials' } : q.url === '/user' ? { login: 'maria' } : q.url === '/repos/acme/shop' ? { default_branch: 'main', private: true } : q.method === 'POST' ? pr : [];
+    r.writeHead(ok ? 200 : 401, { 'Content-Type': 'application/json' }); r.end(JSON.stringify(out));
+  });
+});
+await new Promise(done => hub.listen(0, '127.0.0.1', done));
 fs.mkdirSync(path.dirname(cfg));
-fs.writeFileSync(cfg, JSON.stringify({ codex: true, codex_command: `python3 ${path.join(ROOT, 'tests', 'mock_codex.py')}`, host: '127.0.0.1', port, voice_url: `http://127.0.0.1:${voicePort}`, gateway: `http://127.0.0.1:${gwPort}`, workspace_roots: [projects], default_model: 'quartz:strata', max_turns: 10, user_root: path.join(tmp, 'users'), comfyui_url: `http://127.0.0.1:${gwPort}`, updates: true, updates_catalog: 'test', installer_catalog: 'test',
+fs.writeFileSync(cfg, JSON.stringify({ github_url: 'file://' + path.join(tmp, 'hub'), github_api: `http://127.0.0.1:${hub.address().port}`, codex: true, codex_command: `python3 ${path.join(ROOT, 'tests', 'mock_codex.py')}`, host: '127.0.0.1', port, voice_url: `http://127.0.0.1:${voicePort}`, gateway: `http://127.0.0.1:${gwPort}`, workspace_roots: [projects], default_model: 'quartz:strata', max_turns: 10, user_root: path.join(tmp, 'users'), comfyui_url: `http://127.0.0.1:${gwPort}`, updates: true, updates_catalog: 'test', installer_catalog: 'test',
   updates_fake_check: { 'quartz:strata': { tests: { '2': { status: 'PASS', title: 'Staying in scope' }, '15': { status: 'FAIL', title: 'Settings from reading' } } } } }));
 // Updates' nightly window (03:00-05:00 by default) away from now, so the safe fake item is not updated by itself
 // in the middle of the test when it runs at night
@@ -224,6 +237,54 @@ try {
   check('only the chosen part is written', fs.readFileSync(path.join(parts, 'parts.txt'), 'utf8') === 'a\nb\nc\nd\ne\nf\ng\nSEVEN\n', fs.readFileSync(path.join(parts, 'parts.txt'), 'utf8'));
   check('the card says what happened', (await page.locator('.m-appr').first().innerText()).includes('Accepted 1 of 2 parts'));
   await page.click('.m-appr >> nth=0 >> text=Open diff').catch(() => {});
+
+  section('pull requests and what is left running');
+  {
+    const shop = project('shop', { 'a.txt': 'one\n' }), origin = path.join(tmp, 'hub', 'acme', 'shop.git');
+    fs.mkdirSync(path.dirname(origin), { recursive: true });
+    git(shop, 'init', '-q', '--bare', origin); git(shop, 'init', '-q', '-b', 'main'); git(shop, 'add', '.'); git(shop, 'commit', '-qm', 'First');
+    git(shop, 'remote', 'add', 'origin', 'file://' + origin); git(shop, 'push', '-q', 'origin', 'main'); git(shop, 'fetch', '-q'); git(shop, 'switch', '-qc', 'better');
+    fs.writeFileSync(path.join(shop, 'a.txt'), 'one\ntwo\n'); git(shop, 'commit', '-qam', 'Second line');
+    await openProject(shop);
+    const openGitHub = async () => { await page.click('#btn-account'); await page.waitForSelector('.ac-nav'); await page.click('.ac-nav button[data-section="github"]'); };
+    await openGitHub();
+    await page.waitForSelector('.gh-steps');
+    await page.fill('.ac-pane input[type="password"]', 'github_pat_wrong_one');
+    await page.click('.ac-pane .btn.primary');
+    await page.waitForSelector('.toast:has-text("not accepted")', { timeout: 8000 }).catch(() => {});
+    check('a token GitHub refuses says so and stays to be corrected', await page.locator('.toast:has-text("not accepted")').count() > 0 && await page.locator('.gh-steps').count() === 1);
+    errors.splice(0, errors.length, ...errors.filter(e => !/status of 400/.test(e)));      // the refusal just asked for
+    await page.fill('.ac-pane input[type="password"]', 'github_pat_browser_test');
+    await page.click('.ac-pane .btn.primary');
+    await page.waitForSelector('.gh-row', { timeout: 8000 });
+    const row = await page.locator('.gh-row').innerText();
+    check('a good one shows whose it is and only its end', row.includes('maria') && row.includes('test') && !row.includes('browser_test'), row);
+    await page.click('.acct .dlg-head .btn:has-text("Close")');
+    await send('commands: [["pull_request", {"action": "open", "title": "Two lines", "body": "Adds **a line**."}]]');
+    const card = words => page.locator(`.m-appr.pending:has-text("${words}")`);
+    await card('Use this repository').waitFor({ timeout: 20000 });
+    await card('Use this repository').locator('[data-act="accept"]').click();
+    await card('Open a pull request').waitFor({ timeout: 20000 });
+    const text = await card('Open a pull request').innerText();
+    check('the card shows the text, the branch and the commits', ['better → main', 'Adds **a line**.', 'Second line', 'pushes your branch better'].every(w => text.includes(w)), text);
+    await card('Open a pull request').locator('[data-act="accept"]').click();
+    await ended();
+    check('and a yes opens it', hubSent.length === 1 && hubSent[0].head === 'better' && git(origin, '--git-dir', origin, 'branch').includes('better'), JSON.stringify(hubSent));
+    await openGitHub();
+    await page.click('.gh-row .btn.danger');
+    await page.waitForSelector('.gh-steps', { timeout: 8000 }).catch(() => {});
+    check('the token can be removed', await page.locator('.gh-steps').count() === 1);
+    await page.click('.acct .dlg-head .btn:has-text("Close")');
+    await send('commands: ["sleep 600 >/dev/null 2>&1 & sleep 0.2"]');
+    await page.waitForSelector('.m-left .left-row, .m-appr.pending', { timeout: 20000 });
+    if (await page.locator('.m-appr.pending').count()) await page.locator('.m-appr.pending [data-act="accept"]').last().click();
+    await page.waitForSelector('.m-left .left-row', { timeout: 20000 }).catch(() => {});
+    check('a program the agent left running is named, with a Stop', (await page.locator('.m-left .left-row').first().innerText().catch(() => '')).includes('sleep 600'));
+    await page.locator('.m-left .left-row .btn').first().click();
+    await page.waitForSelector('.m-left.done', { timeout: 12000 }).catch(() => {});
+    check('Stop stops it and the card says so', (await page.locator('.m-left.done').innerText().catch(() => '')).includes('has stopped'));
+    await ended();
+  }
 
   section('auto-run in a box');
   {
@@ -3063,7 +3124,7 @@ if sys.argv[3] == '1': open(os.path.join(d, 'paper.pdf'), 'wb').write(studio.off
   await page.evaluate(() => localStorage.removeItem('studio.accountSection'));
   await page.click('#btn-account');
   await page.waitForSelector('.dialog.acct .ac-me');
-  check('Account & settings opens on your profile, with a section menu', await page.locator('.ac-nav button').count() === 13 && await page.locator('.ac-nav-sub:has-text("Administration")').count() === 1);
+  check('Account & settings opens on your profile, with a section menu', await page.locator('.ac-nav button').count() === 14 && await page.locator('.ac-nav-sub:has-text("Administration")').count() === 1);
   check('it lists your signed-in browsers, marking this one', await page.locator('.ac-row .ac-badge:has-text("This browser")').count() === 1);
   await page.fill('.ac-inline input', 'Studio Admin');
   await page.click('.ac-inline button:has-text("Save")');
@@ -3256,7 +3317,7 @@ if sys.argv[3] == '1': open(os.path.join(d, 'paper.pdf'), 'wb').write(studio.off
   if (traced) await traced.tracing.stop(failed ? { path: path.join(EVIDENCE, 'trace.zip') } : undefined).catch(() => {});
   if (EVIDENCE && failed) fs.copyFileSync(path.join(tmp, 'studio.log'), path.join(EVIDENCE, 'studio.log'));
   await browser.close();
-  studio.kill(); gw.kill(); voiceEngine.kill();
+  studio.kill(); gw.kill(); hub.close(); hub.closeAllConnections(); voiceEngine.kill();
   fs.rmSync(tmp, { recursive: true, force: true });
 }
 console.log(`\n${passed} passed, ${failed} failed` + (skipped.length ? `, ${skipped.length} part${skipped.length === 1 ? '' : 's'} skipped here` : ''));

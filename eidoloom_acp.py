@@ -363,6 +363,8 @@ class Updates:
             notes.append("⚠️ " + str(ev["warning"]))
         if kind == "execute" and ev.get("command"):
             notes.append(fenced(str(ev["command"])))
+        if ev.get("server") == "GitHub":                # a pull request, a comment: what is sent, word for word
+            notes.append(f"**{ev.get('tool')}**\n\n{fenced(str(ev.get('arguments') or ''))}")
         if ev.get("kind") == "skill":
             notes.append(f"**{ev.get('name') or ''}**: {ev.get('description') or ''}\n\n{ev.get('instructions') or ''}")
         entry["notes"] = [text_block("\n\n".join(notes))] if notes else []
