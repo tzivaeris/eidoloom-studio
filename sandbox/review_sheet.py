@@ -10,7 +10,7 @@ verdict is kept in the browser while it is filled in, and Download writes HUMAN-
 
 `compare` reads those verdicts and the reviewer agent's (REVIEW-JUDGED.md, when there is one) and reports where the
 person, the agent and the automatic checks agree, and the totals with the person's verdicts in place of the others.
-(The user's review of 0.3.0: the verdicts on judged runs came from language models alone; no person had checked them.)
+(the verdicts on judged runs came from language models alone; no person had checked them.)
 """
 import difflib
 import glob

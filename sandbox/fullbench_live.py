@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""A live page for the full benchmark (sandbox/fullbench.py; 2026-12-07, the user's request to follow it live): how far it
+"""A live page for the full benchmark (sandbox/fullbench.py; 2026-12-07): how far it
 is, the run working now with the model's latest steps, the graphics card, and every finished run. Reads OUT's runner.log,
 rows.jsonl, plan.json and the private Studios' chat files; changes nothing. Standard library only.
 

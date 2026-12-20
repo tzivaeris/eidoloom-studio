@@ -240,8 +240,8 @@ SEEN_KEEP = 500     # sounds remembered by fingerprint
 def same_as_before(job, path):
     """A sound identical, sample for sample, to one made earlier from another description means the model did not hear the
     description: the job fails and says so rather than leave a copy that looks like a new sound (the safety net for
-    2026-12-07's copies). Every sound since the engine started counts, up to SEEN_KEEP, not only the one before (2026-12-08,
-    the user's review: a batch could repeat a sound with others between)."""
+    2026-12-07's copies). Every sound since the engine started counts, up to SEEN_KEEP, not only the one before (2026-12-08:
+    a batch could repeat a sound with others between)."""
     import hashlib
     try:
         with open(path, "rb") as fh:
@@ -252,7 +252,7 @@ def same_as_before(job, path):
     earlier = seen.get(digest)
     if not FAKE and earlier and earlier[0] != job["prompt"]:
         # the first sound's fingerprint stays as it was, so a third copy from yet another description is caught too
-        # (2026-12-08, the user's review: refusing a copy had removed it)
+        # (2026-12-08: refusing a copy had removed it)
         os.remove(path)
         drop_model()            # a fresh model for the next job
         raise RuntimeError(f"the sound came out identical to one made earlier from another description («{earlier[0][:80]}»), "

@@ -1,4 +1,4 @@
-"""This machine, read by Studio itself (2026-12-07, the user's request: the Ollama Manager's machine view inside Studio, so
+"""This machine, read by Studio itself (2026-12-07: the Ollama Manager's machine view inside Studio, so
 Studio shows it with any model server, or none): every graphics card (memory, load, power, temperatures, which one drives
 the screen and which computes), the processor (load, temperature, package power), memory, swap and the kernel's own stall
 measures, one pressure score, and the energy the cards used with its cost.

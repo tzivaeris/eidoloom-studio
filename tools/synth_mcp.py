@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Studio's sound synthesizer as an MCP tool server (2026-12-07, the user's request after a game's 95-sound brief came out
+"""Studio's sound synthesizer as an MCP tool server (2026-12-07, after a game's 95-sound brief came out
 wrong from MOSS-SoundEffect): game sounds made from a recipe, the way sfxr and ZzFX make them, rather than guessed by a
 model trained on recordings of the world. A recipe is layers in time: tones that sweep, filtered noise, struck notes with a
 mallet, bell, glass or wood timbre, plucked strings. The file comes out at the exact length asked, mono 16-bit WAV, with its
@@ -26,7 +26,7 @@ PROTOCOL = "2025-06-18"
 ROOTS = [os.path.realpath(os.path.expanduser(p)) for p in os.environ.get("SYNTH_ROOTS", "~/Projects").split(":") if p.strip()]
 MAX_SECONDS = 30
 MAX_LAYERS = 48
-# samples the layers may make in all, partials and filters counted (2026-12-08, the user's review: a layer's length, start
+# samples the layers may make in all, partials and filters counted (2026-12-08: a layer's length, start
 # and note lengths were not limited, so one call could ask for hours of samples); 48 layers of a whole 30 s file at 44.1 kHz
 # would be about 64 million, which pure Python takes minutes for
 MAX_WORK = 24_000_000
@@ -290,7 +290,7 @@ def pluck(freq, length, rate, brightness=0.5, seed=3, limit=None):
 
 def check_settings(layer, k, rate):
     """Every other number a layer may carry, checked before any sample is made, so a wrong value is a Failure that names it
-    rather than a crash, a NaN or a filter that blows up (2026-12-08, the user's review). Returns the layer with them as
+    rather than a crash, a NaN or a filter that blows up (2026-12-08). Returns the layer with them as
     numbers."""
     out, at = dict(layer), f"layer {k}"
     nyquist = rate / 2 - 1

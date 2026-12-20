@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Reliability benchmark (2026-12-04, the user's review of 0.7.0: "long goals, two active model servers, deliberate crashes,
-restarts, and proof that external actions are neither lost nor repeated").
+"""Reliability benchmark (2026-12-04: long goals, two active model servers, deliberate crashes,
+restarts, and proof that external actions are neither lost nor repeated).
 
 One private Studio (the benchmark's guards on, folders on the host) runs two goals at once:
 

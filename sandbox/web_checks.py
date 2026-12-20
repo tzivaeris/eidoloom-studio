@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Does the page do what was asked, not only open (2026-12-07, the user's review of the full benchmark: a synthesizer can
+"""Does the page do what was asked, not only open (2026-12-07: a synthesizer can
 open without errors and make no sound). Each one-page prompt of fullbench.py gets checks a person would make, in
 Chromium through Playwright, with evidence for each:
 
@@ -56,7 +56,7 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
     };
   });
   // kind "measured": the thing itself was read (a signal on the audio output); "visual": only pixels changed, a sign that
-  // something happened, not proof that the right thing did (the user's review, 2026-12-07)
+  // something happened, not proof that the right thing did (2026-12-07)
   const add = (name, ok, evidence, kind = "visual") => out.checks.push({ name, ok: !!ok, evidence, kind });
   async function level(ms) {          // the loudest sample over ms
     let peak = 0;

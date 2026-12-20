@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""One prompt, one model, no follow-ups (2026-12-05, the user's request: a Reddit post showed Qwen4-35B-A3B building a
+"""One prompt, one model, no follow-ups (2026-12-05: a Reddit post showed Qwen4-35B-A3B building a
 voxel Three.js castle from one sentence in 42 minutes, checking its own screenshots; can Studio do the same?).
 
 A private Studio (the benchmark's guards on, view_page and page checks on, folder on the host) gets the prompt once with

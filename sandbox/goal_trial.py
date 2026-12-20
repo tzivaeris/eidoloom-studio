@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""A long goal with faults (2026-12-03, the user's request: long-goal reliability, "benchmarks of many hours, with failures,
-restarts and state recovery"). One private Studio with the benchmark's guards on runs Batchline (prompts/HARD_PROJECT.md) as a
+"""A long goal with faults (2026-12-03): many hours, with failures, restarts
+and state recovery. One private Studio with the benchmark's guards on runs Batchline (prompts/HARD_PROJECT.md) as a
 /goal on a local model that Studio starts itself, and the runner breaks things on a schedule while it works:
 
   engine   the model's engine is killed with SIGKILL (a crash, an out-of-memory kill)

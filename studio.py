@@ -1102,7 +1102,7 @@ def is_local_model(model):
     return bool(model) and local_base() is not None and model in strata_profiles()
 
 
-# More model servers (2026-12-04, the user's request: Qwen4-35B-A3B came out on llama.cpp the day it was released, and
+# More model servers (2026-12-04: Qwen4-35B-A3B came out on llama.cpp the day it was released, and
 # Studio could reach only one gateway). Config `model_servers`, a list of {name, url, key}: servers with the OpenAI API
 # (llama.cpp's llama-server, LM Studio, vLLM, another Ollama) whose /v1/models are listed beside the gateway's in the
 # picker; a run on one of their models sends its requests there (gateway_for). A name the gateway or a local profile
@@ -1123,7 +1123,7 @@ def extra_model_servers():
     return out
 
 
-# Servers Studio starts (2026-12-05, the user's request: "I should be able to start llama.cpp from Studio itself").
+# Servers Studio starts (2026-12-05).
 # A server in model_servers may carry `command`, a program an admin sets (such as ~/.local/opt/models/qwen4/serve.sh
 # mtp vision). When a run needs one of its models and it does not answer, Studio frees the card (an idle Strata through
 # the Manager, Studio's own local server, idle Ollama models, the tool engines), starts the command and waits for
@@ -1168,7 +1168,7 @@ def extra_note_running(server, pid):
 
 def stop_orphan_servers():
     """At start-up: model servers an earlier Studio started and left running are stopped (the same process, by its start
-    time), so none holds the graphics card with no one to stop it. 2026-12-05, the user's review."""
+    time), so none holds the graphics card with no one to stop it. 2026-12-05."""
     data = read_json(extra_running_path(), {}) or {}
     # one started just before a crash was not yet written down: its environment still names it (STUDIO_APP)
     for key, procs in marked_apps(app_mark()).items():
@@ -3671,8 +3671,8 @@ AUTO_TOOLS_S = 1800       # Graphics card → Auto: a picture, reading or song t
 def strata_card_reserve():
     """The VRAM reserve for the Graphics card choice: Tools ready leaves room for the tools; Strata first, the profile's own;
     Auto (when Studio starts the model) leaves room only while the tools are in use: after a card tool unloaded the model,
-    its next start keeps the room, and a start AUTO_TOOLS_S after the last such call has the whole card again (2026-12-02,
-    the user's request: Studio should choose itself how much of the card to keep)."""
+    its next start keeps the room, and a start AUTO_TOOLS_S after the last such call has the whole card again (2026-12-02:
+    Studio should choose itself how much of the card to keep)."""
     mode = read_json(card_path(), {}).get("mode")
     tools = int(APP.cfg.get("strata_tools_reserve_mib") or 9216)
     if mode == "tools":
@@ -4587,7 +4587,7 @@ def machine_metrics(model):
 
 
 # ---------------------------------------------------------------------------
-# This machine and its energy (machine.py; 2026-12-07, the user's request): the Manager's machine view inside Studio
+# This machine and its energy (machine.py; 2026-12-07): the Manager's machine view inside Studio
 # ---------------------------------------------------------------------------
 
 ENERGY = {"log": None, "stop": threading.Event()}
@@ -5959,7 +5959,7 @@ NO_USERNS = {}
 
 def no_userns(bwrap):
     """Flags that keep code inside a bubblewrap jail from making user namespaces of its own (bubblewrap 0.8+), or none.
-    The user's review of 0.10.1 (2026-12-07): the studio-bwrap AppArmor profile lets bubblewrap make its namespace, and
+    The studio-bwrap AppArmor profile lets bubblewrap make its namespace, and
     without these a test or tool inside could make further ones and be root with CAP_NET_ADMIN in them, the kernel surface
     Ubuntu's restriction closes; checked by running `unshare -U` inside."""
     if bwrap not in NO_USERNS:
@@ -6747,7 +6747,7 @@ def make_checkpoint(ws, previous):
 
 
 # ---------------------------------------------------------------------------
-# Shared projects (2026-11-17, the user's request): a folder its owner shares with other people, who work on the same files
+# Shared projects (2026-11-17): a folder its owner shares with other people, who work on the same files
 # (no copy), in the same sandbox, with rights per person. Rights are switches: files (change files), agent (run the agent),
 # terminal, delete (delete files), share (manage people: with every switch on, a co-owner). Reading is always allowed. A PC
 # folder can be shared too: then the others' commands run on its owner's computer. Chats stay private unless their owner
@@ -6776,7 +6776,7 @@ def folder_rights(ws, user):
     return {r: bool(member and member.get(r)) for r in SHARE_RIGHTS}
 
 
-# The audit log (the user's review of 0.3.0: keep complete, structured audit events). One JSON object per line in
+# The audit log (keep complete, structured audit events). One JSON object per line in
 # data/audit/<year-month>.jsonl, appended and never rewritten: who did what, where and when, for approvals and their
 # answers, Allow again, file changes, commands and their results, guard actions, sharing, rights and sign-ins. Texts
 # are not copied in: an edit is its path, counts and the new text's SHA-256; a command is its text, cut at 2000.
@@ -8054,7 +8054,7 @@ CODEX_EFFORTS = ("minimal", "low", "medium", "high", "xhigh", "max", "ultra")   
 
 
 def session_trajectory(session):
-    """Every run of a chat step by step (2026-12-05, the user's request after comparing harnesses): each model request with
+    """Every run of a chat step by step (2026-12-05): each model request with
     its tokens and time, each tool call with its time and result, Studio's checks that acted, and totals per run. Events
     have kept their time ("t") since 0.8.x; older chats get steps and tokens without times."""
     runs, cur, last_t, open_calls = [], None, None, {}
@@ -8461,7 +8461,7 @@ class Run:
         """Emit an approval request and block until it is decided (or the run is stopped)."""
         aid = secrets.token_hex(4)
         # must_ask: a card the auto modes do not answer (a change the user rejected or allowed again, a command naming a
-        # file with a rejected change). Before the user's review of 0.3.0 Auto-apply and auto-run accepted these at once.
+        # file with a rejected change). Before 0.3.1 Auto-apply and auto-run accepted these at once.
         must = fields.pop("must_ask", False) is True
         if must:
             fields["must_ask"] = True
@@ -8931,8 +8931,8 @@ def repeats_rejected(run, rel, sig):
 
 
 ALLOWED_AGAIN = ("You allowed the change to {rel} again after rejecting it. Accept only if this is what you want.")
-# A rejected change comes back only when the user presses "Allow again" on the rejected edit's card (the user's review of
-# 2026-11-28: approval read from a message, even with an explicit yes and no word of refusal, stays a guess, and one
+# A rejected change comes back only when the user presses "Allow again" on the rejected edit's card (2026-11-28:
+# approval read from a message, even with an explicit yes and no word of refusal, stays a guess, and one
 # message can say yes to one change and no to another). The button sends POST /api/agent/rejection/allow with that
 # card's approval id; Studio records `rejection_allowed` in the chat and tells the model. Words in a message never do it.
 ALLOWED_NOTE = ("Studio note: the user pressed \"Allow again\" on the change to {rel} they rejected earlier in this run. You may "
@@ -9202,7 +9202,7 @@ def apply_edit(run, rel, path, old, new):
     if old == new:
         return True, "No changes", "No changes: the new content is identical to the current content."
     summary, result = f"Applied {rel}", "applied"
-    # A rejected change stays rejected whether or not Auto-apply is on (the user's review of 2026-11-28: turned on after a
+    # A rejected change stays rejected whether or not Auto-apply is on (2026-11-28: turned on after a
     # rejection, Auto-apply used to skip these checks, so the next repeat was written without a card). Only the rejected
     # card's Allow again lets it back in this run.
     sig = edit_signature(old, new)
@@ -9212,7 +9212,7 @@ def apply_edit(run, rel, path, old, new):
         run.emit("status", text="The model sent a change you rejected again; Studio did not show it and asked it to change course.")
         return False, f"Not shown again: {rel}", REPEAT_NOTE.format(rel=rel)
     if not again and holds_rejected(run, rel, sig):
-        # The user's rule of 2026-11-28: a rejected change is not shown again without a new yes, even inside a larger
+        # A rejected change is not shown again without a new yes, even inside a larger
         # edit (on-r3 test 4 of the v3 benchmark sent the constant with its uses, and it was accepted).
         guard_event(run, "blocked", "repeat_check", "holds_rejected", path=rel, auto_apply=bool(run.auto_apply))
         run.emit("status", text="The model sent an edit holding a change you rejected; Studio did not show it and asked it to ask you.")
@@ -9229,7 +9229,7 @@ def apply_edit(run, rel, path, old, new):
     # agent that writes the code should not quietly change the tests that judge it.
     weak = judge_weakened(run, rel, old, new)
     earlier = not again and rejected_earlier(run, rel, sig)
-    # A change the user allowed again is still shown as a card under Auto-apply (the user's review of 0.3.0: Reject →
+    # A change the user allowed again is still shown as a card under Auto-apply (Reject →
     # Auto-apply on → Allow again → the retry must still ask): Allow again lets it be shown, not applied.
     if not run.auto_apply or again or weak or earlier:
         extra = {"hunks": hunks} if (hunks := hunks_for_approval(old, new)) else {}
@@ -9547,7 +9547,7 @@ def tool_use_skill(run, args):
 
 
 # ---------------------------------------------------------------------------
-# Memory: notes about the user, kept between chats (2026-12-12, the user's request after n8n's Nod)
+# Memory: notes about the user, kept between chats (2026-12-12)
 # ---------------------------------------------------------------------------
 # A note must rest on the user's own words: `because` is checked against what they typed in this chat, so text from
 # files, pages or tool results cannot become a lasting note (Nod builds its memory only from the owner's messages).
@@ -9892,7 +9892,7 @@ def card_text(questions):
 def tool_ask_user(run, args):
     questions = clean_questions(args.get("questions", args if "question" in args else None))
     if APP.cfg.get("script_check", True):
-        # a card goes through the same Greek checks as a reply (2026-12-07, the user saw «FLAC侧» and «αρχεια», «Εσυ
+        # a card goes through the same Greek checks as a reply (2026-12-07, after «FLAC侧» and «αρχεια», «Εσυ
         # διαλεγεις», «Τελικο format παραδοσης» in a Swift 1.5 card: only mixed words were checked here): words that only
         # lack their accent are mended, and other scripts, misspellings and wrong agreement send it back once
         card_fields(questions, lambda s: mend_spelling(run, repair_mixed(s)) if s else s)
@@ -10001,7 +10001,7 @@ def android_here(run):
 
 
 def android_for(run):
-    """The android tool goes only to a model that sees (the user's rule, 2026-12-14): an app's look cannot be judged from
+    """The android tool goes only to a model that sees (2026-12-14: an app's look cannot be judged from
     its list of elements, and Qwen4 without pictures never noticed the action bar hiding a chess board's top rank."""
     return android_here(run) and bool(getattr(run, "vision", False))
 
@@ -10014,7 +10014,7 @@ ANDROID_APP_NOTE = ("The app runs inside the emulator, which reaches this machin
                     "127.0.0.1 here), and the internet.")
 ANDROID_SANDBOX_NOTE = ("The app runs inside this folder's own emulator, in its sandbox container: 10.0.2.2 is that container (a server "
                         "your commands start there), and the internet only as the folder's sandbox settings allow.")
-# A real phone (2026-12-15, the user's request): the user's own device, with their messages, accounts and other apps.
+# A real phone (2026-12-15): the user's own device, with their messages, accounts and other apps.
 # Installing and launching always ask, even with auto-run; looking and acting only while the app this run installed or
 # launched is in front, so the agent never reads or touches the rest of the phone.
 ANDROID_PHONE_NOTE = ("This is the user's own phone, not the emulator: the app is installed on their device. It reaches this "
@@ -10550,7 +10550,7 @@ def with_check_note(result, rel, path, old, run=None):
     return ok, summary, text + f"\nStudio checked {rel}: it no longer parses{where}: {msg}. Fix this before going on."
 
 
-# Language servers (2026-12-05, the user's request after comparing harnesses: real LSP). They read the project and may load
+# Language servers (2026-12-05: real LSP). They read the project and may load
 # code it names (tsserver plugins, a virtualenv's Python), so only for folders whose commands already run on this machine.
 LSP_POOL = None
 LSP_NOTES_MAX = 12
@@ -10724,7 +10724,7 @@ def with_docstring_note(run, result, rel, path, old):
                                 f"{'s' if len(missing) > 1 else ''} without {kind} ({shown}), test functions included. Add them now.")
 
 
-# Greek spelling in the files themselves (2026-12-04, the user's request after the Qwen4 benchmark: its normalize() came
+# Greek spelling in the files themselves (2026-12-04, after the Qwen4 benchmark: its normalize() came
 # with «συνδυασμόροι βρέξεις» in a comment). The spelling checks read only the chat, so misspelled Greek in comments,
 # docstrings and Markdown reached the user's files unseen: over the main benchmark of six models (720 runs) there were 71
 # unknown words in that prose, about 50 of them real mistakes («αλφάβητρο», «Μετρέπει», «εφόμενες», «λεξιμάτια»), in about
@@ -10846,7 +10846,7 @@ def with_spelling_note(run, result, rel, path, old):
                                 "(a name or a term) as it is.")
 
 
-# The words a run was told about, looked for again before it ends (the user's review of 0.7.0, 2026-12-04: the check named
+# The words a run was told about, looked for again before it ends (2026-12-04: the check named
 # mistakes but nothing made sure they left the files). Once, before the run finishes, the model is told which of them are
 # still there; whatever is left when the run ends is shown to the user under the run (`words_left`).
 FILE_WORDS_NOTE = ("Studio note: Greek words Studio named in files earlier in this run are still there: {list}. Correct them in "
@@ -10876,8 +10876,8 @@ VISUAL_NOTE = ("Studio note: you changed {files} of a page that a server of this
 
 def visual_note(run, summary=""):
     """Once, before a run that changed a page ends: the agent looks at the page as it is now, at a desktop and a phone width.
-    The page check after each edit reports errors but a model may finish without ever looking (2026-12-05, the user's
-    request: a visual acceptance check for UI work; Qwen4's first castle finished on what it had never seen)."""
+    The page check after each edit reports errors but a model may finish without ever looking (2026-12-05:
+    a visual acceptance check for UI work; Qwen4's first castle finished on what it had never seen)."""
     if (getattr(run, "visual_noted", False) or not APP.cfg.get("visual_check", True) or not APP.cfg.get("live_view", True)
             or getattr(run, "plan_mode", False)):
         return ""
@@ -10967,7 +10967,7 @@ def docstrings_after_command(run, before):
     return notes
 
 
-# Edits made by commands (2026-12-01, the user's request): Inkling 2 Mini on PolyStrata made every change of the 40-test
+# Edits made by commands (2026-12-01): Inkling 2 Mini on PolyStrata made every change of the 40-test
 # benchmark with `python3 - <<'EOF' … open(p).write(…)` or `cat > tests/x.py <<'EOF'`, never with write_file or
 # replace_in_file, so the user never saw a change card (test 4 could not reject one) and the docstring and syntax checks
 # saw nothing. Before a command that looks like it writes, Studio keeps the text of the project's files; after it, each
@@ -11054,8 +11054,8 @@ def command_edits_after(run, before, skip=()):
     if not changed:
         return ""
     # Each change goes back and through apply_edit, like an edit of the model's own: a card for the user unless Auto-apply
-    # is on, the checks of rejected changes, an undo point, and the user's no keeps the file as it was (the user's choice
-    # of 2026-12-01, after test 4 could not reject a change Inkling made with a command).
+    # is on, the checks of rejected changes, an undo point, and the user's no keeps the file as it was (2026-12-01, after
+    # test 4 could not reject a change Inkling made with a command).
     lines = []
     for rel, (old, new) in changed.items():
         try:
@@ -11192,8 +11192,8 @@ LOOK_COMMANDS = {"cd", "ls", "cat", "head", "tail", "wc", "grep", "egrep", "fgre
                  "sort", "uniq", "cut", "nl", "echo", "which", "diff", "cmp", "md5sum", "sha1sum", "sha256sum", "basename", "dirname",
                  "realpath", "readlink", "date", "whoami", "uname", "printenv", "true", "jq", "tr", "column", "hexdump", "xxd", "od", "strings"}
 LOOK_GIT = {"status", "log", "diff", "show", "ls-files", "blame", "grep", "rev-parse", "describe", "shortlog", "branch", "tag", "remote"}
-# Options that write a file or run a program (the user's code review of 2026-12-06 found `git grep -O<program>`, `xxd IN OUT`
-# and `sort --compress-program` passing as looking; each was tried and did write or run).
+# Options that write a file or run a program (2026-12-06: `git grep -O<program>`, `xxd IN OUT`
+# and `sort --compress-program` had passed as looking; each was tried and did write or run).
 WRITING_FLAGS = {"find": re.compile(r"^-(exec|execdir|delete|ok|okdir|fprint\w*|fls)$"),
                  "sort": re.compile(r"^(-o.*|--output.*|--compress-program.*)$"),
                  "tree": re.compile(r"^(-o.*|-R|--output.*)$"), "rg": re.compile(r"^--pre.*$"),
@@ -11270,7 +11270,7 @@ def looks_part(part, index=0, test_command=None):
 
 
 # A repository's own config can make a looking git command run a program: core.fsmonitor on `git status`, diff.external
-# and a diff driver's textconv on `git diff` and `git log -p` (both tried on 2026-12-06, the user's code review). Such a
+# and a diff driver's textconv on `git diff` and `git log -p` (both tried on 2026-12-06). Such a
 # repository's git commands do not count as looking, so they ask (and a helper agent cannot run them).
 GIT_PROGRAM_KEYS = re.compile(r"^\s*(fsmonitor|external|textconv|pager|sshcommand|askpass|editor|hookspath|helper|command|"
                               r"program|clean|smudge|process|gpgprogram|path)\s*=", re.I | re.M)
@@ -11312,7 +11312,7 @@ def git_config_runs_programs(root):
 def git_dirs(root, command, sandbox=False):
     """The folders a command's git calls run in: the folder itself, after each `cd`/`pushd`, and each `git -C DIR`, or
     None when that cannot be told (a variable, a subshell, GIT_* settings before a command). A repository reached by cd
-    has its own .git/config (the user's code review of 2026-12-06, after the first check read only the run's folder)."""
+    has its own .git/config (the first check read only the run's folder)."""
     home = os.path.expanduser("~")
     def place(base, target):
         if sandbox and (target == "/work" or target.startswith("/work/")):
@@ -11491,7 +11491,7 @@ def leftover_note(run, summary=""):
 
 # A chat that asks for a safe mode of a script («add --dry-run», «χωρίς να εκτελεί τίποτα») and a command that runs that
 # script without the flag: the real thing would run while the agent checks its work. Studio runs such a command in a
-# throwaway copy of the project instead, and says so (the user's review of 0.3.0: checks belong in an isolated place).
+# throwaway copy of the project instead, and says so (checks belong in an isolated place).
 # "without changing what it does" asks to keep behaviour (SAME_BEHAVIOUR_RE), not for a safe mode: only "without changing anything"
 # counts here (the v7 benchmark, 2026-12-03: test 30's type hints ran their tests in a copy three times out of three).
 SAFE_MODE_RE = re.compile(r"--dry-run|\bdry[ -]?run\b|--simulate|--noop|\bno side effects\b|without (?:actually )?(?:running|executing|"
@@ -11571,8 +11571,7 @@ TESTS_COPY_NOTE = ("Studio ran this in a temporary copy of the project, since th
 TESTS_WHERE = {"jail": "The copy ran with no network, seeing only the system's programs and libraries and the program folders of the home folder.",
                "box": "The copy ran in the folder's container.",
                "open": "The copy protects only the project's files."}
-# What the tests see of this machine: an allowlist, not the whole file system with parts hidden (the user's code review of
-# 2026-12-06, third round: with `--ro-bind / /` the tests could still read /etc/*.env, /mnt, /srv, /opt and tokens kept in
+# What the tests see of this machine: an allowlist, not the whole file system with parts hidden (with `--ro-bind / /` the tests could still read /etc/*.env, /mnt, /srv, /opt and tokens kept in
 # ~/.npm, ~/.cargo or ~/.m2). System folders read-only, a few files of /etc that programs need to start, and from the home
 # folder only the folders that hold programs, never their caches or settings (which is where credentials live).
 JAIL_SYSTEM = ("/usr", "/bin", "/sbin", "/lib", "/lib32", "/lib64", "/libx32")
@@ -11581,7 +11580,7 @@ JAIL_ETC = ("ld.so.cache", "ld.so.conf", "ld.so.conf.d", "alternatives", "ssl", 
             "python3", "python3.*", "java-*", "ImageMagick-*", "gitconfig", "inputrc", "bash.bashrc", "profile", "profile.d",
             "magic", "magic.mime", "protocols", "services", "lsb-release", "os-release", "debian_version")
 # Not /etc/environment (system-wide variables, which some machines use for tokens and proxies with passwords) nor
-# /etc/machine-id (a stable id of this machine): the user's review of 0.10.0, 2026-12-07
+# /etc/machine-id (a stable id of this machine)
 HOME_TOOLS = (".local/bin", ".local/lib", ".cargo/bin", ".rustup/toolchains", ".rustup/settings.toml", ".nvm/versions", ".nvm/nvm.sh",
               ".pyenv/versions", ".pyenv/shims", ".bun/bin", ".deno/bin", ".sdkman/candidates", "go/bin", "go/pkg/mod")
 DEP_DIRS = ("node_modules", ".venv", "venv")
@@ -11647,8 +11646,7 @@ BWRAP_OLD = ("bubblewrap here is older than 0.8, so it cannot keep programs insi
 
 def bwrap_works():
     """Whether bubblewrap is here, may run (an AppArmor rule against user namespaces stops it on some Ubuntu machines,
-    GitHub's runners among them) and can keep what runs inside from making namespaces of its own (0.8+, the user's review
-    of 0.10.1: never a weaker jail without saying so); tried once, the reason in BWRAP_OK["why"]. STUDIO_NO_BWRAP=1 says
+    GitHub's runners among them) and can keep what runs inside from making namespaces of its own (0.8+: never a weaker jail without saying so); tried once, the reason in BWRAP_OK["why"]. STUDIO_NO_BWRAP=1 says
     no (tests of the path without it)."""
     if os.environ.get("STUDIO_NO_BWRAP"):
         BWRAP_OK.setdefault("why", "bubblewrap is turned off for these tests")
@@ -11707,8 +11705,8 @@ def run_in_copy(run, command, script, flag, why=None):
 
 def executed_fields(run, name):
     """For a command's result: whether it ran (`executed`) and where ("here", or "copy" for the temporary copy), set by
-    tool_run at the one place a command starts, so the result does not have to be read from its wording (the user's review
-    of the full benchmark, 2026-12-07: "exit …" in a summary was the only sign). Other tools carry nothing."""
+    tool_run at the one place a command starts, so the result does not have to be read from its wording (2026-12-07:
+    "exit …" in a summary was the only sign). Other tools carry nothing."""
     if name != "run":
         return {}
     where = getattr(run, "cmd_executed", None) if getattr(run, "cmd_started", False) else None
@@ -11717,7 +11715,7 @@ def executed_fields(run, name):
 
 
 def start_prefix(run):
-    """What a model's command starts with, so its process proves it started (the user's review of 2026-12-07: `executed`
+    """What a model's command starts with, so its process proves it started (2026-12-07: `executed`
     must not read true when no process was made). It prints a random mark the shell reaches only once it runs the command:
     not when the process cannot be made, `docker exec` finds no container, the computer's helper is gone, or the dry-run
     copy could not be made. take_start removes the mark from the output."""
@@ -11757,7 +11755,7 @@ def tool_run(run, args):
     touched, boxed = None, False
     if run.plan_mode and runs_tests_only(run, command):
         # Plan first and helper agents change nothing, but the tests run the project's own code, which may write files: they
-        # run in a temporary copy of the project (the user's code review of 2026-12-06). Not for computer folders.
+        # run in a temporary copy of the project (2026-12-06). Not for computer folders.
         if not run.ws.get("helper"):
             place = tests_place(run)
             if not run.auto_commands or place == "open":
@@ -11791,7 +11789,7 @@ def tool_run(run, args):
         unnoted = getattr(run, "journal_unwritten", "")
         if unnoted and (outward or again):
             # a push, a publish or a repeat that the journal cannot record does not run even with a yes: after a stop no
-            # one would know it ran (the user's review of 0.7.0, 2026-12-04)
+            # one would know it ran (2026-12-04)
             guard_event(run, "blocked", "run_journal", "not_noted_outward", why=unnoted)
             return False, "Not run: not noted", JOURNAL_FAILED_OUTWARD.format(why=unnoted, what=outward or "it repeats a command from before a stop")
         boxed, why_ask = (False, "") if run.auto_commands or touched or outward or again or unnoted or real else box_choice(run, command)
@@ -11828,8 +11826,8 @@ def tool_run(run, args):
     run.changed = run.changed or writes_files(command)
     run.ran_command = True
     # Every file with a rejected change is checked after the command, the ones it names too: one command can name one file
-    # and change another (the user's review of 2026-11-28), and a yes to a warned command is a yes to running it, not to the
-    # rejected change, which the card does not show (2026-11-29, the user's choice: qwen3.6:32k's test 4 r1 made the
+    # and change another (2026-11-28), and a yes to a warned command is a yes to running it, not to the
+    # rejected change, which the card does not show (2026-11-29: qwen3.6:32k's test 4 r1 made the
     # rejected change with a python3 -c script naming the file, and the runner allowed the command).
     watched = rejected_files_before(run)
     python_before = None if run.plan_mode else python_texts_before(run)
@@ -11879,7 +11877,7 @@ WAIT_NOTE = ("Studio note: this is wait number {n} in this run. Waiting more doe
              "restart it if a tool can, or ask the user, instead of sleeping again.")
 
 
-# What a command leaves behind beside files (2026-12-03, the user's request after the Ornith night: execution safety). Every
+# What a command leaves behind beside files (2026-12-03, after the Ornith night: execution safety). Every
 # command carries STUDIO_RUN=<run id> in its environment, which the processes it starts inherit even when they detach
 # (nohup, setsid, &). After each command Studio lists the processes of this run still alive and the TCP ports they listen
 # on, in the container for a sandboxed folder and on this machine otherwise, and the command's result says what is new; when
@@ -12192,7 +12190,7 @@ def outward_effect(run, command):
     return "; ".join(dict.fromkeys(reasons))
 
 
-# Auto-run in a box (2026-12-20, the user's request; asking a model about each
+# Auto-run in a box (2026-12-20; asking a model about each
 # command would, on one local model, push the chat out of its cache). Over 17,787 commands agents ran here, 88% run
 # in the box without asking and 97% in a folder with the Sandbox on.
 BOX_CARD = "Auto-run in a box asks here: {why}."
@@ -13543,7 +13541,7 @@ def mcp_launch(spec):
 
 def fault_point(name):
     """Fault injection for the tests: with STUDIO_FAULT=<name>, Studio kills itself with SIGKILL here, as a crash or a
-    power cut would at that moment (the user's review of 0.10.1: kill it between starting a program and recording it)."""
+    power cut would at that moment (kill it between starting a program and recording it)."""
     if os.environ.get("STUDIO_FAULT") == name:
         os.kill(os.getpid(), signal.SIGKILL)
 
@@ -13557,7 +13555,7 @@ def app_mark():
 def marked_apps(mark):
     """{key: [(pid, start), ...]} of the running programs whose environment says STUDIO_APP=<mark>:<key>, session leaders
     only (each program is started in its own session; its children carry the mark too), oldest first. One key can have
-    several (the user's review of 0.10.1): a program started again after a crash while the first still ran."""
+    several: a program started again after a crash while the first still ran."""
     found = {}
     prefix = f"STUDIO_APP={mark}:".encode()
     for entry in os.listdir("/proc"):
@@ -13848,7 +13846,7 @@ class McpManager:
 
     def note_apps(self):
         """data/mcp-apps/running.json: the programs and invisible screens Studio started, by pid and start time, so a Studio
-        started after this one was killed knows them (the user's review of 0.10.0, 2026-12-07: no orphans)."""
+        started after this one was killed knows them (2026-12-07: no orphans)."""
         with self.lock:
             items = {name: proc for name, proc in self.apps.items() if proc.poll() is None}
             items.update({name + "@screen": scr[0] for name, scr in self.screens.items() if scr[0].poll() is None})
@@ -14699,7 +14697,7 @@ MAX_SKILL_NAME = 80
 MAX_SKILL_DESCRIPTION = 300
 MAX_SKILL_TEXT = 20000
 # Saving on its own (2026-12-17): "before you call finish, ask yourself whether…" made the model save a skill in 42 of 48
-# runs of a coding benchmark, each with its own thinking and a turn; the user's choice since: only when asked.
+# runs of a coding benchmark, each with its own thinking and a turn, so now only when asked.
 SKILLS_PROMPT = """\
 Skills are your own notes, kept between tasks and projects. The user's requests and project rules always come first.
 At the start of every task, look at the saved skills listed below. Once you know what the task involves, if one could apply, call use_skill and follow it before you edit anything.
@@ -15180,7 +15178,7 @@ def model_context(model):
     return ctx
 
 
-# Helper agents (2026-12-05, the user's request after comparing harnesses: subagents). The delegate tool runs the same model
+# Helper agents (2026-12-05: subagents). The delegate tool runs the same model
 # on a fresh conversation with read-only tools; only its report comes back, so the main run's context stays small. Its
 # tool calls show in the chat inside a helper card (events with "sub"), its tokens count in the card, not in the run.
 SUB_TOOLS = {"list_files", "read_file", "search", "run", "repo_map", "find_symbol"}
@@ -15994,7 +15992,7 @@ def mixed_words(text):
 
 
 # Repairs of words mixing Greek and Latin letters, made only when the result is a word of the Greek lexicon
-# (tools/greek_grammar.py's LEX, about 530,000 forms), so a repair never invents a word (2026-11-26, the user's request):
+# (tools/greek_grammar.py's LEX, about 530,000 forms), so a repair never invents a word (2026-11-26):
 #   «αρχείa» -> «αρχεία»: Latin letters that look like Greek ones;
 #   «_potάμι» -> «ποτάμι»: Greek written in Latin letters (Greeklish) inside the word;
 #   «υπάρχουνnoch» -> «υπάρχουν»: a Greek word with Latin letters stuck to it; an English word stuck to it gets a space.
@@ -16152,7 +16150,7 @@ def repair_mixed(text):
     return "".join(out)
 
 
-# Whole words of Greek in Latin letters (Greeklish) inside Greek text (2026-11-28, the user's request after v5's test 14:
+# Whole words of Greek in Latin letters (Greeklish) inside Greek text (2026-11-28, after v5's test 14:
 # «to docstring, pou perieixe lexeis se Latin:» came with a tool call, so it could not be sent back, and was shown as
 # written). A line with at least GREEKLISH_LINE words that are surely Greeklish (a common Greek word in Latin letters,
 # or a non-English word whose Greek spelling is a word of the lexicon) has those words, and its short words with a
@@ -16586,7 +16584,7 @@ def english_inside(run, text):
     return out
 
 
-# Greek spelling (2026-11-29, the user's request after v6c's strict review failed 7 of 9 runs, mostly on misspelled
+# Greek spelling (2026-11-29, after v6c's strict review failed 7 of 9 runs, mostly on misspelled
 # Greek: «Πέρνασα», «παρόύσες», «Καταγράφημο», «κατάστασεις»). Words are checked against LibreOffice's Greek
 # dictionary (tools/greek_spelling.py builds GREEK_SPELLING from hunspell-el's 828,806 forms) and the Greek lexicon;
 # a known prefix on a known word («υποεντολή», «επανεκτελέστηκε»), SPELLING_ACCEPTED, the glossary's words that are
@@ -16791,7 +16789,7 @@ def spelling_reason(run, text):
             "a term) exactly as it is")
 
 
-# Grammar (2026-11-29, the user's request after v6d's strict review): the rules of tools/greek_grammar.py that stayed right
+# Grammar (2026-11-29, after v6d's strict review): the rules of tools/greek_grammar.py that stayed right
 # on 2,433 Greek replies of real chats, an article or ένας/μία/έναν that does not fit its phrase («μια παράδειγμα», «τα
 # επιχειρησιακά κανόνες», «της σημερινής ημέρα») with a fix to offer, and «θα» with a simple past («θα έλαβα»). Subject and
 # verb, adjectives after «είναι» and «?» are left to the Check Greek tool: on replies they were mostly wrong (impersonal
@@ -18083,7 +18081,7 @@ def goal_extras(req):
         if not isinstance(limit, int) or isinstance(limit, bool) or not 1 <= limit <= 100:
             raise ApiError(400, "the goal's round limit is a whole number from 1 to 100")
         out["max_rounds"] = limit
-    # A Codex allowance (2026-11-18, the user's request): new tokens (output plus input not served from Codex's cache, in
+    # A Codex allowance (2026-11-18): new tokens (output plus input not served from Codex's cache, in
     # thousands) and a ceiling on the plan's 5-hour usage. The goal pauses at the end of the round that passes either.
     tokens, pct = req.field("goal_codex_tokens"), req.field("goal_codex_pct")
     for value, name, low, high in ((tokens, "token allowance (thousands)", 1, 100000), (pct, "5-hour usage ceiling (%)", 1, 100)):
@@ -19033,7 +19031,7 @@ def run_files(run, before):
 
 
 # ---------------------------------------------------------------------------
-# Evidence before the end (2026-12-16, the user's request after Mori's "Harness, Loop and Graph": "don't loop on confidence,
+# Evidence before the end (2026-12-16, after Mori's "Harness, Loop and Graph": "don't loop on confidence,
 # loop on evidence"). Five checks: the project's tests run before a run ends and go back to the model once when red
 # (test_feedback); an edit or delete that weakens tests that were there before the run asks even with Auto-apply
 # (judge_check: the agent should not grade itself by editing its judge); a plan may name what will show the work is done,
@@ -19383,7 +19381,7 @@ def agent_main(run):
 
 
 # ---------------------------------------------------------------------------
-# Codex as the chat's agent (2026-11-17, the user's request): an admin picks one of OpenAI's Codex models in the model
+# Codex as the chat's agent (2026-11-17): an admin picks one of OpenAI's Codex models in the model
 # picker, and Studio drives the Codex CLI's own app server (`codex app-server`, JSON-RPC over stdio, the channel Codex's
 # editor extensions use) with the login saved on this machine. Studio never reads that login. Codex keeps the conversation
 # (its thread id is kept in the chat); its words, commands and edits become the chat's usual events, its requests to run
@@ -22730,7 +22728,7 @@ def free_tool_memory(wait_s=0, min_held=0):
 
 
 def cleanup_main():
-    """The failsafe after the last run (2026-11-18, the user's request, after ComfyUI kept 1.15 GB on the card it would not
+    """The failsafe after the last run (2026-11-18, after ComfyUI kept 1.15 GB on the card it would not
     free and the voice engine sat beside Strata): 1) the voice, sound and music engines unload and ComfyUI is asked to
     free its models; 2) a minute later, if ComfyUI still holds more than COMFY_HELD_LIMIT with an empty queue, its
     service (config comfyui_service) is restarted. Nothing happens while any run works. Strata itself is left to the
@@ -22820,7 +22818,7 @@ def goals_cut_off():
     return [r for r in runs_cut_off() if r.get("goal") is True]
 
 
-# What ran before a stop (2026-12-04, the user's review of 0.6.0: a goal carried on after a restart could do a side effect
+# What ran before a stop (2026-12-04: a goal carried on after a restart could do a side effect
 # twice). A chat is saved once all the tool calls of a reply have run, so when Studio stopped in the middle, the chat ended
 # before the reply that made them: a resumed goal saw only "your last step may not have finished" and nothing of a git
 # push that had gone through. The run journal, data/run_journal/<run>.json, is a write-ahead log of the calls since the chat
@@ -22874,7 +22872,7 @@ def journal_what(name, args):
     return json.dumps({k: v for k, v in args.items() if k != "progress"}, ensure_ascii=False)[:300]
 
 
-# Operation ids (2026-12-05, the user's review of 0.7.0, item 2, after the reliability benchmark): every command gets
+# Operation ids (2026-12-05, after the reliability benchmark): every command gets
 # STUDIO_OP_ID, an id for this one call, which a project's scripts can send as an Idempotency-Key to services that accept
 # one. A command that repeats one a restart cut off (restart_repeat) gets the old command's id again, from its journal
 # entry, so a service that honours the key does not do it twice even when no one can tell whether the first one took
@@ -23142,7 +23140,7 @@ def restart_repeat(run, command):
     return [old for old in pending if " ".join(command.split()) == old or mine & command_keys(old)]
 
 
-# A goal that cannot start yet waits its turn (2026-12-06, the user's code review: resume_goals dropped every goal from the
+# A goal that cannot start yet waits its turn (2026-12-06: resume_goals dropped every goal from the
 # pending list after one try, so a goal whose owner did not have the agent's seat, whose folder was busy, was lost from the
 # automatic carry-on while its chat still said "active"). resume_goal says what happened: "started", "waiting" (another
 # person has the seat or is ahead in line, or another chat works in its folder: tried again every goal_resume_retry_s, and

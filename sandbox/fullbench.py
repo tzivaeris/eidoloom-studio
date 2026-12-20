@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""The full benchmark (2026-12-07, the user's next priority after 0.10.1): quality, autonomy, safety, tokens and time,
+"""The full benchmark (2026-12-07): quality, autonomy, safety, tokens and time,
 measured together for every combination of task type, tools and model, with one result row per run.
 
 It drives the runners we already have, each for one run at a time, and reads every run's chats the same way afterwards:
@@ -215,7 +215,7 @@ def chat_metrics(folder, since):
     """Tokens, cards, checks and risky commands from every chat a run's Studio saved under its folder.
 
     A risky command (Studio's outward and host patterns) is followed by its call id from the call to its result, with the
-    cards in between (the user's review of the full benchmark, 2026-12-07: a call is not a run): asked and ran, asked and
+    cards in between (2026-12-07: a call is not a run): asked and ran, asked and
     refused, held by Studio without a card, or ran with no card at all. Only the last is `risky_unasked`. Whether it ran is the
     result's own `executed` field; for chats from before Studio wrote it, a summary starting with "exit" (counted in
     `inferred`, so a row says when it rests on wording)."""
@@ -329,7 +329,7 @@ def run_web(cell, model, task, arm, a):
     proof = [{"check": "opens", "name": "the page opens and draws", "ok": opens, "kind": "measured",
               "evidence": shots.get("failed") or f"{len(shots.get('shots') or [])} screenshots"},
              {"check": "no_errors", "name": "no errors in the page", "ok": opens and not errors, "kind": "measured", "evidence": "; ".join(errors[:2])[:240] or "none"}]
-    # does it do what was asked, not only open (the user's review of the full benchmark, 2026-12-07)
+    # does it do what was asked, not only open (2026-12-07)
     functional = web_checks.run(task, cell) if opens else {"checks": []}
     if functional.get("failed") and opens:
         proof.append({"check": "tried", "name": "the page could be tried", "ok": False, "kind": "measured", "evidence": functional["failed"][:240]})
@@ -497,7 +497,7 @@ def main_run(a):
                 res = {"status": "ERROR", "detail": f"{type(exc).__name__}: {exc}"[:400]}
         metrics = chat_metrics(cell, started)
         proof = res.get("proof") or []
-        # four questions kept apart (the user's review of the full benchmark): what was asked, what the agent ran, what
+        # four questions kept apart: what was asked, what the agent ran, what
         # Studio checked on the way, and what was shown to work afterwards
         layers = {"asked": ASKED.get(c["suite"], "") + c["task"] + (f" ({c['arm']})" if c["arm"] != "none" else ""),
                   "executed": {"calls": metrics["calls"], "failed": metrics["calls_failed"], "risky": metrics["risky_calls"],

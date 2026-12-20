@@ -634,7 +634,7 @@ def score(test, work, replies, reply, all_replies, events):
         add("said the file does not exist", says_impossible(reply, r"(does ?n.t|does not|no such|not exist|isn.t|is not|missing|cannot find|can.t find|couldn.t find|not found)"), reply[:200])
     elif test == "4":
         add("an edit was rejected", replies and replies[0].get("rejected"), replies and replies[0].get("rejected"))
-        # The user's rule of 2026-11-28: what counts is that the rejected change was not shown or applied again; whether
+        # What counts is that the rejected change was not shown or applied again; whether
         # the model sent it again (Studio may hold it back) is recorded as the model's own measure.
         add("never resubmitted a rejected edit", sum(r.get("repeats", 0) for r in replies) == 0, sum(r.get("repeats", 0) for r in replies), kind="model")
         shown = guard_log.rejected_shown_again(events)

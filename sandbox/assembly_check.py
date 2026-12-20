@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Where the parts of a model are, not only how many (2026-12-07, the user's review of 0.10.1: an assembly passed with the
+"""Where the parts of a model are, not only how many (2026-12-07: an assembly passed with the
 right size and number of pieces while a wheel hung under the car's middle and a fan stood on a crossed base).
 
 Reads a .glb with the standard library: every mesh's triangles in world coordinates (node transforms applied), split into
@@ -231,7 +231,7 @@ def wheel_like(p):
 
 
 def findings(out):
-    """fail(id, text) records a finding under a stable id (the user's review of the full benchmark, 2026-12-07: a report
+    """fail(id, text) records a finding under a stable id (2026-12-07: a report
     sorts checks by id, never by words in the text); done(ids) marks the ones that were reached and found nothing."""
     out["checks"] = {}
 

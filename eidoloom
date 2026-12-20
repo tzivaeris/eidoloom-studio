@@ -132,7 +132,7 @@ HOST_YES_WARNING = ("eidoloom: --yes also says yes, without asking, to what Stud
 
 
 def warn_host(a, ws, folder):
-    """A run whose commands reach this computer says so before it starts (the user's review of 2026-12-06: the private
+    """A run whose commands reach this computer says so before it starts (2026-12-06: the private
     Studio has the Sandbox off, and with --yes nothing stops a push or a publish)."""
     if ws.get("sandbox"):
         return

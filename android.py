@@ -28,7 +28,7 @@ import xml.etree.ElementTree as ET
 
 AVD_NAME = "studio-36"
 SYSTEM_IMAGE = "system-images;android-36;google_apis;x86_64"
-# The emulator's devices (2026-12-15, the user's request: phones and tablets to choose from): one AVD each, made the first
+# The emulator's devices (2026-12-15: phones and tablets to choose from): one AVD each, made the first
 # time it is chosen from the same Android 16 image, so nothing is downloaded. key: (label, avdmanager's device id, AVD name)
 DEVICES = {"phone": ("Pixel 7", "pixel_7", AVD_NAME), "small": ("Small phone", "small_phone", AVD_NAME + "-small"),
            "tablet": ("Pixel Tablet", "pixel_tablet", AVD_NAME + "-tablet"), "fold": ("Pixel Fold", "pixel_fold", AVD_NAME + "-fold")}
@@ -45,7 +45,7 @@ IDLE_S = 30 * 60                    # an emulator nobody used for this long stop
 FRAME_W = 540
 FRAME_FPS = 24                      # the live view's frame rate; ffmpeg repeats a still screen, and repeats are dropped
 FRAME_Q = 8                         # JPEG quality (2 best .. 31): about 42 KB a frame at 540x1200
-# The live view's quality, chosen in the Android tab (2026-12-15, the user's request: a phone over a slow Wi-Fi lagged).
+# The live view's quality, chosen in the Android tab (2026-12-15: a phone over a slow Wi-Fi lagged).
 # width of the frames, screenrecord's bit rate, frames a second, JPEG quality; "medium" is what it was before.
 QUALITIES = {"low": (360, 1_000_000, 15, 12), "medium": (FRAME_W, 4_000_000, FRAME_FPS, FRAME_Q), "high": (720, 8_000_000, 30, 5)}
 KEYS = {"back": 4, "home": 3, "enter": 66, "tab": 61, "delete": 67, "backspace": 67, "recents": 187, "menu": 82,
@@ -425,7 +425,7 @@ class AndroidHub:
             return []
         found = [d for d in device_list(out) if not d["serial"].startswith("emulator-")]
         # A phone paired over Wi-Fi is often listed twice: by the address it was connected at, and by the name adb's mDNS
-        # connected it under ("adb-<serial>-xyz._adb-tls-connect._tcp"). The address is kept (2026-12-15, the user's phone).
+        # connected it under ("adb-<serial>-xyz._adb-tls-connect._tcp"). The address is kept (2026-12-15).
         plain = {(d["model"], d["state"]) for d in found if not d["serial"].endswith("._adb-tls-connect._tcp")}
         return [d for d in found if not (d["serial"].endswith("._adb-tls-connect._tcp") and (d["model"], d["state"]) in plain)]
 
@@ -456,7 +456,7 @@ class AndroidHub:
     def connect_and_use(self, address):
         """Connect, then work on that phone. Right after `adb connect` the phone can be listed as offline for a moment,
         or only under its mDNS name; choosing it at once failed silently and the tab stayed on the emulator although the
-        phone said it was connected (2026-12-15, the user's phone). It waits up to 10 s for it to be ready."""
+        phone said it was connected (2026-12-15). It waits up to 10 s for it to be ready."""
         before = {d["serial"] for d in self.devices()}
         self.connect(address)
         end = time.time() + 10

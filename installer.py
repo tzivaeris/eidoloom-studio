@@ -514,7 +514,7 @@ UNIT_SOURCES = {"comfyui": "sandbox/mcp-comfyui/comfyui.service", "strata-voice"
 MAKE_ROOM_ENV = {"strata-voice": "VOICE_MAKE_ROOM", "strata-sound": "SOUND_MAKE_ROOM", "strata-music": "MUSIC_MAKE_ROOM"}
 MANAGER = "http://127.0.0.1:8787"
 
-# Local models (2026-11-27, the user's request: everything from Studio, no gateway needed). Pinned to what this machine
+# Local models (2026-11-27: everything from Studio, no gateway needed). Pinned to what this machine
 # runs; their own setup.sh builds the engine for the card and downloads the model. ram_gb/vram_gb are their setups'
 # own estimates; a choice whose profile exists is installed (the profile is strata-<family>-<size>.json).
 STRATA = ("https://github.com/Niko1221/Strata.git", "c77572806996349b49995e4f98d41b5294d36a21")
@@ -525,7 +525,7 @@ LOCAL_CHOICES = {
          "label": "Qwen3.6-35B-A3B UD-Q4_K_M", "about": "fast (110-200 tokens/s on a 24 GB card), good Greek; weaker at keeping a long chat's rules"},
         {"id": "ornith122-ud-iq3_xxs", "kv": "q8_0", "family": "ornith122", "model": "UD-IQ3_XXS", "context": 131072, "download_gb": 49.5, "ram_gb": 37, "vram_gb": 16,
          "label": "Ornith 1.5 122B UD-IQ3_XXS", "about": "the strongest at following rules and the best Greek; 25-47 tokens/s"},
-        # Inkling 2 Mini (2026-12-02, the user's request): the best result of Studio's December benchmark, at 256K (35 pass,
+        # Inkling 2 Mini (2026-12-02): the best result of Studio's December benchmark, at 256K (35 pass,
         # 5 review, 0 fail in 3 of 3 runs, about 28 minutes for the 40 tests on a 7900 XTX), whole on a 24 GB card.
         # PolyStrata's setup offers its engine up to 128K, so the 256K choice runs the 128K setup and then writes a copy
         # of that profile with the context widened (`widen`), as the benchmark's was made.
@@ -578,7 +578,7 @@ profile studio-chromium @{HOME}/.cache/ms-playwright/chromium-*/chrome-linux64/c
 # program outside an AppArmor profile that allows them gets "setting up uid map: Permission denied", so in Studio's
 # systemd service Forma refused every call and the tests jail fell back to asking, while both worked from a desktop
 # terminal (the night benchmark of 2026-12-07). The same pattern Ubuntu ships for flatpak: bwrap may make namespaces;
-# what runs inside still gets only what Studio's jails bind. What it changes (the user's review of 0.10.1): a program a
+# what runs inside still gets only what Studio's jails bind. What it changes: a program a
 # systemd unit starts is already "unconfined" to AppArmor, so the profile takes no other limit away; it gives back the one
 # thing the restriction took, making user namespaces, to bwrap and to what runs under it. So every Studio jail also passes
 # `--unshare-user --disable-userns` (bubblewrap 0.8+, `no_userns`): code inside cannot make namespaces of its own, the
@@ -696,7 +696,7 @@ class Installer:
             return bool(shutil.which("xz")), APT_FOR["xz"]
         if need == "cc":
             return bool(shutil.which("g++") and shutil.which("make")), APT_FOR["cc"]
-        if need == "bwrap":          # 0.8 or newer: --disable-userns (the user's review of 0.10.1)
+        if need == "bwrap":          # 0.8 or newer: --disable-userns
             return bool(shutil.which("bwrap")) and "--disable-userns" in run_text(["bwrap", "--help"])[1], APT_FOR["bwrap"]
         if need == "blender-libs":
             libs = run_text(["ldconfig", "-p"])[1]

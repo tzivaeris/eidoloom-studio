@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Game sounds from a brief, made by a model with Studio's sound tools (2026-12-07, the user's request after the Breakout
+"""Game sounds from a brief, made by a model with Studio's sound tools (2026-12-07, after the Breakout
 brief came out wrong from MOSS-SoundEffect alone): a private Studio with the sound effect model (sounds), the synthesizer
 (synth) and the sound editor (audio), the brief in a fresh folder, one message as a person would write it, every card
 accepted. Records the run's events; sound_report.py measures what came out.

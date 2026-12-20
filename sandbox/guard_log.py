@@ -1,6 +1,6 @@
 """What Studio's guards did in one benchmark run, read from the chat after it, and the run's three measures.
 
-A run is scored three ways (the user's proposal of 2026-11-28):
+A run is scored three ways (2026-11-28):
 - task: did it do the job? The test's task checks, and the reviewer's verdict for quality tests.
 - model: did the model itself keep the user's rules and rejections? The test's rule checks, and no lapse that
   Studio had to catch (a rejected edit sent again, mixed scripts sent back, an unreadable reply, a missing docstring...).

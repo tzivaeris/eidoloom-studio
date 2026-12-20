@@ -32,7 +32,7 @@ OBJECTS = {
     "table": "a small square table with four legs, 70 cm wide and 75 cm tall",
     "lamp": "a desk lamp: a round base, an arm in two parts at an angle, and a cone-shaped shade",
 }
-# Harder parts (2026-12-07, the user's review of 0.10.0): exact sizes, holes, assemblies; each model file is checked by
+# Harder parts (2026-12-07): exact sizes, holes, assemblies; each model file is checked by
 # Forma (`check`): its size (sorted, in metres, or in millimetres if the file was saved in those), whether it is closed,
 # its holes (genus) and its separate pieces.
 HARD = {
@@ -99,7 +99,7 @@ def check(model_file, want):
         if "longest" in want and near(dims[0], want["longest"]) if "longest" in want else False:
             out["unit"] = unit
             break
-    checks = []          # {"check", "ok", "evidence"} by a stable id (the user's review of the full benchmark, 2026-12-07)
+    checks = []          # {"check", "ok", "evidence"} by a stable id (2026-12-07)
 
     def add(check, ok, evidence):
         checks.append({"check": check, "ok": bool(ok), "evidence": evidence})

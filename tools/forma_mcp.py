@@ -131,7 +131,7 @@ NO_USERNS = {}
 
 def no_userns(bwrap):
     """Flags that keep Forma, inside its jail, from making user namespaces of its own (bubblewrap 0.8+): the studio-bwrap
-    AppArmor profile lets bubblewrap make its namespace, not what runs in it (the user's review of 0.10.1)."""
+    AppArmor profile lets bubblewrap make its namespace, not what runs in it."""
     if bwrap not in NO_USERNS:
         try:
             text = subprocess.run([bwrap, "--help"], capture_output=True, text=True, timeout=10).stdout
@@ -164,7 +164,7 @@ def jail_works():
                                           capture_output=True, text=True, timeout=20, env=BARE_ENV)
                     JAIL_OK["ok"] = proc.returncode == 0 and bool(no_userns(bwrap))
                     err = (proc.stderr or "").strip().splitlines()[-1:] or [""]
-                    if proc.returncode == 0 and not no_userns(bwrap):     # 0.8+ only (the user's review of 0.10.1)
+                    if proc.returncode == 0 and not no_userns(bwrap):     # 0.8+ only
                         JAIL_OK["why"] = ("bubblewrap here is older than 0.8, so it cannot keep Forma from making user namespaces "
                                           "of its own (--disable-userns); update it (Ubuntu 24.04 and Debian 12 have 0.8 or newer)")
                     else:
@@ -180,7 +180,7 @@ def jail(work, readable=None):
     """bubblewrap around Forma, an allowlist: its own static program, the work folder writable, the script's folder
     readable, /dev and /proc, nothing else of this machine, no network and an empty environment; [] when it may run
     without one (FORMA_ALLOW_UNJAILED=1). Without a working bubblewrap and that setting, Forma does not run at all
-    (the user's review of 0.10.0, 2026-12-07: a script from a model is not to be trusted)."""
+    (2026-12-07: a script from a model is not to be trusted)."""
     if not jail_works():
         if os.environ.get("FORMA_ALLOW_UNJAILED") == "1":
             return []

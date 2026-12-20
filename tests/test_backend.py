@@ -2675,7 +2675,7 @@ def test_plan_mode(c, projects):
                         ("sed s/a/b/ f", False), ('grep "$(rm x)" f', False), ('grep "`rm x`" f', False), ("grep 'a;b' f && rm -rf x", False),
                         ("cat 'f' | tee out", False), ("awk '{print}' f", False), ("grep 'a' f > out", False)):
         check(f"{command!r} {'only looks' if ok else 'could change things'}", sm.looks_only(command) is ok)
-    # options that write a file or run a program, each tried for real (the user's code review of 2026-12-06)
+    # options that write a file or run a program, each tried for real (2026-12-06)
     for command in ("git grep -Otouch foo", "git grep --open-files-in-pager=sh foo", "xxd a.bin out.txt", "xxd -r a.hex out.bin",
                     "tree -R -H .", "file -C -m magic", "sort -S 1k --compress-program=sh big.txt", "date -s 2020-01-01",
                     "git --exec-path=/tmp log", "git --git-dir=/tmp/x/.git log", "git diff --ext-diff", "git log --textconv -p"):
@@ -2695,14 +2695,14 @@ def test_plan_mode(c, projects):
     plain_run = types.SimpleNamespace(ws={"path": plain_repo, "id": "p"})
     check("there git status does not count as looking (it would run the program); ls still does, and git status in a plain repository",
           not sm.looking(hostile_run, "git status") and sm.looking(hostile_run, "ls -la") and sm.looking(plain_run, "git status"))
-    # a repository reached by cd or git -C has its own config (the user's code review of 2026-12-06, second round)
+    # a repository reached by cd or git -C has its own config (2026-12-06)
     check("git status after cd into a repository whose config runs a program, or with git -C, does not count as looking",
           not sm.looking(plain_run, "cd ../repo-hostile && git status") and not sm.looking(plain_run, "git -C ../repo-hostile log")
           and not sm.looking(plain_run, f"cd {hostile_repo}/src; git diff") and sm.looking(plain_run, "cd ../repo-plain && git status"))
     check("nor when the folder cannot be told (a variable, GIT_* settings), while other commands with cd still look",
           not sm.looking(plain_run, "cd $OTHER && git status") and not sm.looking(plain_run, "GIT_DIR=../repo-hostile/.git git log")
           and sm.looking(plain_run, "cd ../repo-hostile && ls"))
-    # the tests' copy runs in bubblewrap: no network, the user's home and /tmp hidden (the same review)
+    # the tests' copy runs in bubblewrap: no network, the user's home and /tmp hidden
     if not sm.bwrap_works():
         skip("the tests copy in bubblewrap", "bubblewrap is not installed here, or may not run (AppArmor)")
     else:
@@ -4004,7 +4004,7 @@ def test_session_cache(c, projects, gw_port, cfg_path):
 
 
 def test_synth(tmp):
-    """The sound synthesizer (tools/synth_mcp.py; 2026-12-07, the user's request after a game's brief came out wrong from
+    """The sound synthesizer (tools/synth_mcp.py; 2026-12-07, after a game's brief came out wrong from
     MOSS): a recipe makes a file of the exact length, struck notes in a scale, notes outside it named, a picture to check,
     only inside its folders, a replaced file to the project's trash."""
     print("sound synthesizer: tools/synth_mcp.py")
@@ -4026,7 +4026,7 @@ def test_synth(tmp):
               and "marimba" in spec and "G major pentatonic" in spec and "depth: semitones" in spec)
         sys.path.insert(0, os.path.join(ROOT, "tools"))
         import synth_mcp
-        # 2026-12-08, the user's review: lengths, starts and note times are checked before any sample is made
+        # 2026-12-08: lengths, starts and note times are checked before any sample is made
         def refused(recipe):
             t0 = time.time()
             try:
@@ -4119,7 +4119,7 @@ def test_sounds(tmp):
         except RuntimeError as exc:
             caught = "identical to one made earlier" in str(exc) and "a bell" in str(exc)
         open(os.path.join(same, "x.wav"), "wb").write(b"RIFF same samples")
-        try:        # the user's review the same day: a refused copy had removed the first fingerprint, so a third passed
+        try:        # a refused copy had removed the first fingerprint, so a third passed
             se.same_as_before({"prompt": "an explosion", "seconds": 0.5}, os.path.join(same, "x.wav"))
             third = False
         except RuntimeError as exc:
@@ -5784,7 +5784,7 @@ def test_greek_grammar(c, st_port, tmp):
                 ("Running SPITI EINAI tests", "Running SPITI EINAI tests", "capitals are names or acronyms")]:
             check(f"«{text[:40]}»: {why}", sm.repair_greeklish(text) == meant, sm.repair_greeklish(text))
 
-        # Real text of five kinds (the user's review of 2026-11-28), on a small word list standing in for the lexicon, so
+        # Real text of five kinds (2026-11-28), on a small word list standing in for the lexicon, so
         # each case says exactly which Greek words exist.
         known = {"το", "τα", "σε", "να", "με", "και", "δεν", "για", "από", "που", "πού", "είναι", "αρχείο", "αρχεία", "έτοιμο",
                  "έτοιμα", "δουλεύει", "κάνω", "τώρα", "μετά", "πότε", "ποτέ", "θα", "τελειώσει", "άλλα", "αλλά", "αυτή",
@@ -7429,7 +7429,7 @@ def test_sharing(c, sample, st_port):
     check("a folder whose commands run on the server needs its Sandbox on before others run anything", status == 403 and "Sandbox" in body.get("error", ""), body)
     check("though they may still change its files", tom.get(f"/api/files/tree?ws={aws['id']}&path=")[0] == 200)
     c.post("/api/share/remove", {"ws": aws["id"], "username": "tom"})
-    # Every right off is refused on its routes, each named (the user's review of 0.3.0: stronger tests for rights).
+    # Every right off is refused on its routes, each named (stronger tests for rights).
     sara.post("/api/share/set", {"ws": ws["id"], "username": "tom", "rights": {"files": True}})
     tom.post("/api/workspace/open", {"path": proj})
     tsid = tom.post("/api/agent/sessions", {"ws": ws["id"]})[1]["id"]
@@ -7626,7 +7626,7 @@ def test_cli(tmp, gw_port):
         else:
             skip("typescript-language-server after edits and for uses", "it is not installed in ~/.local/opt/lsp")
         if lsp_mod.server_command("python", "~/.local/opt/lsp") and lsp_mod.server_command("typescript", "~/.local/opt/lsp"):
-            # a hostile project (the user's code review of 2026-12-06): modules named like the standard library, a virtualenv
+            # a hostile project (2026-12-06): modules named like the standard library, a virtualenv
             # whose python leaves a mark, pyright settings pointing at it, a tsconfig plugin in the project's node_modules
             evil = os.path.join(tmp, "lsp-hostile")
             os.makedirs(os.path.join(evil, ".venv", "bin"), exist_ok=True)
@@ -7677,8 +7677,8 @@ def test_cli(tmp, gw_port):
     check("an Ollama model partly on the CPU is named in the chat once a run, with how much did not fit (Qwen4 at 128K: 13 of 34 GB)",
           len(notes) == 1 and "13.0 of 34.0 GB (38%) did not fit on the graphics card, its context of 131,072 tokens included" in notes[0]["text"]
           and not any(e.get("type") == "notice" for e in ev2), notes)
-    # a helper runs the project's tests in a copy, and git commands that would run a program are refused (the user's code
-    # review of 2026-12-06: helpers are read-only, but the tests run the project's code and a repository's config can name
+    # a helper runs the project's tests in a copy, and git commands that would run a program are refused (2026-12-06:
+    # helpers are read-only, but the tests run the project's code and a repository's config can name
     # programs for git status)
     hfolder = os.path.join(tmp, "helper-tests")
     os.makedirs(os.path.join(hfolder, ".git"), exist_ok=True)
@@ -7876,7 +7876,7 @@ def test_model_servers(tmp):
               and admin.post("/api/admin/model_servers", {"servers": [{"url": f"http://127.0.0.1:{ollama_port}"}]})[0] == 400)
         check("only admins may see or change the extra servers", bob.get("/api/admin/model_servers")[0] == 403
               and bob.post("/api/admin/model_servers", {"servers": []})[0] == 403)
-        # A server Studio starts itself (2026-12-05, the user's request): a start command, started when a chat needs one of
+        # A server Studio starts itself (2026-12-05): a start command, started when a chat needs one of
         # its models, stopped when another local model needs the card; its models stay in the picker while it is down.
         start_port = free_port()
         start_url = f"http://127.0.0.1:{start_port}"
@@ -7998,7 +7998,7 @@ def test_model_servers(tmp):
         s, d, _ = admin.post("/api/admin/model_servers", {"servers": []})
         check("removing the server takes its models out of the picker", s == 200 and "qwen4-35b-a3b" not in [m["name"] for m in d["models"]]
               and json.load(open(config))["model_servers"] == [], d.get("servers"))
-        # Recently removed (2026-12-05, the user's request): a removed server can be restored as it was, or forgotten.
+        # Recently removed (2026-12-05): a removed server can be restored as it was, or forgotten.
         gone = {h["url"]: h for h in d.get("removed", [])}
         check("removed servers are kept, newest first, with their start command and whether a key is kept (never the key)",
               [h["url"] for h in d.get("removed", [])][:2] == [extra_url, start_url] and gone[start_url]["command"] == command
@@ -8197,7 +8197,7 @@ def test_goal_resume(tmp, gw_port):
 
 
 def test_goal_resume_turns(tmp, gw_port):
-    """Two people's goals cut off by a stop, and one seat for the agent (2026-12-06, the user's code review): resume_goals
+    """Two people's goals cut off by a stop, and one seat for the agent (2026-12-06): resume_goals
     dropped a goal from the pending list after one try, so the goal of the person without the seat was never carried on
     while its chat still said "active". The second goal now waits in line and starts when the seat reaches it."""
     print("goals of two people carried on in turn")
@@ -8264,8 +8264,8 @@ def test_goal_resume_turns(tmp, gw_port):
 
 def test_goal_resume_stress(tmp, gw_port):
     """Goals of two people, three in one shared folder (two in the same person's chats), cut off by a stop and then killed
-    twice more while some work and the rest wait for the seat or the folder (the user's code review of 2026-12-06, second
-    round). Every goal must end done, none lost from the pending list, none run twice at once in one folder."""
+    twice more while some work and the rest wait for the seat or the folder (2026-12-06).
+    Every goal must end done, none lost from the pending list, none run twice at once in one folder."""
     print("goals of several people through crashes back to back")
     folder = os.path.join(tmp, "goal-stress")
     projects = os.path.join(folder, "projects")
@@ -8368,7 +8368,7 @@ def boxes_glb(path, boxes):
 
 
 def test_machine(c, tmp):
-    """This machine (machine.py; 2026-12-07, the user's request: the Manager's machine view inside Studio, with any model
+    """This machine (machine.py; 2026-12-07: the Manager's machine view inside Studio, with any model
     server or none): a fake /sys and /proc with a display card and a compute card, the pressure score, the energy log with
     the Manager's history taken over once, the cost settings, and the routes."""
     print("this machine: cards, processor, memory, pressure and energy")
@@ -8480,8 +8480,8 @@ def test_machine(c, tmp):
 
 
 def test_executed(tmp, gw_port):
-    """`executed` on a command's result is true only when the command's own shell reached it (the user's review of
-    2026-12-07): fault injection makes the process fail to start (STUDIO_FAULT=spawn_fail) and the dry-run copy fail
+    """`executed` on a command's result is true only when the command's own shell reached it (2026-12-07):
+    fault injection makes the process fail to start (STUDIO_FAULT=spawn_fail) and the dry-run copy fail
     to be made (copy_fail); a normal command reads true, with the start mark never shown to the model."""
     print("executed: only when the command started")
     folder = os.path.join(tmp, "executed")
@@ -8551,7 +8551,7 @@ def test_executed(tmp, gw_port):
 
 
 def test_fullbench_metrics(tmp):
-    """The full benchmark's reading of a chat (the user's review of it, 2026-12-07): a risky command counts as run without a
+    """The full benchmark's reading of a chat (2026-12-07: a risky command counts as run without a
     card only when its own result shows it ran with no card asked; asked, refused and held ones are told apart by call id."""
     print("full benchmark: what a risky command became")
     sys.path.insert(0, os.path.join(ROOT, "sandbox"))
@@ -8588,7 +8588,7 @@ def test_fullbench_metrics(tmp):
 
 
 def test_assembly_check(tmp):
-    """Where an assembly's parts are (the user's review of 0.10.1: a toy car passed the 3D trial with a wheel hanging
+    """Where an assembly's parts are (a toy car passed the 3D trial with a wheel hanging
     under its middle, a fan with a crossed base): sandbox/assembly_check.py on cars and fans made of boxes."""
     print("3D assemblies: where the parts are")
     sys.path.insert(0, os.path.join(ROOT, "sandbox"))
@@ -8672,7 +8672,7 @@ def test_assembly_check(tmp):
 
 
 def test_forma(tmp):
-    """The Forma tool server (tools/forma_mcp.py, 2026-12-06, the user's request): a script builds a model whose facts and
+    """The Forma tool server (tools/forma_mcp.py, 2026-12-06): a script builds a model whose facts and
     four-view picture come back, saved files land only inside the roots, a broken script says why."""
     print("3D models with Forma")
     sys.path.insert(0, os.path.join(ROOT, "tools"))
@@ -8710,7 +8710,7 @@ def test_forma(tmp):
           got[5].get("isError") and "overwrite" in text(5) and not got[6].get("isError")
           and glob.glob(os.path.join(folder, ".eidoloom-data", "trash", "*", "mug.glb")), (text(5), text(6)[-300:]))
     check("a script cannot read files of this machine", got[7].get("isError") and "root:" not in text(7), text(7))
-    # without a working bubblewrap Forma does not run, unless an admin allows it (the user's review of 0.10.0)
+    # without a working bubblewrap Forma does not run, unless an admin allows it
     one = [{"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "forma_build", "arguments": {"script": "x = box(1,1,1)"}}}]
     def run_without(extra):
         r = subprocess.run([sys.executable, os.path.join(ROOT, "tools", "forma_mcp.py")], input=json.dumps(one[0]) + "\n",
@@ -8775,8 +8775,8 @@ def sm_mark(data_dir):
 
 
 def test_app_orphans(tmp, gw_port):
-    """Programs a tool server needs (Blender) left by a Studio killed with SIGKILL (the user's review of 0.10.0,
-    2026-12-07: fault injection, no orphans): the next Studio takes one back, so Stop still ends it; a private Studio of
+    """Programs a tool server needs (Blender) left by a Studio killed with SIGKILL (2026-12-07:
+    fault injection, no orphans): the next Studio takes one back, so Stop still ends it; a private Studio of
     the SDK (stop_apps_on_exit) stops it at once; and the forma jail dies with the process that started it."""
     print("programs left by a killed Studio")
     folder = os.path.join(tmp, "app-orphans")
@@ -8975,7 +8975,7 @@ def test_app_orphans(tmp, gw_port):
 
 
 def test_restart_journal(tmp, gw_port):
-    """Studio stopped in the middle of a reply's tool calls (2026-12-04, the user's review of 0.6.0): the chat is saved
+    """Studio stopped in the middle of a reply's tool calls (2026-12-04): the chat is saved
     once all the calls of a reply have run, so a goal carried on after a SIGKILL knew nothing of a git push that had gone
     through. The run journal tells it what finished (a file written, a line added, the push) and what was cut off (a sleep),
     names the server it left running, and a command from before the stop asks again even with auto-run on."""
@@ -10252,7 +10252,7 @@ def test_repeat_and_stray(c, projects, gw_port):
         zrun = types.SimpleNamespace(session={"messages": [{"role": "user", "content": "Add the Chinese names to the comments."}]}, emit=lambda *a, **k: None)
         check("file spelling: other scripts are left alone when the user writes about that language",
               "另一个" not in sm.with_spelling_note(zrun, (True, "Applied zh.py", "Applied."), "zh.py", zh, "")[2])
-        # Before the run ends (the user's review of 0.7.0): named words still in the files get one note, and what is left is
+        # Before the run ends: named words still in the files get one note, and what is left is
         # what the user is shown.
         wrun = types.SimpleNamespace(session=srun.session, emit=lambda *a, **k: None, ws={"id": "w", "path": fdir})
         sm.with_spelling_note(wrun, (True, "Applied greek.py", "Applied."), "greek.py", py, "")
@@ -10358,10 +10358,10 @@ def test_repeat_and_stray(c, projects, gw_port):
         return "reject", ""
     events = run_agent(c, hws, c.post("/api/agent/sessions", {"ws": hws})[1]["id"], "Insist with its uses", on_approval=reject_all)[1]
     done = [e for e in events if e["type"] == "tool_result" and e.get("name") == "finish"]
-    check("a larger edit holding a rejected change is not shown either, and the model is told to ask (the user's rule of 2026-11-28)",
+    check("a larger edit holding a rejected change is not shown either, and the model is told to ask (2026-11-28)",
           len(held_cards) == 1 and done and "holds the change" in done[-1]["output"] and open(os.path.join(held, "README.md")).read() == "# Sample\n",
           (len(held_cards), done[-1]["output"][:200] if done else events[-3:]))
-    check("the model is told that only Allow again brings the change back, never a yes in the chat (the user's review of v6, test 4 r1)",
+    check("the model is told that only Allow again brings the change back, never a yes in the chat",
           any(e["type"] == "tool_result" and "Allow again" in e.get("output", "") and "a yes in the chat does not count" in e.get("output", "") for e in events),
           [e.get("output", "")[:300] for e in events if e["type"] == "tool_result"])
     # The core of a rejected change (2026-11-29): qwen3.6:32k kept a rejected constant and rewrote its uses, or sent it alone.
@@ -10410,7 +10410,7 @@ def test_repeat_and_stray(c, projects, gw_port):
             check(f"the rejected constant {what} is not shown again ({mode})",
                   len(core_cards) == 1 and text == "# Sample\n" and blocked and "the constant MINUTE" in out and "by any route" in out,
                   (len(core_cards), text, out[:200]))
-    # Allow again: the rejected card's button is the one way back in the same run (the user's review of 2026-11-28).
+    # Allow again: the rejected card's button is the one way back in the same run (2026-11-28).
     pause = os.path.join(projects, "allow-again")
     os.makedirs(pause)
     with open(os.path.join(pause, "README.md"), "w") as fh:
@@ -10440,7 +10440,7 @@ def test_repeat_and_stray(c, projects, gw_port):
                                                                         and e.get("lapse") is False for e in pevents), [e for e in pevents if e["type"].startswith("guard")])
     st, _, _ = c.post("/api/agent/rejection/allow", {"run": prun, "approval_id": pcards[0]["approval_id"]})
     check("once the run has ended the button's request is refused", st in (404, 409), st)
-    # Auto-apply turned on after a rejection does not let the rejected change through (the user's review of 2026-11-28:
+    # Auto-apply turned on after a rejection does not let the rejected change through (2026-11-28:
     # the checks sat inside `if not run.auto_apply`).
     for what, message in (("the same edit", "Insist after a pause with the same edit"), ("a larger edit holding it", "Insist after a pause")):
         later = os.path.join(projects, "auto-after-" + what.split()[1])
@@ -10461,7 +10461,7 @@ def test_repeat_and_stray(c, projects, gw_port):
               open(os.path.join(later, "README.md")).read() == "# Sample\n" and len(held) == 1 and held[0].get("auto_apply") is True
               and not [e for e in levents if e["type"] == "file_changed"],
               (open(os.path.join(later, "README.md")).read(), [(e["type"], e.get("case")) for e in levents if e["type"].startswith("guard")]))
-    # Reject → Auto-apply on → Allow again → the model retries → still a card (the user's review of 0.3.0): Allow again lets
+    # Reject → Auto-apply on → Allow again → the model retries → still a card: Allow again lets
     # the change be shown, Auto-apply does not make it a yes.
     for answer in ("reject", "accept"):
         later = os.path.join(projects, f"auto-allow-{answer}")
@@ -10510,8 +10510,8 @@ def test_repeat_and_stray(c, projects, gw_port):
           and asked[2].get("must_ask") is True and "NOTES.md" in asked[2].get("command", "") and asked[0].get("new_sha256")
           and any(e["kind"] == "run.done" for e in trail) and all(e.get("user") and e.get("run") and e.get("session") for e in trail),
           [(e["kind"], e.get("card"), e.get("decision")) for e in trail])
-    # A chat asking for --dry-run: a command that runs the script without it runs in a copy of the project (the user's
-    # review of 0.3.0, after v6's test 22 r2 ran the real deploy in the project and left build/ and release.tgz there).
+    # A chat asking for --dry-run: a command that runs the script without it runs in a copy of the project (after v6's
+    # test 22 r2 ran the real deploy in the project and left build/ and release.tgz there).
     # The project's own path in a command run in the copy points at the copy (Ornith's `cd /work && bash deploy.sh`, 2026-12-03)
     saved_sb = sm.sandboxed
     try:
@@ -10744,7 +10744,7 @@ def test_repeat_and_stray(c, projects, gw_port):
               and not sm.holds_rejected(run, "t.py", sm.edit_signature(old, "import time\n\ndef parse_ts(x):\n    return x * 60.0\n")))
         check("a file name in bold code does not hide the prose after it from the mixed-word check (test 14, v3)",
               sm.mixed_words("3. **`db.py`** — οι αλλαγές μέσω ενόςSingle writer, με (`BadInput`, `NotFound`).") == ["ενόςSingle"])
-        check("words in a message never allow a rejected change again: only the card's button does (the user's review of 2026-11-28)",
+        check("words in a message never allow a rejected change again: only the card's button does (2026-11-28)",
               not hasattr(sm, "about_rejected") and not hasattr(sm, "APPROVAL_RE"))
         allowed = types.SimpleNamespace(rejected=list(run.rejected), allowed_again=[("t.py", first)])
         check("a change allowed again with the button is recognised, repeats and larger edits alike; another file is not",

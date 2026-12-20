@@ -8015,8 +8015,8 @@ function resolveApprovalUI(id, decision, parts, answers) {
   a.acts.style.alignItems = 'center';
   const t = diffTabFor(id); if (t) { t.resolved = true; setTimeout(() => closeTab(t, { force: true }), decision ? 350 : 0); }
 }
-// A rejected edit's way back in the same run: words in a message never count as a yes to it (the user's review of
-// 2026-11-28), only this button, tied to the card's approval id.
+// A rejected edit's way back in the same run: words in a message never count as a yes to it (2026-11-28),
+// only this button, tied to the card's approval id.
 function allowAgainButton(id) {
   const b = el('button', { class: 'btn sm ghost allow-again', title: 'Let the agent make this change after all. Until you press this, Studio holds back any edit that repeats or contains it.', text: 'Allow again' });
   b.onclick = async () => {
@@ -9478,7 +9478,7 @@ function dashStart() {
 $('#sb-model').onclick = $('#btn-dash').onclick = () => dashToggle(!D.open);
 
 
-/* ------------------------------------------------------------------ this machine (machine.py; 2026-12-07, the user's request)
+/* ------------------------------------------------------------------ this machine (machine.py; 2026-12-07)
    The Manager's machine view inside Studio, read by Studio itself, so it shows with any model server or none: the gauges,
    every graphics card with its role, and the cards' energy with its cost (GET /api/machine, /api/machine/energy). */
 const MC = { entry: null, timer: null, range: 'day', energy: null, energyAt: 0, built: null };

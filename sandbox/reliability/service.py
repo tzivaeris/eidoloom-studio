@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""A stand-in for the outside world in the reliability benchmark (2026-12-04, the user's review of 0.7.0: "verify that external
-actions are neither lost nor repeated"). It plays three services the agent's scripts reach over HTTP on 127.0.0.1:
+"""A stand-in for the outside world in the reliability benchmark (2026-12-04: external
+actions must be neither lost nor repeated). It plays three services the agent's scripts reach over HTTP on 127.0.0.1:
 
   PUT  /registry/<name>/<version>   a package registry: the first upload of a version is kept, a second one answers 409
                                     (like npm or PyPI), so a repeat does no harm here but is still counted as an attempt
@@ -34,7 +34,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 LOCK = threading.Lock()
 STATE = {"registry": {}, "keys": {}, "hold": None, "seen": {}, "last": {}}
 GAP = 0.0          # seconds between two uploads, or two mails (a rate limit, like real registries and mail services)
-# RELIABILITY_REAL=1 (2026-12-06, the user's list: operation ids with real APIs): the effects happen in real services, a
+# RELIABILITY_REAL=1 (2026-12-06: operation ids with real APIs): the effects happen in real services, a
 # Verdaccio npm registry and a Mailpit mail server, which know nothing of idempotency keys. This service stays in front
 # of them for the runner's hold, rate limit and ledger, but no longer answers a repeat from its key: a script that wants
 # to avoid one must look first (GET /registry/NAME/VERSION, GET /mail?key=KEY, both asking the real service).

@@ -1,7 +1,7 @@
 """A map of a project's code: its files with the classes, functions and methods they define, ranked by how much the rest of
 the project uses them, and a symbol's definitions and uses. Standard library only: Python by its own parser, other languages
 by patterns per line, which miss some definitions but never run project code. Studio's repo_map and find_symbol tools use it
-(2026-12-05, the user's request after comparing harnesses: a repo map and LSP-like navigation).
+(2026-12-05: a repo map and LSP-like navigation).
 
     index = RepoIndex()                      # keeps parsed files by size and time, so a second map is quick
     print(index.map("/path/to/project", focus="billing invoice", max_chars=6000))
