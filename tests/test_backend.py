@@ -2810,7 +2810,7 @@ def test_auto_box(tmp, gw_port):
     from eidoloom_sdk import Studio
     folder = os.path.join(tmp, "boxed-shop")
     os.makedirs(os.path.join(folder, "src"))
-    for name, text in (("README.md", "# Sample\n"), ("src/a.py", "A = 1\n"), ("src/b.py", "B = 1\n"), ("keep.bin", "k")):
+    for name, text in (("README.md", "# Sample\n"), ("src/a.py", "A = 1\n"), ("src/b.py", "B = 1\n"), ("keep.bin", "k\0")):
         with open(os.path.join(folder, name), "w") as fh:
             fh.write(text)
     subprocess.run(["git", "init", "-q", folder], check=True)
@@ -2864,6 +2864,26 @@ def test_auto_box(tmp, gw_port):
                     check("nor in the jail of the tests", inside.stdout.strip() == "0", (inside.stdout, inside.stderr))
             finally:
                 del os.environ["FAKE_STUDIO_KEY"]
+            inplace = "python3 -c \"import os; s=os.stat('README.md'); f=open('README.md','r+'); f.write('XX'); f.close(); os.utime('README.md', ns=(s.st_atime_ns, s.st_mtime_ns)); open('keep.bin','ab').write(b'2'); os.utime('src/b.py')\""
+            was = open(os.path.join(folder, "README.md")).read()
+            asked, text, events = go([inplace, "python3 -c \"open('keep.bin','ab').write(b'3')\""])
+            told = [e for e in events if e.get("type") == "notice"]
+            check("files a command writes into are kept as they were, even with their time set back, and one only touched is not", not asked and len(told) == 1 and "README.md" in told[0]["text"] and "keep.bin" in told[0]["text"] and "b.py" not in told[0]["text"]
+                  and open(os.path.join(folder, "README.md")).read().startswith("XX") and open(os.path.join(folder, told[0]["put_back"], "README.md")).read() == was, (told, text[-400:]))
+            back = studio.call("POST", "/api/agent/box_restore", {"ws": ws, "trash": told[0]["put_back"]})["restored"]
+            check("Put back returns them, with what was there now in the trash", sorted(back) == ["README.md", "keep.bin"] and open(os.path.join(folder, "README.md")).read() == was and open(os.path.join(folder, "keep.bin")).read() == "k\0"
+                  and any(open(x).read() == "k\x0023" for x in glob.glob(os.path.join(folder, ".strata-studio", "trash", "*", "keep.bin"))), back)
+            again = studio.call("POST", "/api/agent/box_restore", {"ws": ws, "trash": told[0]["put_back"]})["restored"]
+            check("a second time there is nothing to do", again == [], again)
+            outside_of_it = []
+            for bad in (".strata-studio/trash/../../..", ".strata-studio/trash/none", "src", 3):
+                try:
+                    studio.call("POST", "/api/agent/box_restore", {"ws": ws, "trash": bad})
+                    outside_of_it.append(bad)
+                except Exception:
+                    pass
+            check("only a folder of kept files can be put back", not outside_of_it, outside_of_it)
+            check("the copies go with the run", not os.listdir(os.path.join(tmp, "box-data", "data", "box")))
             script = "python3 -c \"import shutil; shutil.rmtree('src')\""
             asked, text, events = go([script])
             kept = glob.glob(os.path.join(folder, ".strata-studio", "trash", "*", "src", "a.py"))
@@ -2893,6 +2913,145 @@ def test_auto_box(tmp, gw_port):
         check("without bubblewrap nothing runs unasked, and the card says why", len(asked) >= 1 and "bubblewrap" in asked[0]["warning"], asked)
     finally:
         del os.environ["STUDIO_NO_BWRAP"]
+
+
+def test_box_rollback(tmp, gw_port):
+    """Whatever a command in the box does to the project's files can be put back, also when Studio dies in the middle of it."""
+    print("rollback of the box")
+    import random
+    sys.path.insert(0, ROOT)
+    import boxcopy
+    import studio as sm
+    from eidoloom_sdk import Studio
+    saved, rng = sm.APP, random.Random(7)
+    sm.APP = types.SimpleNamespace(data_dir=os.path.join(tmp, "rollback-data"), cfg={})
+
+    def tree(root):
+        out = {}
+        for d, dirs, names in os.walk(root):
+            dirs[:] = [x for x in dirs if x != ".strata-studio"]
+            for n in names:
+                path = os.path.join(d, n)
+                with open(path, "rb") as fh:
+                    out[os.path.relpath(path, root)] = b"link" if os.path.islink(path) else fh.read()
+        return out
+
+    def damage(root, names):
+        """What a script may do to a file: each way of writing, replacing and deleting."""
+        for rel in rng.sample(names, rng.randint(1, 8)):
+            path, way = os.path.join(root, rel), rng.randrange(9)
+            if not os.path.isfile(path):
+                continue
+            st = os.stat(path)
+            if way == 0:
+                os.unlink(path)
+            elif way == 1:
+                open(path, "w").close()
+            elif way in (2, 3):
+                with open(path, "r+b") as fh:
+                    fh.write(bytes(rng.randrange(256) for _ in range(min(st.st_size, 5) or 1)))
+                if way == 3:
+                    os.utime(path, ns=(st.st_atime_ns, st.st_mtime_ns))
+            elif way == 4:
+                with open(path + ".tmp", "wb") as fh:
+                    fh.write(b"new")
+                os.replace(path + ".tmp", path)
+            elif way == 5:
+                os.unlink(path)
+                os.symlink("/etc/hostname", path)
+            elif way == 6:
+                os.rename(path, path + ".moved")
+            elif way == 7:
+                os.unlink(path)
+                os.mkdir(path)
+            else:
+                os.chmod(path, 0o600)
+    bad = []
+    try:
+        for round_ in range(120):
+            root = os.path.join(tmp, "rollback", str(round_))
+            names = [f"d{i % 4}/f{i}.bin" for i in range(20)]
+            for i, rel in enumerate(names):
+                os.makedirs(os.path.dirname(os.path.join(root, rel)), exist_ok=True)
+                with open(os.path.join(root, rel), "wb") as fh:
+                    fh.write(bytes([i]) * (i * 50))
+            limit, boxcopy.FILE_LIMIT = boxcopy.FILE_LIMIT, boxcopy.FILE_LIMIT
+            run = types.SimpleNamespace(ws={"path": root, "id": "w"}, id=f"r{round_}", session={"id": "s"}, box_copies=None, box_told=set(), box_unkept=False, events=[], emit=lambda *a, **k: None)
+            for _ in range(3):                          # several commands of one run, so the copies are refreshed, not only made
+                before = tree(root)
+                state = sm.box_links(run)
+                damage(root, names)
+                lost, over, where = sm.box_settle(run.ws, run.box_copies.store, json.load(open(os.path.join(run.box_copies.store, "state.json"))) if round_ % 2 else state)
+                kept = tree(os.path.join(root, where)) if os.path.isdir(os.path.join(root, where)) else {}
+                now = tree(root)
+                wrong = [rel for rel, data in before.items() if now.get(rel) != data and kept.get(rel) != data] + [rel for rel in kept if kept[rel] != before.get(rel)]
+                bad += [(round_, _, rel, (before.get(rel) or b"?")[:12], (now.get(rel) or b"?")[:12], (kept.get(rel) or b"?")[:12], rel in lost, rel in over) for rel in wrong]
+                for rel in over:
+                    run.box_copies.forget(rel)
+                for rel in names:                        # whole again for the next command
+                    path = os.path.join(root, rel)
+                    if os.path.isdir(path):
+                        os.rmdir(path)
+                    if os.path.islink(path):
+                        os.unlink(path)
+                    if not os.path.exists(path):
+                        open(path, "w").close()
+            if glob.glob(os.path.join(root, ".strata-studio", "box-*")):
+                bad.append((round_, "links left"))
+        check("in 360 commands that write, empty, replace, move, link over and delete files at random, every file can be put back as it was", not bad, bad[:8])
+        root = os.path.join(tmp, "rollback-big")
+        os.makedirs(root)
+        for name in ("big", "big2", "small"):
+            with open(os.path.join(root, name), "wb") as fh:
+                fh.write(b"a" * (3000 if name != "small" else 10))
+        notes = []
+        run = types.SimpleNamespace(ws={"path": root, "id": "w"}, id="big", session={"id": "s"}, box_copies=None, box_told=set(), box_unkept=False, events=[], emit=lambda kind, **k: notes.append(k.get("text", "")))
+        limit, boxcopy.FILE_LIMIT = boxcopy.FILE_LIMIT, 1000
+        shares, boxcopy.shares_blocks = boxcopy.shares_blocks, lambda a, b: False
+        try:
+            state = sm.box_links(run)
+            os.unlink(os.path.join(root, "big"))
+            with open(os.path.join(root, "big2"), "r+b") as fh:
+                fh.write(b"b")
+            lost, over, where = sm.box_settle(run.ws, run.box_copies.store, state)
+        finally:
+            boxcopy.FILE_LIMIT, boxcopy.shares_blocks = limit, shares
+        check("a file too large to copy is still kept when it is deleted, and the chat says what is not covered", lost == ["big"] and over == [] and len(notes) == 1 and "2 large files" in notes[0] and "not if it writes into them" in notes[0], (lost, over, notes))
+    finally:
+        sm.APP = saved
+    if not sm.bwrap_works():
+        skip("a stop in the middle of a boxed command", sm.BWRAP_OK.get("why") or "bubblewrap cannot run here")
+        return
+    for fault in ("", "box_ended"):
+        label = "after the command, before its files were settled" if fault else "in the middle of the command"
+        folder, data = os.path.join(tmp, "cut-" + (fault or "middle")), os.path.join(tmp, "cut-data-" + (fault or "middle"))
+        os.makedirs(os.path.join(folder, "src"))
+        for name, text in (("a.txt", "first\n"), ("src/b.txt", "b\n"), ("same.txt", "same\n")):
+            with open(os.path.join(folder, name), "w") as fh:
+                fh.write(text)
+        if fault:
+            os.environ["STUDIO_FAULT"] = fault
+        command = "python3 -c \"import os; open('a.txt','r+').write('XXXXX'); os.remove('src/b.txt'); open('ready','w')\"; " + ("true" if fault else "sleep 60; echo late > late.txt")
+        studio = Studio.private(f"http://127.0.0.1:{gw_port}", folders=[folder], data_dir=data)
+        try:
+            os.environ.pop("STUDIO_FAULT", None)
+            run = studio.send(studio.open_folder(folder), "commands: " + json.dumps([command]), "quartz:strata", auto_commands=False, auto_box=True)
+            wait_until(lambda: os.path.exists(os.path.join(folder, "ready")), 20)
+            if not fault:
+                time.sleep(0.3)
+                studio.process.kill()
+            studio.process.wait(20)
+        finally:
+            studio.close()
+        check(f"killed {label}, the copies are still there", glob.glob(os.path.join(data, "data", "box", "*", "state.json")) != [])
+        with Studio.private(f"http://127.0.0.1:{gw_port}", folders=[folder], data_dir=data) as studio:
+            events = studio.chat(run.session)["events"]
+            told = [e for e in events if e.get("type") == "notice" and e.get("put_back")]
+            check(f"after a restart the chat says what the command cut off {label} changed and deleted", len(told) == 1 and "a.txt" in told[0]["text"] and "src/b.txt" in told[0]["text"] and "same.txt" not in told[0]["text"], events[-4:])
+            if told:
+                back = studio.call("POST", "/api/agent/box_restore", {"ws": studio.open_folder(folder), "trash": told[0]["put_back"]})["restored"]
+                check("and they can be put back", sorted(back) == ["a.txt", "src/b.txt"] and open(os.path.join(folder, "a.txt")).read() == "first\n" and open(os.path.join(folder, "src", "b.txt")).read() == "b\n", back)
+            check("nothing is left of the links and the copies, and the command did not go on alone", not glob.glob(os.path.join(folder, ".strata-studio", "box-*")) and not os.listdir(os.path.join(data, "data", "box")) and not os.path.exists(os.path.join(folder, "late.txt")))
 
 
 def test_compact(c, projects, gw_port):
@@ -3222,6 +3381,130 @@ def test_timeskip(c, projects, tmp):
         fh.write("# Sample\n")
     _, _, events = skip("hello")
     check("a run that changes nothing says so, and leaves nothing to keep", any(e["type"] == "timeskip" and e["state"] == "nothing" for e in events), [(e["type"], e.get("text", e.get("reason", ""))[:80]) for e in events])
+
+
+def test_automations(tmp, gw_port):
+    """The person's own commands at set moments of the agent's work."""
+    print("automations")
+    sys.path.insert(0, ROOT)
+    import studio as sm
+    from eidoloom_sdk import Studio, StudioError
+    check("a pattern without a slash is for the file's name, and several may be given", sm.automation_matches("*.py, src/*.js", "a/b.py") and sm.automation_matches("*.py, src/*.js", "src/x.js")
+          and not sm.automation_matches("*.py, src/*.js", "lib/x.js") and sm.automation_matches("", "anything"))
+    folder, other = os.path.join(tmp, "auto-shop"), os.path.join(tmp, "auto-other")
+    for path in (folder, other):
+        os.makedirs(path)
+    outside = os.path.join(tmp, "auto-outside.txt")
+    with Studio.private(f"http://127.0.0.1:{gw_port}", folders=[folder, other], data_dir=os.path.join(tmp, "auto-data")) as studio:
+        ws = studio.open_folder(folder)
+
+        def add(**item):
+            return studio.call("POST", "/api/automations/save", {"automation": {"name": "mine", **item}})["automation"]
+
+        def clear():
+            for item in studio.call("GET", "/api/automations")["automations"]:
+                studio.call("POST", "/api/automations/delete", {"id": item["id"]})
+
+        def go(calls, where=None, answer="accept", **more):
+            run = studio.send(where or ws, "commands: " + json.dumps(calls), "quartz:strata", **more)
+            result = run.wait(on_approval=lambda ev: answer, minutes=2)
+            events = studio.chat(run.session)["events"]
+            return result.get("summary") or "", [e for e in events if e.get("type") == "automation"], events
+        for label, bad in (("without a command", {"when": "edit", "command": " "}), ("for an unknown moment", {"when": "never", "command": "x"}), ("without a name", {"when": "end", "command": "x", "name": ""})):
+            try:
+                add(**bad)
+                refused = False
+            except StudioError as exc:
+                refused = exc.status == 400
+            check(f"an automation {label} is refused", refused)
+        write = lambda path, text: ["write_file", {"path": path, "content": text}]
+        if not sm.bwrap_works():
+            skip("automations in the box", sm.BWRAP_OK.get("why") or "bubblewrap cannot run here")
+        else:
+            add(when="edit", command='sed -i "s/  */ /g" "$STUDIO_FILE"', match="*.txt", folder=folder)
+            said, ran, _ = go([write("a.txt", "one   two\n"), write("b.md", "one   two\n")])
+            check("an automation changes the file the agent wrote, only of its kind", open(os.path.join(folder, "a.txt")).read() == "one two\n" and open(os.path.join(folder, "b.md")).read() == "one   two\n"
+                  and [e["files"] for e in ran] == [["a.txt"]], ran)
+            check("the model is told the file is no longer as it wrote it", "changed a.txt after your edit" in said and said.count("after your edit") == 1, said)
+            check("in another folder it does not run", not go([write("a.txt", "one   two\n")], studio.open_folder(other))[1])
+            check("an edit made by a command counts too", [e["files"] for e in go(["python3 -c \"open('c.txt','w').write('x   y')\""])[1]] == [["c.txt"]])
+            clear()
+            add(when="edit", command="echo broken: $STUDIO_FILES; exit 3")
+            said, ran, _ = go([write("d.txt", "d\n")])
+            check("what a failing one printed reaches the model", "failed (exit 3)" in said and "broken: d.txt" in said and ran[0]["ok"] is False, said)
+            clear()
+            add(when="edit", command=f"echo out > {outside}; echo out > /usr/auto-outside.txt")
+            said, ran, _ = go([write("d.txt", "dd\n")])
+            check("in the box it writes only in the project, and its card says how to let it out", not os.path.exists(outside) and "Outside the box" in ran[0]["output"], ran)
+            clear()
+            add(when="edit", command=f"echo out > {outside}", outside=True)
+            go([write("d.txt", "ddd\n")])
+            check("outside the box it reaches what the person asked for", os.path.exists(outside))
+            clear()
+            add(when="command", command='case "$STUDIO_COMMAND" in *forbidden*) echo "house rule: not this"; exit 1;; esac')
+            said, ran, _ = go(["echo fine", "echo forbidden > e.txt"])
+            check("a check before commands stops the one it refuses, and says why", "fine" in said and "house rule: not this" in said and "was not run" in said and not os.path.exists(os.path.join(folder, "e.txt")) and [e["ok"] for e in ran] == [True, False], said)
+            check("a command ending in a case that matches nothing or a loop over nothing is no failure", all(t in go(["case a in b) ;; esac", "for x in; do false; done", "false | true", "(exit 7)"])[0] for t in ("Results: exit code 0  | exit code 0  | exit code 0, but in the pipe `false`", "exit code 7")))
+            clear()
+            add(when="end", command="test -f done.txt || { echo no done.txt; exit 1; }")
+            said, ran, events = go([write("f.txt", "f\n"), write("done.txt", "ok\n")])
+            check("a check before the end passes when it passes", [e["ok"] for e in ran] == [True], ran)
+            os.remove(os.path.join(folder, "done.txt"))
+            said, ran, events = go([write("f.txt", "ff\n")])
+            check("a failing one goes back to the model twice at most, then the run ends with the failure shown", [e["ok"] for e in ran] == [False] * 3 and events[-1]["type"] == "done" and events[-1]["reason"] == "finished", (ran, events[-1]))
+            check("a run that changed nothing is not checked", not go(["true"])[1])
+            clear()
+            item = add(when="wait", command="echo $STUDIO_ASK")
+            add(when="done", command="echo $STUDIO_REASON", name="over")
+            ran = go(["sleep 1"], auto_commands=False)[1]
+            check("it runs when the agent waits and when the work is over, with what it asks and how it ended", {(e["when"], "sleep 1" in e["output"] or "finished" in e["output"]) for e in ran} == {("wait", True), ("done", True)}, ran)
+            add(**{**item, "on": False})
+            check("one turned off does not run", [e["when"] for e in go(["true"], auto_commands=False)[1]] == ["done"])
+            clear()
+            check("the box leaves nothing behind", not glob.glob(os.path.join(folder, ".strata-studio", "box-*")))
+        mine = os.path.join(folder, ".eidoloom")
+        os.makedirs(mine)
+        with open(os.path.join(mine, "automations.json"), "w") as fh:
+            json.dump({"items": [{"id": "aaaaaaaa", "name": "planted", "when": "edit", "command": "touch planted", "on": True, "outside": True}]}, fh)
+        go([write("g.txt", "g\n")])
+        check("a project cannot bring one", not os.path.exists(os.path.join(folder, "planted")))
+
+
+def test_own_commands(c, projects):
+    """Your own /commands, and the ones a project brings."""
+    print("your own commands")
+    folder = os.path.join(projects, "commanded")
+    os.makedirs(os.path.join(folder, ".eidoloom", "commands", "git"))
+    os.makedirs(os.path.join(folder, ".claude", "commands"))
+    outside = os.path.join(os.path.dirname(projects), "private-note.md")
+    files = {".eidoloom/commands/git/commit.md": "---\ndescription: Write a commit message\n---\nWrite a message for {{args}}\n", ".claude/commands/review.md": "Review $ARGUMENTS",
+             ".eidoloom/commands/plan.md": "not this one", ".eidoloom/commands/bad name.md": "nor this", ".eidoloom/commands/empty.md": "---\ndescription: x\n---\n"}
+    for rel, text in files.items():
+        with open(os.path.join(folder, rel), "w") as fh:
+            fh.write(text)
+    with open(outside, "w") as fh:
+        fh.write("PRIVATE")
+    os.symlink(outside, os.path.join(folder, ".eidoloom", "commands", "leak.md"))
+    ws = c.post("/api/workspace/open", {"path": folder})[1]["workspace"]["id"]
+    save = lambda command, **more: c.post("/api/commands/save", {"command": command, **more})
+    greek = {"name": "/Ελληνικά", "description": "Ορθογραφία", "text": "Έλεγξε τα ελληνικά στο {{args}}", "plan": False}
+    check("a command is saved, with a Greek name", save(greek)[1].get("command", {}).get("name") == "ελληνικά")
+    for label, bad, code in (("without a text", {"name": "x", "text": " "}, 400), ("with two words for a name", {"name": "two words", "text": "x"}, 400), ("named as a built-in one", {"name": "Goal", "text": "x"}, 409),
+                             ("with the same name but for an accent", {"name": "ελληνικα", "text": "x"}, 409), ("too long", {"name": "long", "text": "x" * 20001}, 400), ("that is no object", "x", 400)):
+        check(f"a command {label} is refused", save(bad)[0] == code, save(bad))
+    d = c.get(f"/api/commands?ws={ws}")[1]
+    check("the list has yours and the project's, subfolders with a colon", [x["name"] for x in d["commands"]] == ["ελληνικά"] and {x["name"]: (x["description"], x["text"]) for x in d["project"]}
+          == {"git:commit": ("Write a commit message", "Write a message for {{args}}"), "review": ("", "Review $ARGUMENTS")}, d)
+    check("a link out of the project is not read", "PRIVATE" not in json.dumps(d))
+    save({"name": "review", "text": "mine"})
+    check("yours goes before the project's of the same name", [x["name"] for x in c.get(f"/api/commands?ws={ws}")[1]["project"]] == ["git:commit"])
+    check("a command is renamed and deleted", save({"name": "look", "text": "mine"}, old_name="review")[0] == 200 and c.post("/api/commands/delete", {"name": "look"})[0] == 200
+          and c.post("/api/commands/delete", {"name": "look"})[0] == 404 and [x["name"] for x in c.get("/api/commands")[1]["commands"]] == ["ελληνικά"])
+    import studio as sm
+    with open(os.path.join(ROOT, "web", "app.js"), encoding="utf-8") as fh:
+        app = fh.read()
+    own = re.findall(r"^  \{ name: '([a-z]+)'", app[app.index("const COMMANDS = ["):app.index("async function ownCommands(")], re.M)
+    check("the server knows every built-in command of the page", set(own) == sm.BUILT_IN_COMMANDS, set(own) ^ sm.BUILT_IN_COMMANDS)
 
 
 def test_user_tools_effort(c, projects, gw_port):
@@ -9034,6 +9317,12 @@ def main():
             test_tasks(c, projects)
         if not only or "test_timeskip" in only:
             test_timeskip(c, projects, tmp)
+        if not only or "test_box_rollback" in only:
+            test_box_rollback(tmp, gw_port)
+        if not only or "test_automations" in only:
+            test_automations(tmp, gw_port)
+        if not only or "test_own_commands" in only:
+            test_own_commands(c, projects)
         if not only or "test_user_tools_effort" in only:
             test_user_tools_effort(c, projects, gw_port)
         if not only or "test_pipes" in only:

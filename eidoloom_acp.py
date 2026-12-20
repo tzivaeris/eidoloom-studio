@@ -67,6 +67,15 @@ def text_block(text):
     return {"type": "content", "content": {"type": "text", "text": text}}
 
 
+def expand_command(text, args):
+    """A project command's text as a message, like the page's expandCommand: the words after the name at {{args}} or
+    $ARGUMENTS, else after the text; !{command} and @{file} as words, so the agent's command still asks."""
+    text = re.sub(r"!\{([^}]+)\}|!`([^`]+)`", lambda m: f"(run `{(m.group(1) or m.group(2)).strip()}` and use its output)", text)
+    text = re.sub(r"@\{([^}]+)\}", lambda m: "@" + m.group(1).strip(), text)
+    out, placed = re.subn(r"\{\{\s*args\s*\}\}|\$ARGUMENTS\b", lambda m: args, text)
+    return (out if placed or not args else f"{out}\n\n{args}").strip()
+
+
 def rows_diff(path, change):
     """The diff of a file_changed event (numbered rows), one piece per separate change."""
     out, old, new = [], [], []
@@ -111,6 +120,14 @@ def read_json(path, default=None):
 class Folder:
     """One project folder and the Studio that serves it. Two editor windows on the same folder get a Studio each (slot 0, 1...),
     since a data folder belongs to one Studio. The Studio holds the lock too, so it lasts until both have ended."""
+
+    def commands(self):
+        """{name: command} of the project's own commands and, in a running Studio, the person's."""
+        try:
+            d = self.studio.call("GET", f"/api/commands?ws={self.ws}")
+        except (StudioError, OSError):
+            return {}
+        return {c["name"].lower(): {"file": "yours", **c} for c in [*d["commands"], *d["project"]]}
 
     def __init__(self, opts, cwd, slot=None):
         self.cwd, self.lock, self.mcp, self.boxed = os.path.realpath(cwd), None, {}, bool(opts.sandbox or opts.internet)
@@ -686,6 +703,8 @@ class Session:
             if rest != "resume":
                 return "end_turn"
             text = "Continue from where you stopped."
+        elif word and (own := self.folder.commands().get(word[1:].lower())):
+            text = expand_command(own["text"], rest)
         elif word in ("/goal", "/plan"):
             if not rest:
                 self.say(f"Write it after {word}, in the same message.")
@@ -935,6 +954,8 @@ class Server:
         """A chat's settings for the editor, and what it hears right after."""
         self.sessions[session.id] = session
         commands = [{"name": n, "description": d, **({"input": {"hint": h}} if h else {})} for n, d, h in COMMANDS]
+        commands += [{"name": name, "description": c["description"] or f"From the project: {c['file']}", "input": {"hint": "more words"}}
+                     for name, c in session.folder.commands().items()]
         return ({"modes": session.modes(), "configOptions": session.options()},
                 lambda: session.update({"sessionUpdate": "available_commands_update", "availableCommands": commands}))
 

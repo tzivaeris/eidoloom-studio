@@ -282,10 +282,10 @@ def plan(req):
             return "", "Saving it.", ("save_picture", {"picture": picture, "path": words[4]})
         return "", "Done.", ("finish", {"summary": "Saved: " + str(messages[-1].get("content", ""))[:300]})
     if user_text.startswith("commands: "):
-        # "commands: [JSON list of commands]": runs them one after another, then finishes with every result.
+        # "commands: [JSON list]": runs them one after another (a [tool, arguments] pair calls that tool), then finishes with every result.
         wanted = json.loads(user_text[10:].split("\n\n")[0])
         if tools_seen < len(wanted):
-            return "", "Next.", ("run", {"command": wanted[tools_seen]})
+            return "", "Next.", ("run", {"command": wanted[tools_seen]}) if isinstance(wanted[tools_seen], str) else tuple(wanted[tools_seen])
         outs = [str(m.get("content", "")) for m in messages[idx + 1:] if m["role"] == "tool"]
         return "", "Done.", ("finish", {"summary": "Results: " + " | ".join(o.replace("\n", " ") for o in outs)})
     if "use mcp" in user_text.lower():

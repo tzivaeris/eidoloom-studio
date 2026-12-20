@@ -16,6 +16,7 @@ import errno
 import fcntl
 import getpass
 import glob
+import fnmatch
 import hashlib
 import hmac
 import html
@@ -46,6 +47,7 @@ import sys
 import tarfile
 import repomap
 import autobox
+import boxcopy
 import lsp
 import machine
 import android
@@ -173,6 +175,7 @@ DEFAULT_CONFIG = {
     "updates_catalog": "",        # "test": fake items, so the tests touch nothing
     "installer": True,            # Account & settings → Tools & setup: install Studio's tools on this machine (installer.py)
     "installer_catalog": "",      # "test": fake tools, so the tests install nothing
+    "automations": True,          # the person's own commands at set moments: after an edit, before a command, before the end (with_automations)
     "run_cleanup": True,          # when the last run ends: tool engines unload and ComfyUI frees its models (cleanup_main)
     "comfyui_service": "",        # a systemd user service restarted when ComfyUI still holds memory after a cleanup (e.g. comfyui)
     "comfyui_url": "",            # e.g. http://127.0.0.1:8188: a dashboard of what that ComfyUI makes for the comfyui MCP server
@@ -2274,11 +2277,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
 # Keeping a user's windows in step
 # ---------------------------------------------------------------------------
 
-SYNC_ROUTES = {"/api/files/write": "files", "/api/files/create": "files", "/api/files/rename": "files", "/api/files/delete": "files", "/api/files/move": "files", "/api/agent/undo": "files",
+SYNC_ROUTES = {"/api/files/write": "files", "/api/files/create": "files", "/api/files/rename": "files", "/api/files/delete": "files", "/api/files/move": "files", "/api/agent/undo": "files", "/api/agent/box_restore": "files",
                "/api/agent/sessions": "sessions", "/api/agent/session/delete": "sessions",
                "/api/timeskip/decide": "files", "/api/tasks/save": "tasks", "/api/tasks/action": "tasks", "/api/tasks/loop": "tasks",
                "/api/agent/session/rewind": "session", "/api/agent/session/settings": "session_list", "/api/agent/goal": "session", "/api/agent/session/branch": "session_list", "/api/workspace/sandbox": "workspace", "/api/skills/delete": "skills", "/api/skills/save": "skills", "/api/memory/save": "memory", "/api/memory/delete": "memory",
-               "/api/tools/save": "skills", "/api/tools/delete": "skills", "/api/audio/save": "files", "/api/audio/slices": "files"}
+               "/api/tools/save": "skills", "/api/commands/save": "skills", "/api/commands/delete": "skills", "/api/automations/save": "skills", "/api/automations/delete": "skills", "/api/tools/delete": "skills", "/api/audio/save": "files", "/api/audio/slices": "files"}
 SYNC_LOG_SIZE = 500
 PREF_RE = re.compile(r"theme|auto_apply|auto_commands|auto_box|model|models_shown|pc_names|wrap|minimap|goal_compact|last_ws|(session|git_branch):[0-9a-f]{1,40}")
 THEME_NAMES = ("dark", "light", "sepia")
@@ -6783,7 +6786,7 @@ def share_need(method, path):
         return "share"
     if path.startswith("/api/android/"):
         return "agent"                # a folder's own emulator: installing, tapping and typing are the agent's kind of work
-    if path.startswith("/api/agent/") and path != "/api/agent/undo":
+    if path.startswith("/api/agent/") and path not in ("/api/agent/undo", "/api/agent/box_restore"):
         return None                   # chats, decisions, stopping one's own run
     if path in ("/api/workspace/open", "/api/preview/token", "/api/files/zip", "/api/live/token", "/api/share/remove"):
         return None
@@ -8236,6 +8239,7 @@ class Run:
         self.tools_enabled = tools_enabled
         self.auto_apply = auto_apply
         self.auto_commands = auto_commands
+        self.box_copies, self.box_told = None, set()                              # what its commands change in place (boxcopy), and what the chat has said of it
         self.box_dir, self.box_outside, self.box_unkept = None, set(), False      # the box's /tmp and home; commands it stopped in this run
         self.auto_box = False                 # auto-run only what the box holds (box_choice); auto_commands goes before it
         self.context = context
@@ -8346,6 +8350,8 @@ class Run:
             self.edits = getattr(self, "edits", 0) + 1
             if isinstance(data.get("path"), str) and is_test_file(data["path"]):
                 self.tests_touched = True
+            if isinstance(data.get("path"), str):
+                self.__dict__.setdefault("auto_paths", []).append(data["path"])          # automations_after_edit
             if isinstance(data.get("path"), str) and data["path"].lower().endswith(PAGE_FILES):
                 self.__dict__.setdefault("web_edited", set()).add(data["path"])     # page_check opens the page after this turn
                 self.page_edit_at = time.monotonic()                                  # visual_note: looked at since?
@@ -8410,6 +8416,8 @@ class Run:
             self.approvals[aid] = ap
         self.last_approval_id = aid
         self.emit("approval", approval_id=aid, **fields)
+        if not (self.stop or self.unattended or self.auto_allows(ap["kind"]) and not ap["plan"] and not must):
+            threading.Thread(target=automations_waiting, args=(self, fields), daemon=True).start()
         if self.stop:
             self.decide(aid, "reject", "The run was stopped.")
         elif self.unattended and not (self.auto_allows(ap["kind"]) and not ap["plan"] and not must):
@@ -12008,7 +12016,6 @@ BOX_NOTE = ("Studio note: this ran in a box: only the project can be written (no
 BOX_LOST_NOTE = ("Studio note: the command deleted files that were in the project before it: {list}. Studio kept them in the project's "
                  "trash ({trash}). If the user did not ask for that, put them back from there with cp.")
 BOX_FILES = 20000
-BOX_REPLACED_BYTES = 5 * 1024 * 1024
 
 
 def box_choice(run, command):
@@ -12034,6 +12041,7 @@ def box_jail(run):
     """bubblewrap around one command on this machine: the project writable at its own path, .git and Studio's own folder in
     it read-only, the program folders of tests_jail, and a /tmp and a home that last as long as the run."""
     project = os.path.realpath(run.ws["path"])
+    run = getattr(run, "_parent", run)                       # a helper agent's commands share the run's box, removed at its end
     if not run.box_dir:
         run.box_dir = tempfile.mkdtemp(prefix="studio-box-")
         for name in ("tmp", "home"):
@@ -12063,75 +12071,168 @@ def box_jail(run):
 
 
 def box_links(run):
-    """Hard links to the project's files, so one a command deletes or replaces without saying so (a script's rmtree) can be put
-    in the trash afterwards. (folder, [paths], whether there was a .git) or None: too many files, or a file system without
-    links. In a container .git is linked too, since nothing there keeps a script from deleting it."""
+    """What lets a command's damage be put back: hard links to the project's files (one it deletes or replaces, however big) and
+    copies (one it writes into; boxcopy.py). Returns the state box_lost settles, which is on the disk too while the command
+    runs (box_recover). In a container .git is linked as well, since nothing there keeps a script from deleting it."""
     root = run.ws["path"]
+    run = getattr(run, "_parent", run)
     keep = os.path.join(studio_folder(run.ws), "box-" + secrets.token_hex(4))
     git = os.path.join(root, ".git")
-    paths = []
+    paths, linked, too_many = [], True, False
     files = iter_files(root, root)
     if sandboxed(run.ws) and os.path.isdir(git) and not os.path.islink(git):
         files = itertools.chain(files, ((os.path.join(d, n), rel_posix(os.path.join(d, n), root)) for d, _, names in os.walk(git) for n in names))
-    try:
-        for full, rel in files:
-            if os.path.islink(full) or not os.path.isfile(full):
-                continue
-            if len(paths) >= BOX_FILES:
-                raise OSError("too many files")
-            dest = os.path.join(keep, rel)
-            os.makedirs(os.path.dirname(dest), exist_ok=True)
-            os.link(full, dest)
-            paths.append(rel)
-    except OSError:
+    for full, rel in files:
+        if os.path.islink(full) or not os.path.isfile(full):
+            continue
+        if len(paths) >= BOX_FILES:
+            too_many = True
+            break
+        paths.append(rel)
+        if linked:
+            try:
+                os.makedirs(os.path.dirname(os.path.join(keep, rel)), exist_ok=True)
+                os.link(full, os.path.join(keep, rel))
+            except FileNotFoundError:                    # gone since it was listed
+                paths.pop()
+            except OSError:
+                linked = False
+    if too_many or not linked:
         shutil.rmtree(keep, ignore_errors=True)
-        if not run.box_unkept:
-            run.box_unkept = True
-            run.emit("notice", text="This project is too large (or on a file system without links) for Studio to keep what a command deletes inside a script, "
-                                    "so auto-run in a box runs without that net here.")
-        return None, [], os.path.lexists(git)
-    return keep, paths, os.path.lexists(git)
+        keep = None
+    if run.box_copies is None:
+        store = os.path.join(APP.data_dir, "box", re.sub(r"[^\w-]", "", run.id))
+        os.makedirs(store, mode=0o700, exist_ok=True)
+        run.box_copies = boxcopy.Copies(root, store, boxcopy.shares_blocks(studio_folder(run.ws), store))
+    copies = run.box_copies
+    copies.refresh([] if too_many else [rel for rel in paths if not rel.startswith(".git/")])
+    state = copies.note(ws=run.ws["id"], session=run.session.get("id"), keep=keep, paths=paths if keep else [], had_git=os.path.lexists(git))
+    if (too_many or copies.unkept) and not run.box_unkept:
+        run.box_unkept = True
+        run.emit("notice", text="This project has too many files for Studio to keep what a command deletes or overwrites inside a script, so auto-run in a box runs without that net here." if too_many else
+                 f"{copies.unkept} large file{'s' if copies.unkept != 1 else ''} of this project {'are' if copies.unkept != 1 else 'is'} kept "
+                 f"{'only if a command deletes or replaces them, not if it writes into them' if keep else 'by nothing'} (auto-run in a box copies files up to {boxcopy.FILE_LIMIT >> 20} MB, {boxcopy.TOTAL_LIMIT >> 20} MB in all).")
+    return state
 
 
-def box_lost(run, links, seen=None):
-    """What the command deleted, moved to the trash; the note for the model, or "". A file put in another's place (a new one
-    written after rm, a link) leaves the old one in the trash too, without a word, unless `seen` (command_edits_before) has
-    its text and so shows the change with an undo point. A .git the command made is taken away: Studio's own Git would
-    follow it later, outside the box."""
-    keep, paths, had_git = links
-    root, lost = run.ws["path"], []
+def box_settle(ws, store, state, made=lambda rel: False, seen=None):
+    """After a command, or after a stop in the middle of one: moves what it deleted or overwrote to the trash as it was before.
+    (deleted, overwritten, the trash folder). `seen` (command_edits_before) has the texts of files whose change gets its own
+    card with an undo point. A .git the command made is taken away: Studio's own Git would follow it later, outside the box."""
+    root, keep, lost, over = ws["path"], state.get("keep"), [], []
     git = os.path.join(root, ".git")
-    planted = os.path.islink(os.path.join(root, ".strata-studio"))      # the links went with the folder it replaced
-    trash = studio_folder(run.ws, "trash")
-    stamp = rel_posix(os.path.join(trash, time.strftime("%Y%m%d-%H%M%S") + "-" + secrets.token_hex(2)), root)
-    git_gone = had_git and not os.path.exists(os.path.join(git, "HEAD")) and not os.path.isfile(git)
+    planted = os.path.islink(os.path.join(root, ".strata-studio"))      # the links went with the folder it replaced; the copies did not
+    trash = studio_folder(ws, "trash")
+    where = rel_posix(os.path.join(trash, time.strftime("%Y%m%d-%H%M%S") + "-" + secrets.token_hex(2)), root)
+
+    def to_trash(rel, old, move):
+        dest = os.path.join(root, where, rel)
+        os.makedirs(os.path.dirname(dest), exist_ok=True)
+        (os.replace if move else shutil.copy2)(old, dest)
+    git_gone = state.get("had_git") and not os.path.exists(os.path.join(git, "HEAD")) and not os.path.isfile(git)
+
+    def card(rel):                         # whether command_edits_after will show it: it goes by time and size
+        mtime, size, text = (seen or {}).get(rel, (0, 0, None))
+        full = os.path.join(root, rel)
+        return text is not None and os.path.isfile(full) and (os.stat(full).st_mtime_ns, os.path.getsize(full)) != (mtime, size)
+    done = set()
     try:
-        for rel in [] if planted or not keep else paths:
-            if rel.startswith(".git/") and not git_gone:          # Git itself replaces and packs its files
+        written, gone = boxcopy.changed(root, store, state.get("before") or {})
+        for rel in written + gone:
+            done.add(rel)
+            if made(rel) or card(rel):
+                continue
+            to_trash(rel, os.path.join(store, "files", rel), False)
+            (lost if rel in gone else over).append(rel)
+        for rel in [] if planted or not keep else state.get("paths") or []:
+            if rel in done or rel.startswith(".git/") and not git_gone:          # Git itself replaces and packs its files
                 continue
             now, old = os.path.join(root, rel), os.path.join(keep, rel)
-            gone = not os.path.lexists(now)
-            if not gone and (os.path.samestat(os.lstat(now), os.lstat(old)) or (seen or {}).get(rel, (0, 0, None))[2] is not None
-                             or os.path.getsize(old) > BOX_REPLACED_BYTES):
+            if not os.path.lexists(old) or made(rel):
                 continue
-            if made_in_run(run, rel):
+            missing = not os.path.lexists(now)
+            if not missing and (os.path.samestat(os.lstat(now), os.lstat(old)) or card(rel)):
                 continue
-            dest = os.path.join(root, stamp, rel)
-            os.makedirs(os.path.dirname(dest), exist_ok=True)
-            os.replace(old, dest)
-            if gone:
-                lost.append(rel)
+            if not missing and os.path.isfile(now) and not os.path.islink(now) and boxcopy.same(now, old):
+                continue
+            to_trash(rel, old, True)
+            (lost if missing else over).append(rel)
     finally:
         if keep:
             shutil.rmtree(keep, ignore_errors=True)
-    if not had_git and os.path.lexists(git):
-        lost.append(move_to_trash(run.ws, git) and ".git (made by the command; Git changes ask)")
-    if not lost:
-        return ""
-    shown = ", ".join(lost[:12]) + (f" and {len(lost) - 12} more" if len(lost) > 12 else "")
-    guard_event(run, "recovered", "auto_box", "files_deleted", paths=lost[:50], trash=stamp)
-    run.emit("notice", text=f"A command that ran without asking deleted {shown}. Studio kept them in {stamp}.")
-    return BOX_LOST_NOTE.format(list=shown, trash=stamp)
+    if not state.get("had_git") and os.path.lexists(git):
+        lost.append(move_to_trash(ws, git) and ".git (made by the command; Git changes ask)")
+    return lost, over, where
+
+
+def box_names(paths):
+    return ", ".join(paths[:12]) + (f" and {len(paths) - 12} more" if len(paths) > 12 else "")
+
+
+def box_lost(run, state, seen=None):
+    """Settles a command that ended; the note for the model about files it deleted, or "". The person is told of both, of an
+    overwritten file once a run, with a button that puts them back."""
+    top = getattr(run, "_parent", run)
+    lost, over, where = box_settle(run.ws, top.box_copies.store, state, lambda rel: made_in_run(run, rel), seen)
+    top.box_copies.settled()
+    for rel in over:                       # its stamp may read as before: a program can set a file's time
+        top.box_copies.forget(rel)
+    news = [rel for rel in over if rel not in top.box_told]
+    top.box_told.update(news)
+    if lost:
+        guard_event(run, "recovered", "auto_box", "files_deleted", paths=lost[:50], trash=where)
+        run.emit("notice", text=f"A command that ran without asking deleted {box_names(lost)}. Studio kept them in {where}.", put_back=where)
+    if news:
+        guard_event(run, "recovered", "auto_box", "files_overwritten", lapse=False, paths=news[:50], trash=where)
+        run.emit("notice", text=f"A command that ran without asking changed {box_names(news)}. Studio kept what was there before in {where}.", put_back=where)
+    return BOX_LOST_NOTE.format(list=box_names(lost), trash=where) if lost else ""
+
+
+def box_recover():
+    """At start-up: a command in the box that Studio's own stop cut off is settled like one that ended, and its chat says so."""
+    for store, state in boxcopy.left_behind(os.path.join(APP.data_dir, "box")):
+        try:
+            ws = APP.workspaces.get((state or {}).get("ws"))
+            if ws and os.path.isdir(ws["path"]) and os.path.realpath(ws["path"]) == os.path.realpath(state["root"]):
+                lost, over, where = box_settle(ws, store, state)
+                session = read_json(session_path(state["session"]), None) if (lost or over) and ID_RE.match(state.get("session") or "") else None
+                if session:
+                    text = "A command in the box was running when Studio stopped."
+                    text += f" It had deleted {box_names(lost)}." if lost else ""
+                    text += f" It had changed {box_names(over)}." if over else ""
+                    session.setdefault("events", []).append({"type": "notice", "text": f"{text} Studio kept what was there before in {where}.", "put_back": where, "at": time.time()})
+                    session["messages"].append({"role": "user", "content": f"Studio note: {text} What was there before is in {where}. Look at these files before you go on."})
+                    write_json_atomic(session_path(session["id"]), session, durable=True)
+            shutil.rmtree(store, ignore_errors=True)
+        except Exception as exc:              # kept for the next start: these copies may be the only ones
+            print(f"what a command cut off in the box changed was not settled, its copies stay in {store}: {exc}", flush=True)
+
+
+@route("POST", "/api/agent/box_restore")
+def agent_box_restore(req):
+    """Puts back the files Studio kept before a command in the box deleted or changed them; what is there now goes to the trash."""
+    ws, where = req.workspace(), req.field("trash")
+    if not isinstance(where, str) or not re.fullmatch(r"\.strata-studio/trash/[\w-]+", where):
+        raise ApiError(400, "not a folder of kept files")
+    folder = os.path.join(studio_folder(ws, "trash"), where.rsplit("/", 1)[1])
+    if os.path.islink(folder) or not os.path.isdir(folder):
+        raise ApiError(404, "these files are no longer kept")
+    back = []
+    for d, _, names in os.walk(folder):
+        for name in sorted(names):
+            old = os.path.join(d, name)
+            if os.path.islink(old):
+                continue
+            rel = rel_posix(old, folder)
+            target = resolve(ws, rel)
+            if os.path.lexists(target):
+                if os.path.isfile(target) and boxcopy.same(target, old):
+                    continue
+                move_to_trash(ws, target)
+            os.makedirs(os.path.dirname(target), exist_ok=True)
+            shutil.copy2(old, target)
+            back.append(rel)
+    return {"restored": back}
 
 
 def run_boxed(run, command, seen=None):
@@ -12144,6 +12245,7 @@ def run_boxed(run, command, seen=None):
         else:
             result = run_command(run, command, jail=box_jail(run))
     finally:
+        fault_point("box_ended")
         lost = box_lost(run, links, seen)
     ok, summary, text = result
     stopped = None if ok or run.stop or sandboxed(run.ws) else autobox.STOPPED.search(text)
@@ -12161,11 +12263,14 @@ def run_boxed(run, command, seen=None):
 
 
 def box_end(run):
-    """Removes the run's /tmp and home."""
+    """Removes the run's /tmp and home, and its copies of the project's files."""
     if run.box_dir:
         subprocess.run(["chmod", "-R", "u+rwX", run.box_dir], capture_output=True)       # Go's module cache is read-only
         shutil.rmtree(run.box_dir, ignore_errors=True)
         run.box_dir = None
+    if run.box_copies:
+        shutil.rmtree(run.box_copies.store, ignore_errors=True)
+        run.box_copies = None
 
 
 def run_online_if_allowed(run, command):
@@ -12182,7 +12287,9 @@ def run_online_if_allowed(run, command):
 
 # A pipe's exit code is its last part's, so `tests | tail -20` reads "exit 0" when the tests failed. After the command, in the
 # same eval, the shell records every part of the last pipe and prints them on a marker line, which Studio takes out again.
-PIPE_SCRIPT = r'''eval "$STUDIO_CMD"$'\n__studio_p=("${PIPESTATUS[@]}")'; printf '\n%s %s\n' "$STUDIO_PIPE_MARK" "${__studio_p[*]}"; exit "${__studio_p[-1]}"'''
+# The exit code is $? itself: after a `case` nothing matched or a `for` over nothing there is no pipe to read it from, and such
+# a command read as failed (found on 2026-12-20).
+PIPE_SCRIPT = r'''eval "$STUDIO_CMD"$'\n__studio_p=("$?" "${PIPESTATUS[@]}")'; printf '\n%s %s\n' "$STUDIO_PIPE_MARK" "${__studio_p[*]:1}"; exit "${__studio_p[0]:-2}"'''
 # Statuses that are not failures: 141 is a part stopped because the next one read enough (`| head`), and 1 from these
 # programs means "found nothing" or "they differ".
 PIPE_NOT_FAILED = {"grep", "egrep", "fgrep", "zgrep", "rg", "ag", "diff", "cmp"}
@@ -12479,6 +12586,294 @@ def tool_user(run, name, args):
             return False, "Command skipped", "The user did not allow this tool to run now." + (f" Note: {note}" if note else "")
     run.changed = run.changed or writes_files(tool["text"])
     return run_command(run, tool["text"], {"STUDIO_INPUT": given})
+
+
+# Your own commands (2026-12-20): /name in the chat box sends a text written once. They belong to the
+# user and work in every folder; a project may bring its own as Markdown files, in the folders other agents use too.
+COMMAND_NAME = re.compile(r"^[^\W\d_][\w-]{0,29}$")
+MAX_COMMANDS, MAX_COMMAND_TEXT = 60, 20000
+BUILT_IN_COMMANDS = frozenset("android machine new continue plan tools goal loop timeskip compact stop model test diff commit undo export guide help".split())
+PROJECT_COMMANDS = (".eidoloom/commands", ".claude/commands", ".qwen/commands")
+COMMANDS_LOCK = threading.Lock()
+
+
+def command_key(name):
+    """A command's name for comparing: accents and capitals do not count (/ελληνικα finds /ελληνικά)."""
+    return "".join(ch for ch in unicodedata.normalize("NFD", name.lower()) if not unicodedata.combining(ch)).replace("ς", "σ")
+
+
+def commands_path(username):
+    return os.path.join(APP.data_dir, "commands", hashlib.sha1(username.encode()).hexdigest() + ".json")
+
+
+def commands_of(username):
+    return read_json(commands_path(username), {}).get("commands", [])
+
+
+def clean_command(raw):
+    if not isinstance(raw, dict):
+        raise ApiError(400, "command must be an object")
+    word = lambda key: raw[key].strip() if isinstance(raw.get(key), str) else ""
+    name, text, description = word("name").lstrip("/").lower(), word("text"), " ".join(word("description").split())
+    name = unicodedata.normalize("NFC", name)
+    if not COMMAND_NAME.match(name):
+        raise ApiError(400, "the name is one word of at most 30 letters, digits, - or _, starting with a letter, such as check or ελληνικά")
+    if command_key(name) in BUILT_IN_COMMANDS:
+        raise ApiError(409, f"/{name} is one of Studio's own commands; pick another name")
+    if not text or len(text) > MAX_COMMAND_TEXT or "\x00" in text:
+        raise ApiError(400, f"write what the command sends, at most {MAX_COMMAND_TEXT} characters")
+    if len(description) > 200:
+        raise ApiError(400, "the description can have at most 200 characters")
+    return {"name": name, "description": description, "text": text, "plan": raw.get("plan") is True}
+
+
+def project_commands(root):
+    """The commands a project brings: each Markdown file in PROJECT_COMMANDS, git/commit.md as /git:commit, with an optional
+    description in its front matter. Read afresh each time; links out of the project are left out."""
+    found, top = {}, os.path.realpath(root)
+    for folder in PROJECT_COMMANDS:
+        base = os.path.join(root, folder)
+        for dirpath, dirnames, filenames in os.walk(base):
+            dirnames[:] = sorted(dirnames) if rel_posix(dirpath, base).count("/") < 2 else []
+            for filename in sorted(filenames):
+                full = os.path.join(dirpath, filename)
+                if not filename.endswith(".md") or len(found) >= MAX_COMMANDS or not within(os.path.realpath(full), top):
+                    continue
+                name = rel_posix(full, base)[:-3].replace("/", ":").lower()
+                key = command_key(name)
+                if key in found or key in BUILT_IN_COMMANDS or not all(COMMAND_NAME.match(part) for part in name.split(":")):
+                    continue
+                try:
+                    if os.path.getsize(full) > MAX_COMMAND_TEXT * 4:
+                        continue
+                    with open(full, encoding="utf-8") as fh:
+                        text = fh.read()
+                except (OSError, UnicodeDecodeError):
+                    continue
+                head = re.match(r"---\r?\n(.*?)\r?\n---\s*(?:\n|$)", text, re.S)
+                said = re.search(r"^description:\s*(.+)$", head.group(1), re.M) if head else None
+                body = (text[head.end():] if head else text).strip()
+                if body and len(body) <= MAX_COMMAND_TEXT:
+                    found[key] = {"name": name, "description": said.group(1).strip().strip("\"'")[:200] if said else "", "text": body,
+                                  "plan": False, "file": rel_posix(full, root)}
+    return list(found.values())
+
+
+@route("GET", "/api/commands")
+def commands_get(req):
+    """The user's own commands and, with ws, the project's; one of the user's goes before a project's of the same name."""
+    mine = commands_of(req.current_user["username"])
+    taken = {command_key(c["name"]) for c in mine}
+    project = project_commands(req.workspace()["path"]) if req.arg("ws") else []
+    return {"commands": mine, "project": [c for c in project if command_key(c["name"]) not in taken]}
+
+
+@route("POST", "/api/commands/save")
+def commands_save(req):
+    """Adds a command, or changes the one named old_name."""
+    me, command = req.current_user["username"], clean_command(req.field("command"))
+    old = req.field("old_name") if isinstance(req.field("old_name"), str) else None
+    with COMMANDS_LOCK:
+        kept = [c for c in commands_of(me) if c["name"] != old]
+        if any(command_key(c["name"]) == command_key(command["name"]) for c in kept):
+            raise ApiError(409, f"you already have a command /{command['name']}")
+        if len(kept) >= MAX_COMMANDS:
+            raise ApiError(400, f"at most {MAX_COMMANDS} commands")
+        write_json_atomic(commands_path(me), {"commands": sorted([*kept, command], key=lambda c: command_key(c["name"]))})
+    return {"command": command}
+
+
+@route("POST", "/api/commands/delete")
+def commands_delete(req):
+    me = req.current_user["username"]
+    with COMMANDS_LOCK:
+        commands = commands_of(me)
+        left = [c for c in commands if c["name"] != req.field("name")]
+        if len(left) == len(commands):
+            raise ApiError(404, "unknown command")
+        write_json_atomic(commands_path(me), {"commands": left})
+    return {"ok": True}
+
+
+# Automations (2026-12-20; other agents call them hooks): a command of the person's own that runs at a set
+# moment. They are kept in the person's data, never read from the project, so a project cannot bring one; saving one is the
+# yes to it. Since a command such as `npm run format` runs code the agent can change, each runs in the box (box_jail) on this
+# machine unless the person says outside, and in the folder's container with the Sandbox on.
+AUTOMATION_WHEN = {"edit": "after the agent changes a file", "command": "before the agent runs a command", "end": "before the agent ends its work",
+                   "done": "when the work is over", "wait": "when the agent waits for you"}
+MAX_AUTOMATIONS, AUTOMATION_OUT, AUTOMATION_ENDS = 30, 4000, 2
+AUTOMATION_LOCK = threading.Lock()
+
+
+def automations_path(username):
+    return os.path.join(APP.data_dir, "automations", hashlib.sha1(username.encode()).hexdigest() + ".json")
+
+
+def automations_of(username):
+    return read_json(automations_path(username), {}).get("items", [])
+
+
+def clean_automation(raw):
+    if not isinstance(raw, dict):
+        raise ApiError(400, "automation must be an object")
+    word = lambda key: raw[key].strip() if isinstance(raw.get(key), str) else ""
+    if word("when") not in AUTOMATION_WHEN:
+        raise ApiError(400, "when must be one of " + ", ".join(AUTOMATION_WHEN))
+    name, command, match, folder = " ".join(word("name").split()), word("command"), word("match"), word("folder")
+    if not name or len(name) > 60:
+        raise ApiError(400, "give it a name of at most 60 characters")
+    if not command or len(command) > 4000 or "\x00" in command:
+        raise ApiError(400, "write the command it runs, at most 4000 characters")
+    if len(match) > 200 or len(folder) > 1000:
+        raise ApiError(400, "the files or the folder are too long")
+    return {"id": raw["id"] if isinstance(raw.get("id"), str) and re.fullmatch(r"[0-9a-f]{8}", raw["id"]) else secrets.token_hex(4), "name": name, "when": word("when"),
+            "command": command, "match": match if word("when") == "edit" else "", "folder": folder, "outside": raw.get("outside") is True, "on": raw.get("on") is not False}
+
+
+@route("GET", "/api/automations")
+def automations_get(req):
+    return {"automations": automations_of(req.current_user["username"]), "enabled": APP.cfg.get("automations", True), "when": AUTOMATION_WHEN}
+
+
+@route("POST", "/api/automations/save")
+def automations_save(req):
+    """Adds an automation, or changes the one with its id."""
+    me, item = req.current_user["username"], clean_automation(req.field("automation"))
+    with AUTOMATION_LOCK:
+        items = automations_of(me)
+        at = next((i for i, a in enumerate(items) if a["id"] == item["id"]), None)
+        if at is None and len(items) >= MAX_AUTOMATIONS:
+            raise ApiError(400, f"at most {MAX_AUTOMATIONS} automations")
+        items = [*items, item] if at is None else [*items[:at], item, *items[at + 1:]]
+        write_json_atomic(automations_path(me), {"items": items}, private=True)
+    return {"automation": item}
+
+
+@route("POST", "/api/automations/delete")
+def automations_delete(req):
+    me = req.current_user["username"]
+    with AUTOMATION_LOCK:
+        items = automations_of(me)
+        left = [a for a in items if a["id"] != req.field("id")]
+        if len(left) == len(items):
+            raise ApiError(404, "unknown automation")
+        write_json_atomic(automations_path(me), {"items": left}, private=True)
+    return {"ok": True}
+
+
+def automations_for(run, when):
+    """The run's owner's automations of a moment that are on and meant for this folder."""
+    if not APP.cfg.get("automations", True) or not run.owner or run.timeskip:
+        return []
+    here = os.path.realpath(run.ws["path"])
+    return [a for a in automations_of(run.owner) if a["when"] == when and a.get("on", True)
+            and (not a.get("folder") or os.path.realpath(a["folder"]) == here)]
+
+
+def automation_matches(match, rel):
+    """Whether a file is one of "*.py, src/*.js": a pattern without a slash is for the file's name."""
+    patterns = [p.strip() for p in match.split(",") if p.strip()]
+    return not patterns or any(fnmatch.fnmatch(rel if "/" in p else rel.rsplit("/", 1)[-1], p) for p in patterns)
+
+
+def run_automation(run, item, env, **shown):
+    """Runs one and shows it in the chat; (ok, summary, output)."""
+    boxed = not item.get("outside") and not run.ws.get("helper") and not sandboxed(run.ws)
+    command = item["command"] if item["when"] != "wait" else "timeout 30 bash -c " + shlex.quote(item["command"])      # beside the run's own commands
+    env = {"STUDIO_WHEN": item["when"], "STUDIO_FOLDER": "/work" if sandboxed(run.ws) else run.ws["path"], **{k: v[:20000] for k, v in env.items()}}
+    home = os.path.realpath(os.path.expanduser("~")) + "/"
+    if boxed and not bwrap_works():
+        ok, summary, text = False, "Not run", "The box cannot run here (" + (BWRAP_OK.get("why") or "bubblewrap is missing") + "). Choose \u201cOutside the box\u201d in the automation to run it anyway."
+    elif boxed and home.startswith(os.path.realpath(run.ws["path"]).rstrip("/") + "/"):
+        ok, summary, text = False, "Not run", "This folder holds your home folder, so a box around it would protect nothing. Choose \u201cOutside the box\u201d to run it anyway."
+    else:
+        try:
+            ok, summary, text = run_command(run, command, env, jail=box_jail(run) if boxed else None)
+        except OSError as exc:
+            ok, summary, text = False, "Not run", str(exc)
+        if not ok and boxed and autobox.STOPPED.search(text):
+            text += "\nIt ran in a box: only the project can be written and there is no internet. If it needs more, choose \u201cOutside the box\u201d in the automation."
+    run.emit("automation", id=item["id"], name=item["name"], when=item["when"], ok=ok, summary=summary, command=item["command"], output=text[-AUTOMATION_OUT:], **shown)
+    return ok, summary, text
+
+
+AUTO_BLOCKED = ("Studio note: the user's own check \u201c{name}\u201d runs before each command, and it stopped this one ({summary}):\n{output}\n"
+                "The command was not run. Follow what the check says, or ask the user; do not try the same thing in another form.")
+AUTO_EDIT_FAILED = "\n\nStudio note: the user's automation \u201c{name}\u201d ran after this change to {files} and failed ({summary}):\n{output}\nFix what it reports before going on."
+AUTO_EDIT_CHANGED = "\n\nStudio note: the user's automation \u201c{name}\u201d changed {files} after your edit. Read it again before you edit it."
+AUTO_END_FAILED = ("Studio note: before you end, the user's own check \u201c{name}\u201d ran (`{command}`) and failed ({summary}):\n{output}\n"
+                   "Fix what it reports, then end. If it cannot be fixed, say so plainly in your summary.")
+
+
+def with_automations(run, name, args):
+    """execute_tool, with the person's checks before a command and automations after a change."""
+    command = args.get("command") if name == "run" and isinstance(args, dict) and isinstance(args.get("command"), str) else ""
+    if command:
+        for item in automations_for(run, "command"):
+            ok, summary, text = run_automation(run, item, {"STUDIO_COMMAND": command}, quiet=True)
+            if run.stop:
+                return False, "Stopped", "Stopped by the user."
+            if not ok:
+                guard_event(run, "blocked", "automations", "command_stopped", lapse=False, automation=item["name"])
+                return False, "Not run: stopped by your check", AUTO_BLOCKED.format(name=item["name"], summary=summary, output=text[-AUTOMATION_OUT:])
+    run.__dict__.pop("auto_paths", None)
+    ok, summary, output = execute_tool(run, name, args)
+    paths = list(dict.fromkeys(run.__dict__.pop("auto_paths", None) or []))
+    if paths and not run.stop:
+        output += automations_after_edit(run, paths)
+    return ok, summary, output
+
+
+def automations_after_edit(run, paths):
+    notes, root = "", run.ws["path"]
+    for item in automations_for(run, "edit"):
+        mine = [p for p in paths if automation_matches(item.get("match") or "", p) and os.path.isfile(os.path.join(root, p))]      # not deleted ones
+        if not mine or run.stop:
+            continue
+        before = {p: current_text(os.path.join(root, p)) for p in mine}
+        ok, summary, text = run_automation(run, item, {"STUDIO_FILE": mine[0], "STUDIO_FILES": "\n".join(mine)}, files=mine[:20], quiet=True)
+        changed = [p for p in mine if current_text(os.path.join(root, p)) != before[p]]
+        if changed:
+            notes += AUTO_EDIT_CHANGED.format(name=item["name"], files=", ".join(changed[:10]))
+        if not ok:
+            notes += AUTO_EDIT_FAILED.format(name=item["name"], files=", ".join(mine[:10]), summary=summary, output=text[-AUTOMATION_OUT:])
+    return notes
+
+
+def automations_end_note(run, text=""):
+    """Before a run that changed files ends: the person's checks; one that fails goes back to the model, twice at most."""
+    if not run.changed or run.plan_mode or not run.tools_enabled or run.stop or getattr(run, "auto_ends", 0) > AUTOMATION_ENDS:
+        return None
+    run.auto_ends = getattr(run, "auto_ends", 0) + 1
+    for item in automations_for(run, "end"):
+        ok, summary, output = run_automation(run, item, {})
+        if run.stop:
+            return None
+        if not ok and run.auto_ends <= AUTOMATION_ENDS:
+            guard_event(run, "triggered", "automations", "end_check_failed", lapse=False, automation=item["name"])
+            return AUTO_END_FAILED.format(name=item["name"], command=item["command"], summary=summary, output=output[-AUTOMATION_OUT:])
+    return None
+
+
+def automations_done(run, reason, summary):
+    """After the work, before the run closes, so that its folder is still the run's."""
+    if run.stop:                            # run_command would end at once
+        return
+    for item in automations_for(run, "done"):
+        try:
+            run_automation(run, item, {"STUDIO_REASON": reason or "", "STUDIO_SUMMARY": summary or ""})
+        except Exception:
+            traceback.print_exc()
+
+
+def automations_waiting(run, asked):
+    for item in automations_for(run, "wait"):
+        if run.closing:                     # answered and ended meanwhile: its box is gone
+            return
+        try:
+            run_automation(run, item, {"STUDIO_ASK": str(asked.get("command") or asked.get("path") or asked.get("kind") or "")}, quiet=True)
+        except Exception:
+            traceback.print_exc()
 
 
 @route("GET", "/api/tools/mine")
@@ -17166,6 +17561,11 @@ def agent_loop(run):
                 history.append({"role": "user", "content": note})
                 save_session(run.session)
                 continue
+            if (note := automations_end_note(run, result["content"])):
+                run.emit("status", text="Your own check failed. Sending what it said to the model…")
+                history.append({"role": "user", "content": note})
+                save_session(run.session)
+                continue
             if run.steered and run.tools_enabled:
                 # Steered mid-task, models often reply "Adding X now." without a call, which would end the run unfinished.
                 run.steered = False
@@ -17240,7 +17640,7 @@ def agent_loop(run):
                 else:
                     run.journal_unwritten = unnoted          # a command asks instead (tool_run)
                     run.cmd_executed = None
-                    ok, summ, out = execute_tool(run, name, args)
+                    ok, summ, out = with_automations(run, name, args)
                     run.journal_unwritten = ""
                 journal_call(run, tc["id"], name, args, (ok, summ, out))
                 run.op_now = ""
@@ -17338,6 +17738,10 @@ def agent_loop(run):
                 finished = False
             elif (note := tests_note(run, summary)):
                 run.emit("status", text="The project's tests fail. Sending what failed back to the model…")
+                history.append({"role": "user", "content": note + " Call finish again."})
+                finished = False
+            elif (note := automations_end_note(run, summary)):
+                run.emit("status", text="Your own check failed. Sending what it said to the model…")
                 history.append({"role": "user", "content": note + " Call finish again."})
                 finished = False
 
@@ -18750,6 +19154,7 @@ def agent_main(run):
             finish_run_branch(run)
         except Exception as exc:
             run.emit("error", text=f"Could not save the run's branch: {exc}")
+        automations_done(run, reason, summary)
         run.close(reason, summary)
         threading.Thread(target=cache_save, args=(run, "run ended"), daemon=True).start()
 
@@ -22998,6 +23403,7 @@ def main():
     threading.Thread(target=extra_idle_loop, daemon=True).start()
     energy_start()
     stop_orphan_servers()          # before any goal is carried on, so a new start's record is never removed
+    box_recover()                  # before the journals' notes: a cut-off command's files are back in reach by then
     stopped = runs_cut_off()
     unsettled = note_cut_off_runs(stopped)       # what each cut-off run had done since its chat was last saved (run_journal)
     # a goal whose journal could not be put in its chat waits for the user: carried on blind, it could repeat a step

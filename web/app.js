@@ -93,6 +93,7 @@ const P = {
   'folder-open': '<path d="M3 8V6a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v1"/><path d="M3.5 19 6 10h16l-2.5 9a1 1 0 0 1-1 .8H4.6a1 1 0 0 1-1.1-.8z"/>',
   'file-plus': '<path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5M12 11v6M9 14h6"/>',
   'folder-plus': '<path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><path d="M12 10v6M9 13h6"/>',
+  bookmark: '<path d="M6 3h12v18l-6-4.5L6 21z"/>',
   refresh: '<path d="M21 12a9 9 0 1 1-3-6.7L21 8"/><path d="M21 3v5h-5"/>',
   collapse: '<path d="m7 20 5-5 5 5M7 4l5 5 5-5"/>',
   'chevron-right': '<path d="m9 18 6-6-6-6"/>',
@@ -2896,7 +2897,7 @@ let skillsSeq = 0;
 async function skillsRefresh(force) {
   const box = $('#skills-body'); if ($('#view-skills').classList.contains('hidden')) return;
   const seq = ++skillsSeq; let list;
-  const tools = userToolsSection();          // both lists at once, so a refresh is no slower than before
+  const tools = Promise.all([ownCommandsSection(), automationsSection(), userToolsSection()]).then(x => el('div', { class: 'skills-mine' }, x));          // both lists at once, so a refresh is no slower than before
   try { list = (await GET('/api/skills')).skills; } catch (e) { if (e.status !== 401 && seq === skillsSeq) box.replaceChildren(el('div', { class: 'git-note', text: 'Could not load the skills.' })); return; }
   const mine = await tools;
   if (seq !== skillsSeq) return;
@@ -2909,7 +2910,7 @@ async function skillsRefresh(force) {
 /* Finding skills: search, a chip per kind, sort, and only the ones saved in this folder. Kept per browser. */
 const SK = { list: [], listBox: el('div', { class: 'skill-list' }), ...(() => { try { return JSON.parse(lsGet('studio.skillsView') || '{}'); } catch { return {}; } })() };
 SK.q = ''; SK.kind = SK.kind || ''; SK.sort = SK.sort || 'used'; SK.here = !!SK.here;
-function skillsSave() { lsSet('studio.skillsView', JSON.stringify({ kind: SK.kind, sort: SK.sort, here: SK.here, foldTools: SK.foldTools, foldSkills: SK.foldSkills })); }
+function skillsSave() { lsSet('studio.skillsView', JSON.stringify({ kind: SK.kind, sort: SK.sort, here: SK.here, foldCommands: SK.foldCommands, foldAutos: SK.foldAutos, foldTools: SK.foldTools, foldSkills: SK.foldSkills })); }
 // What a skill is about, read from its name, description and folder; each area has a colour token (--area-*).
 const SKILL_AREAS = [['3d', '3D (Blender)', /blender|3d scene|interior scene|room shell|planes|decor|covers on boxes|exterior view/i],
   ['video', 'Video', /video|clip|timeline|ffmpeg|promo|\bwan\b/i],
@@ -2967,6 +2968,84 @@ function skillItem(skill) {
       el('div', { class: 'skill-meta', text: `${used}${skill.last_used ? ', last ' + ago(skill.last_used) : ''} · ${skill.folder ? 'from ' + skill.folder : 'written by you'} · ${new Date(skill.updated * 1000).toLocaleDateString()}` }), el('div', { class: 'skill-acts' }, toggle, editBtn, remove), steps);
     return item;
   }
+}
+async function ownCommandsSection() {
+  await ownCommands(true);
+  const fold = el('button', { class: 'skills-head', 'aria-expanded': String(!SK.foldCommands), onclick: () => { SK.foldCommands = !SK.foldCommands; skillsSave(); fold.setAttribute('aria-expanded', String(!SK.foldCommands)); box.classList.toggle('folded', !!SK.foldCommands); } },
+    el('span', { class: 'chev', html: ico('chevron-right', 12) }), el('span', { class: 'task-group', text: `Your commands (${OC.mine.length})` }));
+  const box = el('div', { class: 'utools ucmds' + (SK.foldCommands ? ' folded' : '') }, el('div', { class: 'utools-head' }, fold,
+    el('button', { class: 'link-btn card-link', text: 'New command', onclick: () => ownCommandForm() })));
+  if (!OC.mine.length) box.append(el('div', { class: 'git-note', text: 'A message you write often, sent by one word: save it as /check, then type /check in the chat. Under any message you sent, the bookmark button saves it as a command.' }));
+  for (const c of [...OC.mine, ...OC.project]) {
+    const { steps, toggle } = skillSteps(c.text); toggle.textContent = 'Show text';
+    box.append(el('div', { class: 'skill-item ucmd', style: areaStyle(c.file ? 'general' : 'command') }, el('div', { class: 'skill-chip', text: (c.file ? 'From this project' : 'Yours') + (c.plan ? ' · Plan first' : '') }), el('div', { class: 'skill-name', text: '/' + c.name }),
+      el('div', { class: 'skill-desc', text: c.description || c.text.split('\n')[0].slice(0, 160) }), el('div', { class: 'skill-acts' }, toggle,
+        el('button', { class: 'link-btn card-link', text: 'Use', onclick: () => { if (isPhone()) showSection('chat'); putInBox('/' + c.name + ' '); } }),
+        ...(c.file ? [el('button', { class: 'link-btn card-link', text: 'Open file', onclick: () => openFile(c.file) })] : [el('button', { class: 'link-btn card-link', text: 'Edit', onclick: () => ownCommandForm(c) }),
+          el('button', { class: 'link-btn card-link', text: 'Delete', onclick: async () => { if (!await confirmBox('Delete command', `Delete /${c.name}?`, 'Delete', true)) return; try { await POST('/api/commands/delete', { name: c.name }); skillsRefresh(); } catch (e) { errToast(e, 'Command'); } } })])), steps));
+  }
+  return box;
+}
+async function ownCommandForm(c = null, draft = null, problem = '') {
+  const v = draft || c || {};          // a refused form comes back with what was typed
+  const name = el('input', { class: 'dlg-input', value: v.name || '', placeholder: 'check', maxlength: '31', autocapitalize: 'off' });
+  const desc = el('input', { class: 'dlg-input', value: v.description || '', placeholder: 'What it does, in a few words (optional)', maxlength: '200' });
+  const text = el('textarea', { class: 'plan-edit', rows: '7', maxlength: '20000', placeholder: 'Run the tests and explain in plain words what failed' }); text.value = v.text || '';
+  const plan = el('input', { type: 'checkbox', checked: v.plan ? '' : null });
+  const body = el('div', { class: 'task-form' }, problem ? el('div', { class: 'skill-err', role: 'alert', text: problem }) : null, el('label', { class: 'task-field' }, el('span', { text: 'Name, what you will type after /' }), name),
+    el('label', { class: 'task-field' }, el('span', { text: 'The message it sends' }), text, el('small', { class: 'dlg-note', text: 'Words you type after the name follow the message. To put them inside it, write {{args}} where they go: Check the Greek of {{args}}.' })),
+    el('label', { class: 'task-field' }, el('span', { text: 'Description' }), desc), el('label', { class: 'skill-here' }, plan, ' Plan first: the agent proposes a plan and changes nothing until you approve it'));
+  const ok = await dialog({ title: c ? 'Edit command' : 'New command', body, small: false, buttons: [{ label: 'Cancel', value: false }, { label: 'Save', value: true, kind: 'primary' }] });
+  if (ok !== true) return;
+  const typed = { name: name.value.trim().replace(/^\/+/, ''), description: desc.value.trim(), text: text.value, plan: plan.checked };
+  try { const r = await POST('/api/commands/save', { ...(c ? { old_name: c.name } : {}), command: typed }); await ownCommands(true); toast(`Saved. Type /${r.command.name} in the chat.`, 'success', 3500); skillsRefresh(); }
+  catch (e) { ownCommandForm(c, typed, e.message || 'Could not save the command'); }
+}
+/* Automations: a command of yours at a set moment of the agent's work */
+const AUTO_WHEN = [['edit', 'After the agent changes a file'], ['command', 'Before each command of the agent (a failure stops it)'], ['end', 'Before the agent ends its work (a failure goes back to it)'],
+  ['done', 'When the work is over'], ['wait', 'When the agent waits for you']];
+async function automationsSection() {
+  let d;
+  try { d = await GET('/api/automations'); } catch { return el('div'); }
+  const fold = el('button', { class: 'skills-head', 'aria-expanded': String(!SK.foldAutos), onclick: () => { SK.foldAutos = !SK.foldAutos; skillsSave(); fold.setAttribute('aria-expanded', String(!SK.foldAutos)); box.classList.toggle('folded', !!SK.foldAutos); } },
+    el('span', { class: 'chev', html: ico('chevron-right', 12) }), el('span', { class: 'task-group', text: `Your automations (${d.automations.length})` }));
+  const box = el('div', { class: 'utools uautos' + (SK.foldAutos ? ' folded' : '') }, el('div', { class: 'utools-head' }, fold,
+    el('button', { class: 'link-btn card-link', text: 'New automation', onclick: () => automationForm() })));
+  if (!d.automations.length) box.append(el('div', { class: 'git-note', text: 'A command that runs by itself at a set moment: format each file the agent changes, check the code before it ends, or tell you when it is done.' }));
+  const save = async (a, more) => { try { await POST('/api/automations/save', { automation: { ...a, ...more } }); skillsRefresh(); } catch (e) { errToast(e, 'Automation'); } };
+  for (const a of d.automations) box.append(el('div', { class: 'skill-item uauto' + (a.on ? '' : ' off utool'), style: areaStyle('command') }, el('div', { class: 'skill-chip', text: AUTO_WHEN.find(w => w[0] === a.when)[1].replace(/ \(.*/, '') }),
+    el('div', { class: 'skill-name', text: a.name + (a.on ? '' : ' (off)') }), el('div', { class: 'skill-desc' }, el('code', { text: a.command })),
+    el('div', { class: 'skill-meta', text: [a.match && 'only ' + a.match, a.folder ? 'in ' + basename(a.folder) : 'in every folder', a.outside ? 'outside the box' : 'in the box'].filter(Boolean).join(' · ') }),
+    el('div', { class: 'skill-acts' }, el('button', { class: 'link-btn card-link', text: 'Edit', onclick: () => automationForm(a) }), el('button', { class: 'link-btn card-link', text: a.on ? 'Turn off' : 'Turn on', onclick: () => save(a, { on: !a.on }) }),
+      el('button', { class: 'link-btn card-link', text: 'Delete', onclick: async () => { if (!await confirmBox('Delete automation', `Delete "${a.name}"?`, 'Delete', true)) return; try { await POST('/api/automations/delete', { id: a.id }); skillsRefresh(); } catch (e) { errToast(e, 'Automation'); } } }))));
+  if (!d.enabled) box.append(el('div', { class: 'git-note', text: 'Automations are switched off on this server (config "automations").' }));
+  return box;
+}
+async function automationForm(a = null, draft = null, problem = '') {
+  const v = draft || a || { when: 'edit', folder: S.ws ? S.ws.path : '' };
+  const field = (label, ...kids) => el('label', { class: 'task-field' }, el('span', { text: label }), ...kids);
+  const when = el('select', { class: 'dlg-input' }, AUTO_WHEN.map(([k, l]) => el('option', { value: k, text: l }))); when.value = v.when;
+  const name = el('input', { class: 'dlg-input', value: v.name || '', placeholder: 'Format the code', maxlength: '60' });
+  const match = el('input', { class: 'dlg-input', value: v.match || '', placeholder: '*.py, src/*.js (empty: every file)', maxlength: '200' });
+  const command = el('textarea', { class: 'plan-edit', rows: '3', maxlength: '4000' }); command.value = v.command || '';
+  const hint = el('small', { class: 'dlg-note' }), files = field('Only for these files', match);
+  const folder = el('select', { class: 'dlg-input' }, [...new Set([v.folder, S.ws ? S.ws.path : ''].filter(Boolean))].map(p => el('option', { value: p, text: 'Only in ' + basename(p) })), el('option', { value: '', text: 'In every folder' })); folder.value = v.folder || '';
+  const outside = el('input', { type: 'checkbox', checked: v.outside ? '' : null });
+  const sync = () => {
+    files.classList.toggle('hidden', when.value !== 'edit');
+    const [ph, text] = { edit: ['black "$STUDIO_FILE"', 'The file is in $STUDIO_FILE (all of them in $STUDIO_FILES, one per line).'], command: ['! echo "$STUDIO_COMMAND" | grep -q "docker"', 'The command is in $STUDIO_COMMAND. When yours fails, the agent\'s does not run and it reads what yours printed.'],
+      end: ['npm run lint', 'When it fails, the agent reads what it printed and fixes it, twice at most.'], done: ['curl -d "The agent is done" https://ntfy.sh/my-topic', 'How it ended is in $STUDIO_REASON and $STUDIO_SUMMARY. A message to your phone needs "Outside the box".'],
+      wait: ['curl -d "The agent waits for you" https://ntfy.sh/my-topic', 'What it asks about is in $STUDIO_ASK. A message to your phone needs "Outside the box".'] }[when.value];
+    command.placeholder = ph; hint.textContent = text;
+  };
+  when.onchange = sync; sync();
+  const body = el('div', { class: 'task-form' }, problem ? el('div', { class: 'skill-err', role: 'alert', text: problem }) : null, field('Name', name), field('When', when), files, field('Command', command, hint), field('Where', folder),
+    el('label', { class: 'skill-here' }, outside, ' Outside the box: with the internet and all your files, without asking'), el('small', { class: 'dlg-note', text: 'It runs without asking each time. In the box it can change only the project and has no internet. In a folder with the Sandbox on it always runs in the sandbox.' }));
+  const ok = await dialog({ title: a ? 'Edit automation' : 'New automation', body, small: false, buttons: [{ label: 'Cancel', value: false }, { label: 'Save', value: true, kind: 'primary' }] });
+  if (ok !== true) return;
+  const typed = { ...(a ? { id: a.id, on: a.on } : {}), name: name.value.trim(), when: when.value, match: match.value.trim(), command: command.value.trim(), folder: folder.value, outside: outside.checked };
+  try { await POST('/api/automations/save', { automation: typed }); toast('Saved. It runs from now on.', 'success', 3000); skillsRefresh(); }
+  catch (e) { automationForm(a, typed, e.message || 'Could not save the automation'); }
 }
 /* Your own tools: instructions the agent can fetch, or a command it can run with its input in $STUDIO_INPUT */
 async function userToolsSection() {
@@ -6962,7 +7041,7 @@ const A = {
   stick: true, doneSeen: false, retry: 0, stopping: false, queueHeld: false, lastReason: '', raf: 0, sendBusy: false,
 };
 const msgsEl = $('#msgs');
-const SSE_TYPES = ['user', 'words_left', 'text_fixed', 'status', 'token', 'thinking', 'tool_call', 'tool_result', 'approval', 'approval_resolved', 'rejection_allowed', 'file_changed', 'skill_saved', 'memory_saved', 'memory_forgot', 'plan', 'page_view', 'open_live', 'open_browser', 'open_android', 'android_view', 'tool_picture', 'tool_progress', 'sent_back', 'usage', 'check', 'git_branch', 'compacted', 'files', 'goal', 'timeskip', 'error', 'done', 'codex_usage', 'subagent', 'notice'];
+const SSE_TYPES = ['user', 'words_left', 'text_fixed', 'status', 'token', 'thinking', 'tool_call', 'tool_result', 'approval', 'approval_resolved', 'rejection_allowed', 'file_changed', 'skill_saved', 'memory_saved', 'memory_forgot', 'plan', 'page_view', 'open_live', 'open_browser', 'open_android', 'android_view', 'tool_picture', 'tool_progress', 'sent_back', 'usage', 'check', 'git_branch', 'compacted', 'files', 'goal', 'timeskip', 'error', 'done', 'codex_usage', 'subagent', 'notice', 'automation'];
 
 function scrollNow() { msgsEl.scrollTop = msgsEl.scrollHeight; }
 function scrollMaybe() { if (A.stick) scrollNow(); }
@@ -7177,7 +7256,8 @@ function addUser(text, ctx, att = {}, guided = false) {
     b.append(el('div', { class: 'u-acts' }, copyBtn,
       el('button', { class: 'u-act', title: 'Rewind to here: remove this message and everything after it, and put it back in the box', 'aria-label': 'Rewind to here', html: ico('undo', 13), onclick: () => rewindTo(b) }),
       el('button', { class: 'u-act', title: 'Branch from here: a new chat with everything before this message, and this message in the box', 'aria-label': 'Branch from here', html: ico('branch', 13), onclick: () => branchFrom(b) }),
-      el('button', { class: 'u-act again', title: 'Ask again: remove the answer and send this message again', 'aria-label': 'Ask again', html: ico('refresh', 13), onclick: () => askAgain(b) })));
+      el('button', { class: 'u-act again', title: 'Ask again: remove the answer and send this message again', 'aria-label': 'Ask again', html: ico('refresh', 13), onclick: () => askAgain(b) }),
+      el('button', { class: 'u-act save-cmd', title: 'Save this message as a command of yours', 'aria-label': 'Save as a command', html: ico('bookmark', 13), onclick: () => ownCommandForm(null, { text }) })));
   }
   addBlock(b);
 }
@@ -7956,6 +8036,25 @@ const DONE_WHY = {
   errors: 'The model kept failing, which often means the engine was stopped or unloaded. See the error above.',
   stuck: '', stopped: '', stop: '',
 };
+function automationBlock(d) {
+  const n = el('div', { class: 'm-check m-auto ' + (d.ok ? 'passed' : 'failed') }, el('span', { html: ico(d.ok ? 'check' : 'x', 13) }), el('b', { text: d.name }), ` your automation ${d.ok ? 'ran' : 'failed'} (${d.summary})`,
+    d.files ? ': ' + d.files.join(', ') : '');
+  if (d.output) n.append(el('details', {}, el('summary', { text: 'Output' }), el('pre', { text: `$ ${d.command}\n${d.output}` })));
+  return n;
+}
+function putBackButton(trash) {          // what a command in the box deleted or changed, as it was before it
+  const b = el('button', { class: 'btn sm put-back', text: 'Put back', onclick: async () => {
+    if (!await confirmBox('Put these files back', 'They return as they were before the command. What is there now goes to the trash.', 'Put back')) return;
+    b.disabled = true;
+    try {
+      const r = await POST('/api/agent/box_restore', { ws: S.ws.id, trash });
+      for (const p of r.restored) onDiskChanged(p);
+      refreshTreeSoon(); b.textContent = 'Put back';
+      toast(r.restored.length ? `${r.restored.length} file${r.restored.length === 1 ? '' : 's'} put back` : 'They are already as they were', 'success', 3000);
+    } catch (e) { b.disabled = false; errToast(e, 'Put back'); }
+  } });
+  return b;
+}
 function checkBlock(d) {
   const n = el('div', { class: 'm-check ' + d.status });
   const cmd = d.command ? el('code', { text: d.command }) : null;
@@ -8063,7 +8162,7 @@ function handleEvent(type, d, live) {
       toolResult(node, d); foldActivity(node); scrollMaybe(); break;
     }
     case 'notice': {             // something about the run the person should know, such as a model partly on the CPU
-      finishCur(); addBlock(el('div', { class: 'm-notice ' + (d.kind || ''), text: d.text || '' })); break;
+      finishCur(); addBlock(el('div', { class: 'm-notice ' + (d.kind || ''), text: d.text || '' }, d.put_back ? putBackButton(d.put_back) : null)); break;
     }
     case 'subagent': {           // a helper agent (the delegate tool): its task, its own calls inside, its findings at the end
       A.helpers = A.helpers || new Map();
@@ -8206,6 +8305,7 @@ function handleEvent(type, d, live) {
     case 'timeskip_decided': { const card = msgsEl.querySelector(`.m-timeskip[data-id="${d.id}"]`); if (card) timeskipDecided(card, d); break; }
     case 'goal': { A.goal = d.state === 'cleared' ? null : d; renderGoal(); if (live && d.state === 'active' && d.rounds) note(`The goal is not reached yet: round ${d.rounds}.`); break; }
     case 'check': { finishCur(); addBlock(checkBlock(d)); break; }
+    case 'automation': { if (!d.quiet || !d.ok) { finishCur(); addBlock(automationBlock(d)); } break; }
     case 'shell': { finishCur(); toolResult(shellCard(d.command), d); break; }
     case 'git_branch': { finishCur(); addBlock(branchBlock(d)); if (live) gitRefresh(); break; }
     case 'error': { finishCur(); addBlock(el('div', { class: 'm-err', text: d.text || 'Error' })); break; }
@@ -8490,13 +8590,52 @@ const COMMANDS = [
   } },
   { name: 'export', desc: 'Download this chat as a report', run: () => $('#chat-export').click() },
   { name: 'guide', args: 'words', desc: 'Open the guide to everything Studio does, searched for your words if you give any', run: arg => openGuide(arg || '') },
-  { name: 'help', desc: 'List these commands', run: () => note(['Commands:', ...COMMANDS.map(c => `/${c.name}${c.args ? ' <' + c.args + '>' : ''}: ${c.desc}`), '!command: run a shell command here, and tell the agent the result with your next message', '@file: attach a file to your message', '//text: send text that starts with a slash', 'The full guide: /guide, or Ctrl+K then Guide'].join('\n')) },
+  { name: 'help', desc: 'List these commands', run: async () => note(['Commands:', ...COMMANDS.map(c => `/${c.name}${c.args ? ' <' + c.args + '>' : ''}: ${c.desc}`), ...(await ownCommands(true)).map(c => `/${c.name}: ${c.description || c.text.split('\n')[0].slice(0, 90)} (${c.file ? 'this project' : 'yours'})`), 'Make your own in the Skills view: New command', '!command: run a shell command here, and tell the agent the result with your next message', '@file: attach a file to your message', '//text: send text that starts with a slash', 'The full guide: /guide, or Ctrl+K then Guide'].join('\n')) },
 ];
+/* Your own commands: /name sends a text written once (Skills view), and the project's own from .eidoloom/commands/*.md and the
+   like. Accents and capitals do not count in a name. */
+const OC = { mine: [], project: [], ws: null, t: 0 };
+const cmdKey = s => s.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/ς/g, 'σ');
+async function ownCommands(fresh) {
+  const ws = S.ws ? S.ws.id : '';
+  if (fresh || OC.ws !== ws || Date.now() - OC.t > 15000) {
+    try { const d = await GET('/api/commands', ws ? { ws } : {}); OC.mine = d.commands; OC.project = d.project; OC.ws = ws; OC.t = Date.now(); } catch { if (OC.ws !== ws) OC.project = []; }
+  }
+  return [...OC.mine, ...OC.project];
+}
+// {{args}} or $ARGUMENTS is where the words after the name go; without one they follow the text. A project's !{command} and
+// @{file}, as other agents write them, become words the agent acts on, so a command still asks as usual.
+function expandCommand(text, args) {
+  let out = text.replace(/!\{([^}]+)\}|!`([^`]+)`/g, (_, a, b) => `(run \`${(a || b).trim()}\` and use its output)`).replace(/@\{([^}]+)\}/g, (_, p) => '@' + p.trim());
+  const placed = /\{\{\s*args\s*\}\}|\$ARGUMENTS\b/g;
+  if (placed.test(out)) out = out.replace(placed, () => args);
+  else if (args) out += '\n\n' + args;
+  return out.trim();
+}
+async function useOwnCommand(c, args) {       // the text to send, or null when the person says no
+  const text = expandCommand(c.text, args);
+  if (c.file) {                               // a project's text is someone else's: shown once, and again when it changes
+    const seen = 'studio.cmdSeen.' + (S.ws ? S.ws.path : '') + '/' + c.name;
+    if (lsGet(seen) !== c.text) {
+      const ok = await dialog({ title: `/${c.name} comes from this project`, small: false, body: el('div', {}, el('p', { text: `The project's file ${c.file} wrote this message. It is sent as yours:` }), el('pre', { class: 'skill-steps', text })),
+        buttons: [{ label: 'Cancel', value: false }, { label: 'Send it', value: true, kind: 'primary' }] });
+      if (ok !== true) return null;
+      lsSet(seen, c.text);
+    }
+  }
+  if (c.plan && !A.running) A.planOnce = true;
+  return text;
+}
+// Returns true when the text was handled here, { send } for a text to send in its place.
 async function runInline(text) {
   if (text[0] === '!') { await runShell(text.slice(1).trim()); return true; }
-  const match = /^\/([a-zA-Z]+)(?:\s+([\s\S]*))?$/.exec(text);     // a path such as /etc/hosts does not match
+  const match = /^\/(\p{L}[\p{L}\p{M}\d_:-]*)(?:\s+([\s\S]*))?$/u.exec(text);     // a path such as /etc/hosts does not match
   if (!match) return false;
   const command = COMMANDS.find(c => c.name === match[1].toLowerCase());
+  if (!command) {
+    const own = (await ownCommands()).find(c => cmdKey(c.name) === cmdKey(match[1])) || (await ownCommands(true)).find(c => cmdKey(c.name) === cmdKey(match[1]));
+    if (own) { const send = await useOwnCommand(own, (match[2] || '').trim()); return send === null ? 'keep' : { send }; }
+  }
   if (!command) { note(`/${match[1]} is not a command. /help lists them. To send text starting with a slash, begin with //`); return true; }
   await command.run((match[2] || '').trim());
   return true;
@@ -8659,7 +8798,9 @@ async function agentSend({ queue = false, item = null } = {}) {
     A.sendBusy = true;
     let handled = false;
     try { handled = await runInline(text); } finally { A.sendBusy = false; }
-    if (handled) { if (inp.value.trim() === text) inp.value = ''; autosize(); return; }
+    if (handled === 'keep') return;
+    if (handled && handled.send) text = handled.send;
+    else if (handled) { if (inp.value.trim() === text) inp.value = ''; autosize(); return; }
   }
   if (A.running && !item) {
     // Files go with a new message, so a message carrying them waits for the run to end.
@@ -8794,11 +8935,13 @@ function renderCommandMenu() {
 }
 async function updateCommandMenu() {
   const inp = $('#agent-input'), before = inp.value.slice(0, inp.selectionStart), seq = ++M.seq;
-  const slash = /^\/([a-zA-Z]*)$/.exec(before);
+  const slash = /^\/([\p{L}\p{M}\d_:-]*)$/u.exec(before);
   if (slash && !inp.value.includes('\n')) {
-    const q = slash[1].toLowerCase();
+    const q = cmdKey(slash[1]), own = await ownCommands();
+    if (seq !== M.seq) return;
     M.kind = 'slash'; M.start = 0; M.sel = 0;
-    M.items = COMMANDS.filter(c => c.name.startsWith(q)).map(c => ({ label: '/' + c.name + (c.args ? ' <' + c.args + '>' : ''), desc: c.desc, command: c }));
+    M.items = COMMANDS.filter(c => c.name.startsWith(q)).map(c => ({ label: '/' + c.name + (c.args ? ' <' + c.args + '>' : ''), desc: c.desc, command: c }))
+      .concat(own.filter(c => cmdKey(c.name).startsWith(q)).map(c => ({ label: '/' + c.name, desc: (c.description || c.text.split('\n')[0].slice(0, 90)) + (c.file ? ' (this project)' : ' (yours)'), command: { name: c.name, args: /\{\{\s*args\s*\}\}|\$ARGUMENTS\b/.test(c.text) } })));
     renderCommandMenu();
     return;
   }

@@ -2,6 +2,7 @@
 """eidoloom acp: the agent inside an editor. A small editor of our own speaks the Agent Client Protocol with it over pipes,
 against private Studios and the mock model. python3 tests/test_acp.py  (ACP_RECORD=file keeps every message)"""
 import contextlib
+import glob
 import json
 import os
 import signal
@@ -227,6 +228,12 @@ def test_edit(gw):
     e.say(sid, "Please rename it")
     diffs = [c for x in e.rows() for c in x.get("content", []) if c["type"] == "diff"]
     check("in Auto nothing asks and the change is still shown", not e.asked and content(path) == "Demo\n" and len(diffs) == 1 and diffs[0]["oldText"] == "Sample\n", (e.asked, diffs))
+    os.makedirs(os.path.join(path, ".eidoloom", "commands"))
+    with open(os.path.join(path, ".eidoloom", "commands", "greet.md"), "w") as fh:
+        fh.write("---\ndescription: Says hello\n---\nhello {{args}} !{date}")
+    e.say(sid, "/greet you")
+    with open(sorted(glob.glob(os.path.join(TMP, "share", "eidoloom", "acp", "*", "*", "data", "sessions", "**", "*.json"), recursive=True), key=os.path.getmtime)[-1]) as fh:
+        check("a command of the project is sent as its text", "hello you (run `date` and use its output)" in fh.read())
     subprocess.run(["git", "init", "-q", path])
     e.call("session/set_mode", {"sessionId": sid, "modeId": "box"})
     e.say(sid, 'commands: ["echo fine", "git add -A"]')
