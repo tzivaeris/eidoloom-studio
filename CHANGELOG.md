@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- **Longer replies.** A reply may now have 32000 tokens instead of 8192, so a long file written in one call is no longer cut off before it runs. A model whose window is known gets at most a quarter of it, and a server that refuses the larger limit gets the request again with 8192. `max_reply_tokens` in the config still sets it.
 - **Tests that did not run say so.** A test command that found no tests, or whose test runner is not installed, now shows as "Tests did not run" (and in editors as a warning), not as failed tests, and never as passed.
 - **The box asks where it cannot protect large files.** In a folder with the Sandbox on, or past 2000 large files on this machine, files too big to copy cannot be made read-only, so auto-run in a box asks before each command there instead of running one whose changes could not all be put back.
 - A file you save while a boxed command runs is noted beside that command too, so it stays yours when Studio is restarted before the command is settled.

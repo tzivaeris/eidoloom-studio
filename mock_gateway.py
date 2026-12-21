@@ -11,6 +11,7 @@ Special cases:
   - model name contains "repeat": always calls list_files with the same arguments (exercises the nudge)
   - GET /_mock/requests returns a summary of every chat request received
   - "too long once": chat requests are refused as too long for the window (Strata's 400) until the chat starts from a summary, then it finishes
+  - POST /_mock/maxtokens {"limit": N} answers a request asking for more than N tokens by 400, like vLLM past max_model_len
   - POST /_mock/bias {"refuse": true} answers a request with logit_bias by 400, like Strata's split engine
   - MOCK_CONTEXT_TOKENS in the environment: report that context size on /api/strata/status
   - MOCK_STRATA=1: Strata's own server with no gateway (MOCK_STRATA_MODEL names its model, MOCK_STRATA_LOG gets the
@@ -130,6 +131,7 @@ def strata_own_status():
 
 # A Strata engine with session files, for Studio's session cache; off until a test posts /_mock/engine.
 PS = {"models": []}
+REPLY = {"limit": 0, "refused": 0}   # /_mock/maxtokens {"limit": N}: answer 400 to max_tokens over N, as vLLM does past max_model_len
 BIAS = {"refuse": False, "refused": 0}   # /_mock/bias {"refuse": true}: answer 400 to logit_bias, as the split engine does
 ENGINE = {"on": False, "pid": 1, "loaded": True, "saves": [], "restores": [], "files": [], "port": 0}
 CARD = {"on": False, "running": True, "busy": 0, "mode": "fixed", "pool_mib": 9216, "posts": [],
@@ -922,6 +924,14 @@ class Handler(BaseHTTPRequestHandler):
         elif self.path == "/_mock/ps":          # what Ollama says it has loaded, e.g. a model partly on the CPU
             PS["models"] = req.get("models") or []
             self.send_json(PS)
+        elif self.path == "/_mock/maxtokens":
+            REPLY.update(req)
+            self.send_json(dict(REPLY))
+        elif self.path == "/v1/chat/completions" and REPLY["limit"] and (req.get("max_tokens") or 0) > REPLY["limit"]:
+            REPLY["refused"] += 1
+            self.send_json({"error": {"type": "BadRequestError", "message": f"This model's maximum context length is {REPLY['limit'] + 4096} "
+                                      f"tokens. However, you requested {req['max_tokens'] + 4096} tokens (4096 in the messages, "
+                                      f"{req['max_tokens']} in the completion)."}}, 400)
         elif self.path == "/_mock/bias":
             BIAS.update(req)
             self.send_json(dict(BIAS))

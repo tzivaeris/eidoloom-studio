@@ -9886,6 +9886,28 @@ def test_script_ban(c, projects, gw_port):
         check("that model is then asked without it", sent and not any(r["logit_bias"] for r in sent))
     finally:
         c_post_json(gw_port, "/_mock/bias", {"refuse": False})
+    refused = c_post_json(gw_port, "/_mock/maxtokens", {"limit": 16384})["refused"]
+    try:
+        sid = c.post("/api/agent/sessions", {"ws": ws})[1]["id"]
+        sent = sent_for("hello with a long reply", sid)
+        check("a server that refuses a reply of 32000 tokens gets the request again with 8192, and the run goes on",
+              c_post_json(gw_port, "/_mock/maxtokens", {})["refused"] == refused + 1 and sent and sent[0]["max_tokens"] == 8192
+              and c.get(f"/api/agent/session?id={sid}")[1]["events"][-1]["type"] == "done", [r["max_tokens"] for r in sent])
+        sent = sent_for("hello once more", sid)
+        check("that model is then asked for 8192 from the start", sent and all(r["max_tokens"] == 8192 for r in sent), [r["max_tokens"] for r in sent])
+    finally:
+        c_post_json(gw_port, "/_mock/maxtokens", {"limit": 0})
+    keep = (sm.APP, sm.model_context, set(sm.REPLY_REFUSED))
+    sm.APP = types.SimpleNamespace(cfg={})
+    sm.model_context = lambda model: {"tiny:ctx8k": 8192, "big:ctx128k": 131072}.get(model)
+    try:
+        check("a reply may have 32000 tokens, a quarter of a small window, and what the config says",
+              (sm.reply_tokens(), sm.reply_tokens("tiny:ctx8k"), sm.reply_tokens("big:ctx128k"), sm.reply_tokens("unknown")) == (32000, 2048, 32000, 32000))
+        sm.APP.cfg["max_reply_tokens"] = 8192
+        check("the config's limit holds for every model", (sm.reply_tokens(), sm.reply_tokens("big:ctx128k")) == (8192, 8192))
+    finally:
+        sm.APP, sm.model_context = keep[:2]
+        sm.REPLY_REFUSED.clear(); sm.REPLY_REFUSED.update(keep[2])
     check("the vocabulary's own reading: lead bytes of those scripts (Arabic too), fullwidth forms, CJK pieces and Vietnamese; "
           "accented Latin and polytonic Greek stay", sm.vocab_script_bans(make_vocab(os.path.join(projects, "..", "vocab2"))) == [4, 5, 6, 7, 8, 9, 10, 11])
 
@@ -11332,8 +11354,8 @@ def test_all(c, tmp, sample, outside, gw_port, cfg_path, st_port):
 
     mock = lambda: c_get_json(gw_port, "/_mock/requests")["requests"]
     reqs = mock()
-    check("gateway got X-Application-Name and streaming, max_tokens 8192",
-          all(r["app"] == "Strata Studio" for r in reqs) and reqs[0]["stream"] and reqs[0]["max_tokens"] == 8192, reqs[0])
+    check("gateway got X-Application-Name and streaming, max_tokens 32000",
+          all(r["app"] == "Strata Studio" for r in reqs) and reqs[0]["stream"] and reqs[0]["max_tokens"] == 32000, reqs[0])
     sysprompt = reqs[0]["system"]
     check("system prompt: rules, tree, open file/selection",
           "expert software engineer" in sysprompt and "README.md" in sysprompt and "src/" in sysprompt

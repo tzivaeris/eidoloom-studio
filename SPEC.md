@@ -27,7 +27,8 @@ Layout: VS Code-like — file tree left, tabbed Monaco editor centre, agent chat
     (`index`, `id`, `function.name`, `function.arguments` pieces to concatenate). Always send header
     `X-Application-Name: Strata Studio` (the project's name before 2026-11-20, kept because the Ollama
     gateway's exemptions match it). If streaming fails or yields nothing usable, retry once with
-    `stream: false` and read `choices[0].message`. `max_tokens` default 8192, never above 16384.
+    `stream: false` and read `choices[0].message`. `max_tokens` is config `max_reply_tokens` (32000 by default), at most a
+    quarter of the model's window when it is known; a server that answers 400 to it gets the request again with 8192.
     The first request to a Strata model may take 30-60 s (model loading): use a long timeout (1200 s) and emit a
     `status` event "Waiting for the model (it may be loading)…".
 

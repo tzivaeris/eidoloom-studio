@@ -15911,7 +15911,7 @@ def call_model(run, messages):
 
 
 def call_model_here(run, messages):
-    payload = {"model": run.model, "messages": wire_messages(run.session["id"], messages), "max_tokens": reply_tokens()}
+    payload = {"model": run.model, "messages": wire_messages(run.session["id"], messages), "max_tokens": reply_tokens(run.model)}
     if run.session.get("effort") in EFFORTS:      # the chat's own choice; otherwise the gateway's profile decides
         payload["reasoning_effort"] = run.session["effort"]
     less = getattr(run, "think_less", None)
@@ -15949,6 +15949,11 @@ def call_model_here(run, messages):
                 SCRIPT_BAN["refused"].add(run.model)
                 print(f"script ban: {run.model} refused logit_bias, so it is sent without: {str(exc)[:200]}", flush=True)
                 payload.pop("logit_bias")
+            elif payload["max_tokens"] > REPLY_TOKENS_SAFE and " 400" in str(exc) and REPLY_REFUSED_RE.search(str(exc)):
+                # A server whose window or limit is smaller than the reply's room (vLLM's max_model_len): ask again.
+                REPLY_REFUSED.add(run.model)
+                print(f"reply limit: {run.model} refused max_tokens {payload['max_tokens']}, so it gets {REPLY_TOKENS_SAFE}", flush=True)
+                payload["max_tokens"] = REPLY_TOKENS_SAFE
             elif getattr(run, "think_less", None) and "reasoning_effort" in payload and " 400" in str(exc):
                 run.effort_refused = True       # a server that refuses the field: the note alone has to do
                 payload.pop("reasoning_effort")
@@ -16063,12 +16068,27 @@ CUT_CALL_NOTE = ("Studio note: your last reply reached the limit of {n} tokens a
                  "further replace_in_file calls, each well under the limit.")
 
 
-def reply_tokens():
-    """The most tokens one reply may have (config `max_reply_tokens`, 8192 by default)."""
+REPLY_TOKENS = 32000           # a reply's limit when the config does not set one
+REPLY_TOKENS_SAFE = 8192       # for a server that refused the larger limit
+REPLY_REFUSED = set()          # models whose server answered 400 to REPLY_TOKENS
+REPLY_REFUSED_RE = re.compile(r"max_tokens|max_completion_tokens|num_predict|context length|maximum context|too (?:many|large)", re.I)
+
+
+def reply_tokens(model=None):
+    """The most tokens one reply may have (config `max_reply_tokens`, REPLY_TOKENS by default). With `model`: at most a
+    quarter of the model's window when it is known, as `fit_context` sets aside, and REPLY_TOKENS_SAFE for a model whose
+    server refused more. At 8192 a long file written in one call was cut off and nothing ran (CUT_CALL_NOTE)."""
     try:
-        return max(1024, int(APP.cfg.get("max_reply_tokens") or 8192))
+        limit = max(1024, int(APP.cfg.get("max_reply_tokens") or REPLY_TOKENS))
     except (TypeError, ValueError):
-        return 8192
+        limit = REPLY_TOKENS
+    if model:
+        if model in REPLY_REFUSED:
+            limit = min(limit, REPLY_TOKENS_SAFE)
+        ctx = model_context(model)
+        if ctx:
+            limit = min(limit, max(1024, ctx // 4))
+    return limit
 
 
 def cut_call(result, calls):
@@ -17831,7 +17851,7 @@ def agent_loop(run):
                 retries += 1
                 guard_event(run, "triggered", "retry_cut_off", "cut_call" if call_cut else "cut_off", attempt=retries)
                 run.emit("status", text="The model's reply was incomplete. Asking it to send it again…")
-                history.append({"role": "user", "content": CUT_CALL_NOTE.format(n=reply_tokens()) if call_cut else RETRY_NOTE})
+                history.append({"role": "user", "content": CUT_CALL_NOTE.format(n=reply_tokens(run.model)) if call_cut else RETRY_NOTE})
                 save_session(run.session)
                 continue
             history.append({"role": "assistant", "content": result["content"]})
