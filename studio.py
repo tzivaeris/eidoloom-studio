@@ -8641,8 +8641,10 @@ TOOLS.append({"name": "open_preview", "description": "Show the user a page of a 
               "required": ["port"]})
 TOOLS.append({"name": "pull_request", "description": "Pull requests of this folder's GitHub repository. Studio talks to GitHub with the user's own token; you need no gh, token or push. "
               "Actions: list; read (number: its text, diff, comments and checks; long diffs come in parts, part 2 and on); "
-              "open (title, body, optional base and draft: pushes the committed work of the current branch, which must not be the base, and opens the pull request, or updates the one already open); "
-              "comment (number, body); reply (number, comment: the id of a comment on a line, body); "
+              "open (title, body, optional base and draft: pushes the committed work of the current branch, which must not be the base, and opens the pull request, or updates the one already open; "
+              "on an update a body replaces the whole description, so leave body out to keep it, or keep its lines); "
+              "comment (number, body: the pull request's own conversation); reply (number, comment: the id of a note on a line, which read lists, body): "
+              "to answer a note on a line use reply, not comment; "
               "review (number, body, notes: comments on lines the diff shows). The user sees and approves everything before it is sent, "
               "so write it as it should appear, and only when they asked for it.",
               "properties": {"action": {"type": "string", "enum": ["list", "read", "open", "comment", "reply", "review"]},
@@ -12158,6 +12160,9 @@ def outward_effect(run, command):
         dry = SAFE_FLAG_RE.search(text)     # git push --dry-run, npm publish --dry-run: they change nothing
         reasons += [why for pattern, why in OUTWARD_NETWORK if re.search(pattern, text)
                     and not (dry and why in ("it pushes to a Git remote", "it publishes a package"))]
+        if "it pushes to a Git remote" in reasons and github_for(run):     # git would use this machine's own logins, the tool the saved token
+            reasons[reasons.index("it pushes to a Git remote")] = ("it pushes to a Git remote with whatever logins this machine's git has "
+                                                                    "(the pull_request tool's open pushes the branch itself)")
         if WRITE_REQUEST_RE.search(text) and any(h.lower() not in LOCAL_HOSTS and not h.startswith("127.") for h in URL_HOST_RE.findall(text)):
             reasons.append("it sends data to a server outside this machine")
     if not sandboxed(run.ws):  # inside the folder's container these change only the container
@@ -22496,6 +22501,13 @@ def github_open(run, hub, repo, args):
                + (" The repository is public, so anyone can read it." if not info.get("private") else "")
                + (f" CAREFUL, these commits hold what looks like secrets: {box_names(secrets_in)}." if secrets_in else "")
                + (f" Not committed, so not in it: {box_names(left)}." if left else ""))
+    dropped = []
+    if now and body:                         # GitHub's edit replaces the description: say which of its lines would go
+        old = hub.call("GET", f"/repos/{repo}/pulls/{now['number']}").get("body") or ""
+        kept = {line.strip() for line in body.splitlines()}
+        dropped = [line.strip() for line in old.splitlines() if line.strip() and line.strip() not in kept]
+        if dropped:
+            warning += " The new text replaces the description, and these lines of it go: " + " / ".join(f"«{line[:120]}»" for line in dropped[:8]) + ("…" if len(dropped) > 8 else "") + "."
     sha = git(ws, "rev-parse", "HEAD").strip()
     refused = github_ask(run, "Update the pull request" if now else "Open a pull request", shown, warning)
     if refused:
@@ -22505,7 +22517,7 @@ def github_open(run, hub, repo, args):
     github.push(git_bundle(ws, branch), branch, f"{APP.cfg['github_url'].rstrip('/')}/{repo}.git", hub.token)
     pr = hub.edit(repo, now["number"], title, body or None) if now else hub.open(repo, branch, base, title, body, args.get("draft") is True)
     audit("github.pull_request", user=run.owner, repo=repo, number=pr["number"], branch=branch, updated=bool(now))
-    return True, f"{'Updated' if now else 'Opened'} #{pr['number']}", f"{'Updated' if now else 'Opened'} pull request #{pr['number']}: {pr['url']}" + (f"\nNot committed, so not in it: {box_names(left)}." if left else "")
+    return True, f"{'Updated' if now else 'Opened'} #{pr['number']}", f"{'Updated' if now else 'Opened'} pull request #{pr['number']}: {pr['url']}" + (f"\nNot committed, so not in it: {box_names(left)}." if left else "") + (f"\nThe description lost {len(dropped)} line(s) it had." if dropped else "")
 
 
 def git_bundle(ws, branch):
