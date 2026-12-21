@@ -90,5 +90,5 @@ Studio's own environment could be read inside its bubblewrap jails (the test cop
 
 ## Tests
 
-On this machine, everything installed: 2561 backend, 779 browser, 92 editor and 129 Android checks, none failed and none
-skipped. See `docs/TESTS.md`.
+On the test machine (Ubuntu 24.04, AMD Ryzen 9 5950X, 62 GB of memory, Radeon RX 7900 XTX, with every optional tool
+installed): 2561 backend, 779 browser, 92 editor and 129 Android checks, none failed and none skipped. See `docs/TESTS.md`.
