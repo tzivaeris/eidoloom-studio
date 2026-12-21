@@ -9,8 +9,8 @@ This release is about working the way other coding agents do, with a yes where i
 - **Evidence before the end:** the agent is no longer taken at its word that the work is done.
 
 Each was tried with three local models before it went out (below). To upgrade from 0.14.0, run `git pull` and then
-`./install.sh` again. Studio's folder in a project is renamed from `.strata-studio` to `.eidoloom-data` the first time
-the project is opened; nothing needs doing. The computer helper has not changed; it is still 0.08.
+`./install.sh` again. Studio's folder in a project gets its new name, `.eidoloom-data`, the first time the project is
+opened; nothing needs doing. The computer helper has not changed; it is still 0.08.
 
 ## Auto-run in a box
 
