@@ -12160,7 +12160,7 @@ def outward_effect(run, command):
         dry = SAFE_FLAG_RE.search(text)     # git push --dry-run, npm publish --dry-run: they change nothing
         reasons += [why for pattern, why in OUTWARD_NETWORK if re.search(pattern, text)
                     and not (dry and why in ("it pushes to a Git remote", "it publishes a package"))]
-        if "it pushes to a Git remote" in reasons and github_for(run):     # git would use this machine's own logins, the tool the saved token
+        if "it pushes to a Git remote" in reasons and getattr(run, "_github", False):     # decided with the run's tools; git would use this machine's own logins
             reasons[reasons.index("it pushes to a Git remote")] = ("it pushes to a Git remote with whatever logins this machine's git has "
                                                                     "(the pull_request tool's open pushes the branch itself)")
         if WRITE_REQUEST_RE.search(text) and any(h.lower() not in LOCAL_HOSTS and not h.startswith("127.") for h in URL_HOST_RE.findall(text)):
