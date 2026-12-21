@@ -1075,6 +1075,8 @@ button.sb-item:hover { background: var(--tint-2); color: var(--fg-bright); }
 .m-check.passed b, .m-check.passed svg { color: var(--ok); }
 .m-check.failed { border-left: 3px solid var(--err); }
 .m-check.failed b, .m-check.failed svg { color: var(--err-fg); }
+.m-check.not_run { border-left: 3px solid var(--warn); }
+.m-check.not_run b { color: var(--warn); }
 .m-check pre { margin: 6px 0 0; max-height: 220px; overflow: auto; font: 11.5px/1.5 var(--mono); white-space: pre-wrap; word-break: break-all; color: var(--fg-text); background: var(--bg-code); padding: 6px 8px; border-radius: 4px; }
 .m-check summary { cursor: pointer; margin-top: 4px; }
 .branch-acts { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-top: 2px; }

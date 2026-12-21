@@ -504,6 +504,8 @@ class Updates:
             self.notice("The earlier chat was summarized for the model, to make room.")
         elif kind == "goal" and ev.get("state") in ("paused", "done", "blocked"):
             self.notice(f"Goal {ev['state']}. {ev.get('why') or ''}".strip())
+        elif kind == "check" and ev.get("status") == "not_run":
+            self.notice(f"The tests did not run (`{ev.get('command') or ''}` found no tests, or its runner is not installed), so this work is not checked.", "warning")
         elif kind == "check" and ev.get("status") in ("passed", "failed"):
             call_id = f"check-{self.session.tag}-{ev.get('seq')}"
             self.call(call_id, f"Tests {ev['status']}: `{ev.get('command') or ''}`", "execute", "in_progress")

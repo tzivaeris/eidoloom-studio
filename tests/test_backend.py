@@ -3040,9 +3040,36 @@ def test_box_rollback(tmp, gw_port):
         sm.note_own_write(os.path.join(saved_root, "mine.py"))
         with open(os.path.join(saved_root, "its.py"), "w") as fh:
             fh.write("by the command\n")
+        sm.OWN_WRITES.clear()                                                              # Studio restarted before settling it
         lost, over, where = sm.box_settle(srun.ws, srun.box_copies.store, state)
-        check("a file the person saves from the editor while a boxed command runs is not taken for the command's change",
+        check("a file the person saves from the editor while a boxed command runs is not taken for the command's change, also after a restart",
               over == ["its.py"] and lost == [] and open(os.path.join(saved_root, "mine.py")).read() == "saved in the editor\n", (lost, over))
+        srun.box_copies.settled()
+        check("the saves noted beside a command go when it is settled", not os.path.exists(os.path.join(srun.box_copies.store, "saved.jsonl")))
+        big_root = os.path.join(tmp, "rollback-unprotected")
+        os.makedirs(big_root)
+        for i in range(3):
+            with open(os.path.join(big_root, f"data{i}.bin"), "wb") as fh:
+                fh.write(b"z" * 3000)
+        brun = types.SimpleNamespace(ws={"path": big_root, "id": "w"}, id="bare", auto_box=True, box_outside=set(), box_copies=None, events=[])
+        limit, boxcopy.FILE_LIMIT = boxcopy.FILE_LIMIT, 1000
+        saved_sandboxed, shares = sm.sandboxed, boxcopy.shares_blocks
+        boxcopy.shares_blocks = lambda a, b: False
+        try:
+            sm.sandboxed = lambda ws: True
+            in_container = sm.box_choice(brun, "python3 check.py")
+            sm.sandboxed = lambda ws: False
+            on_host = sm.box_unprotected(brun)
+            boxcopy.shares_blocks = lambda a, b: True
+            sm.sandboxed = lambda ws: True
+            reflinked = sm.box_unprotected(brun)
+        finally:
+            boxcopy.FILE_LIMIT, sm.sandboxed, boxcopy.shares_blocks = limit, saved_sandboxed, shares
+        check("in a container large files nothing can make read-only make the box ask; on this machine they are read-only; with shared blocks all are copied",
+              not in_container[0] and "3 large files" in in_container[1] and on_host == 0 and reflinked == 0, (in_container, on_host, reflinked))
+        check("a test run is passed, failed or not run, and one that found no tests or lacks its runner checked nothing",
+              (sm.test_state(True, "Ran 3 tests\nOK"), sm.test_state(False, "FAILED (failures=1)"), sm.test_state(False, "NO TESTS RAN"),
+               sm.test_state(True, "/usr/bin/python3: No module named pytest")) == ("passed", "failed", "not_run", "not_run"))
         if sm.bwrap_works():
             run.box_dir = None
             jail = sm.box_jail(run)

@@ -8099,6 +8099,11 @@ function checkBlock(d) {
   const cmd = d.command ? el('code', { text: d.command }) : null;
   if (d.status === 'none') { n.append('Studio found no tests to run, so it could not check this work.'); return n; }
   if (d.status === 'skipped') { n.append('Tests skipped: ', cmd); return n; }
+  if (d.status === 'not_run') {
+    n.append(el('b', { text: 'Tests did not run' }), ' Studio ran ', cmd, ', which found no tests or whose test runner is not installed, so this work is not checked.');
+    if (d.output) n.append(el('details', {}, el('summary', { text: 'Output' }), el('pre', { text: d.output })));
+    return n;
+  }
   const passed = d.status === 'passed';
   n.append(el('span', { html: ico(passed ? 'check' : 'x', 13) }), el('b', { text: passed ? 'Tests passed' : 'Tests failed' }), ' Studio ran ', cmd, '.');
   if (!passed && d.fed) n.append(' The agent was about to end; Studio sent it what failed, so it can fix it.');

@@ -132,10 +132,11 @@ class Copies:
         return state
 
     def settled(self):
-        try:
-            os.unlink(os.path.join(self.store, "state.json"))
-        except FileNotFoundError:
-            pass
+        for name in ("state.json", "saved.jsonl"):          # saved.jsonl: files the person saved while the command ran
+            try:
+                os.unlink(os.path.join(self.store, name))
+            except FileNotFoundError:
+                pass
 
 
 def changed(root, store, before):

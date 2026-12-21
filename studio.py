@@ -5717,19 +5717,37 @@ OWN_WRITES_KEEP = 2000
 
 
 def note_own_write(path):
+    """Remembers a save from the editor, in memory and beside each boxed command running in that folder (its state.json),
+    so a command settled after a restart (box_recover) is not blamed for it either."""
     try:
-        OWN_WRITES[os.path.realpath(path)] = boxcopy.stamp(path)[:3]
+        full, stamp = os.path.realpath(path), boxcopy.stamp(path)[:3]
     except OSError:
         return
+    OWN_WRITES[full] = stamp
     while len(OWN_WRITES) > OWN_WRITES_KEEP:
         OWN_WRITES.pop(next(iter(OWN_WRITES)))
+    for store, state in boxcopy.left_behind(os.path.join(APP.data_dir, "box")):
+        root = os.path.realpath((state or {}).get("root") or "")
+        if state and full.startswith(root + "/"):
+            try:
+                with open(os.path.join(store, "saved.jsonl"), "a") as fh:
+                    fh.write(json.dumps({"path": full, "stamp": stamp}) + "\n")
+            except OSError:
+                pass
 
 
-def saved_by_person(path):
+def saved_by_person(path, store=None):
     """Whether a file is as the person last saved it from the editor (and so not changed by a command since)."""
     try:
-        return OWN_WRITES.get(os.path.realpath(path)) == boxcopy.stamp(path)[:3]
+        full, now = os.path.realpath(path), boxcopy.stamp(path)[:3]
     except OSError:
+        return False
+    if OWN_WRITES.get(full) == now:
+        return True
+    try:
+        with open(os.path.join(store, "saved.jsonl")) as fh:
+            return any(json.loads(line).get("path") == full and json.loads(line).get("stamp") == now for line in fh if line.strip())
+    except (OSError, ValueError, TypeError):
         return False
 
 
@@ -12276,7 +12294,40 @@ def box_choice(run, command):
         if command in run.box_outside:
             return False, "it did not work in the box before"
     why = autobox.needs_yes(command, root, boxed=inside, made=lambda rel: made_in_run(run, rel), folder=root)
+    if not why:
+        bare = box_unprotected(run)
+        if bare:
+            why = (f"{bare} large file{'s' if bare != 1 else ''} of this project could not be put back if a command wrote into "
+                   f"{'them' if bare != 1 else 'it'} ({'in the container nothing makes them read-only' if inside else 'too many to make read-only'})")
     return not why, why
+
+
+def box_unprotected(run):
+    """How many files of the project the box could neither copy nor make read-only: the copies stop at boxcopy's limits where
+    the file system cannot share blocks, read-only binds exist only in bubblewrap on this machine, BOX_READ_ONLY_MAX at most."""
+    root = run.ws["path"]
+    if getattr(run, "box_copies", None) is not None:
+        shared = run.box_copies.shared
+    else:
+        os.makedirs(os.path.join(APP.data_dir, "box"), mode=0o700, exist_ok=True)
+        shared = boxcopy.shares_blocks(studio_folder(run.ws), os.path.join(APP.data_dir, "box"))
+    if shared:
+        return 0
+    big, total = 0, 0
+    for n, (full, _) in enumerate(iter_files(root, root)):
+        if n >= BOX_FILES:
+            break
+        try:
+            st = os.lstat(full)
+        except OSError:
+            continue
+        if not stat.S_ISREG(st.st_mode):
+            continue
+        if st.st_size > boxcopy.FILE_LIMIT or total + st.st_size > boxcopy.TOTAL_LIMIT:
+            big += 1
+        else:
+            total += st.st_size
+    return big if sandboxed(run.ws) else max(0, big - BOX_READ_ONLY_MAX)
 
 
 def box_jail(run):
@@ -12394,7 +12445,7 @@ def box_settle(ws, store, state, made=lambda rel: False, seen=None):
         written, gone = boxcopy.changed(root, store, state.get("before") or {})
         for rel in written + gone:
             done.add(rel)
-            if made(rel) or card(rel) or saved_by_person(os.path.join(root, rel)):
+            if made(rel) or card(rel) or saved_by_person(os.path.join(root, rel), store):
                 continue
             to_trash(rel, os.path.join(store, "files", rel), False)
             (lost if rel in gone else over).append(rel)
@@ -12402,7 +12453,7 @@ def box_settle(ws, store, state, made=lambda rel: False, seen=None):
             if rel in done or rel.startswith(".git/") and not git_gone:          # Git itself replaces and packs its files
                 continue
             now, old = os.path.join(root, rel), os.path.join(keep, rel)
-            if not os.path.lexists(old) or made(rel) or saved_by_person(now):
+            if not os.path.lexists(old) or made(rel) or saved_by_person(now, store):
                 continue
             missing = not os.path.lexists(now)
             if not missing and (os.path.samestat(os.lstat(now), os.lstat(old)) or card(rel)):
@@ -19242,6 +19293,11 @@ TESTS_RED_NOTE = ("Studio note: Studio ran the project's tests ({command}) befor
 NO_TESTS_RE = re.compile(r"^NO TESTS RAN$|^Ran 0 tests in|^no tests ran\b|\bno tests? (?:were )?(?:found|collected)\b|^\S*python\S*: No module named pytest$", re.I | re.M)
 
 
+def test_state(ok, output):
+    """passed, failed or not_run: a command that found no tests, or whose runner is missing, checked nothing either way."""
+    return "not_run" if ran_no_tests(output) else "passed" if ok else "failed"
+
+
 def ran_no_tests(output):
     """A test command that found no tests to run (unittest's exit 5 on a script that checks with assert), or a test runner
     that is not installed: it says nothing about the code, so it is not sent back as failing tests."""
@@ -19262,7 +19318,7 @@ def run_tests_now(run, why):
             return None
     run.emit("status", text=f"{why}: {command}")
     ok, summary, output = run_boxed(run, command) if boxed else run_online_if_allowed(run, command)
-    run.checked = {"command": command, "ok": ok, "summary": summary, "output": output[-4000:], "events": len(run.events)}
+    run.checked = {"command": command, "ok": ok, "state": test_state(ok, output), "summary": summary, "output": output[-4000:], "events": len(run.events)}
     return command, ok, summary, output
 
 
@@ -19391,7 +19447,7 @@ def check_finished_run(run, reason):
             return
         later = run.events[done.get("events", 0):]
         if not any(ev.get("type") in ("file_changed", "tool_call") for ev in later):     # nothing happened since: the same result
-            run.emit("check", status="passed" if done["ok"] else "failed", command=command, summary=done["summary"],
+            run.emit("check", status=done.get("state") or test_state(done["ok"], done["output"]), command=command, summary=done["summary"],
                      output=done["output"], claimed=reason == "finished")
             return
     boxed = not run.auto_commands and box_choice(run, command)[0]
@@ -19402,7 +19458,7 @@ def check_finished_run(run, reason):
             return
     run.emit("status", text=f"Running the tests: {command}")
     ok, summary, output = run_boxed(run, command) if boxed else run_online_if_allowed(run, command)
-    run.emit("check", status="passed" if ok else "failed", command=command, summary=summary, output=output[-4000:], claimed=reason == "finished")
+    run.emit("check", status=test_state(ok, output), command=command, summary=summary, output=output[-4000:], claimed=reason == "finished")
 
 
 def agent_main(run):

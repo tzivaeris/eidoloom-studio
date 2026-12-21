@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- **Tests that did not run say so.** A test command that found no tests, or whose test runner is not installed, now shows as "Tests did not run" (and in editors as a warning), not as failed tests, and never as passed.
+- **The box asks where it cannot protect large files.** In a folder with the Sandbox on, or past 2000 large files on this machine, files too big to copy cannot be made read-only, so auto-run in a box asks before each command there instead of running one whose changes could not all be put back.
+- A file you save while a boxed command runs is noted beside that command too, so it stays yours when Studio is restarted before the command is settled.
 - **Large files are read-only in the box.** Auto-run in a box keeps a copy of each file it may have to put back, up to 20 MB a file and 500 MB in all where the file system cannot share blocks. A larger file is now read-only inside the box, so a command that would write into it stops and asks to run outside, and everything a boxed command changes can be put back. One that deletes or replaces such a file was already covered.
 - **A file you save while a boxed command runs is yours.** It is no longer listed among the command's changes or offered to be put back.
 - **Commands that name your keys ask first.** A command on this machine that names Studio's own data folder, `~/.ssh`, the `gh` or cloud logins or a keyring, or asks `gh` or Git for a token, asks even with auto-run on. `SECURITY.md` says what this does and does not cover.
