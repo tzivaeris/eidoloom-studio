@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- **Large files are read-only in the box.** Auto-run in a box keeps a copy of each file it may have to put back, up to 20 MB a file and 500 MB in all where the file system cannot share blocks. A larger file is now read-only inside the box, so a command that would write into it stops and asks to run outside, and everything a boxed command changes can be put back. One that deletes or replaces such a file was already covered.
+- **A file you save while a boxed command runs is yours.** It is no longer listed among the command's changes or offered to be put back.
+- **Commands that name your keys ask first.** A command on this machine that names Studio's own data folder, `~/.ssh`, the `gh` or cloud logins or a keyring, or asks `gh` or Git for a token, asks even with auto-run on. `SECURITY.md` says what this does and does not cover.
+- **Long pull requests are read in full.** Comments, notes on lines, reviews and checks were read from GitHub's first page only (30 to 100 items); every page is read now, up to 1000 items.
 - **Tests that are a plain script run as one.** A project whose only test file is a Python script that checks with `assert` (no unittest, no pytest) was tested with `unittest discover`, which found no tests and exited 5, so Studio told the agent its tests failed and sent it back to work. Such a file now runs as `python3 test.py`, and a run that found no tests, or a test runner that is not installed, is no longer taken as failing tests. On a coding benchmark 8 of 48 runs had been sent back this way.
 
 ## 0.15.0 (2026-12-21)

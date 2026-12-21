@@ -41,6 +41,10 @@ def repo_of(remote, site):
     return repo_of("https://" + rest.group(1), site) if rest else ""
 
 
+PAGE = 100            # GitHub's largest page
+MOST = 1000           # items read from one list at most
+
+
 class GitHub:
     def __init__(self, api, token):
         self.api, self.token = api.rstrip("/"), token
@@ -80,8 +84,20 @@ class GitHub:
     def repo(self, repo):
         return self.call("GET", f"/repos/{repo}")
 
+    def every(self, path, key=None, most=MOST):
+        """Every page of a list, up to `most` items: GitHub gives at most 100 a page, and a long review has more."""
+        out, page = [], 1
+        while len(out) < most:
+            got = self.call("GET", f"{path}{'&' if '?' in path else '?'}per_page={PAGE}&page={page}")
+            items = ((got or {}).get(key) if key else got) or []
+            out += items
+            if len(items) < PAGE:
+                break
+            page += 1
+        return out[:most]
+
     def pulls(self, repo, state="open"):
-        return [pull_row(p) for p in self.call("GET", f"/repos/{repo}/pulls?per_page=30&state={state}")]
+        return [pull_row(p) for p in self.every(f"/repos/{repo}/pulls?state={state}", most=300)]
 
     def pull(self, repo, number):
         """Everything about one: its text, the diff, the conversation, the comments on lines and the checks."""
@@ -89,14 +105,14 @@ class GitHub:
         out = {**pull_row(p), "body": p.get("body") or "", "base": p["base"]["ref"], "files": p.get("changed_files"), "added": p.get("additions"),
                "removed": p.get("deletions"), "mergeable": p.get("mergeable"), "sha": p["head"]["sha"]}
         out["diff"] = self.call("GET", f"/repos/{repo}/pulls/{number}", accept="application/vnd.github.diff")
-        out["talk"] = [{"by": who(c), "text": c.get("body") or "", "at": c.get("created_at")} for c in self.call("GET", f"/repos/{repo}/issues/{number}/comments?per_page=100")]
+        out["talk"] = [{"by": who(c), "text": c.get("body") or "", "at": c.get("created_at")} for c in self.every(f"/repos/{repo}/issues/{number}/comments")]
         out["talk"] += [{"by": who(r), "text": f"[{(r.get('state') or '').lower().replace('_', ' ')}] {r.get('body') or ''}", "at": r.get("submitted_at")}
-                        for r in self.call("GET", f"/repos/{repo}/pulls/{number}/reviews?per_page=100") if r.get("body") or r.get("state") != "COMMENTED"]
+                        for r in self.every(f"/repos/{repo}/pulls/{number}/reviews") if r.get("body") or r.get("state") != "COMMENTED"]
         out["talk"].sort(key=lambda t: t["at"] or "")
         out["lines"] = [{"id": c["id"], "reply_to": c.get("in_reply_to_id"), "by": who(c), "path": c.get("path"), "line": c.get("line") or c.get("original_line"), "text": c.get("body") or ""}
-                        for c in self.call("GET", f"/repos/{repo}/pulls/{number}/comments?per_page=100")]
+                        for c in self.every(f"/repos/{repo}/pulls/{number}/comments")]
         try:
-            runs = (self.call("GET", f"/repos/{repo}/commits/{out['sha']}/check-runs?per_page=50") or {}).get("check_runs") or []
+            runs = self.every(f"/repos/{repo}/commits/{out['sha']}/check-runs", key="check_runs", most=300)
         except GitHubError:                   # a fine-grained token may not cover checks
             runs = None
         out["checks"] = None if runs is None else [{"name": r.get("name"), "state": r.get("conclusion") or r.get("status"), "url": r.get("html_url"),

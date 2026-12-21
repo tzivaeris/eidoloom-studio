@@ -70,6 +70,7 @@ class Copies:
         self.have = {}             # path -> the stamp (without the kernel's time, which a hard link changes) its copy was made at
         self.sizes, self.total = {}, 0
         self.unkept = 0            # files too big, or past the total, at the last refresh
+        self.unkept_paths = []     # which ones (a box on this machine makes them read-only, so nothing writes into them unkept)
 
     def copy_of(self, rel):
         return os.path.join(self.store, "files", rel)
@@ -82,7 +83,7 @@ class Copies:
 
     def refresh(self, paths):
         """Makes the copies say what the files say now. Called before a command, after its hard links were made."""
-        self.unkept = 0
+        self.unkept, self.unkept_paths = 0, []
         wanted = set(paths)
         for rel in [r for r in self.have if r not in wanted]:
             self.forget(rel)
@@ -98,6 +99,7 @@ class Copies:
                 size = now[1]
                 if not self.shared and (size > FILE_LIMIT or self.total + size > min(TOTAL_LIMIT, room)):
                     self.unkept += 1
+                    self.unkept_paths.append(rel)
                     continue
                 dest = self.copy_of(rel)
                 os.makedirs(os.path.dirname(dest), exist_ok=True)
@@ -105,6 +107,7 @@ class Copies:
                 if stamp(full)[:3] != now[:3]:           # written while it was read: no copy is better than half of two
                     self.forget(rel)
                     self.unkept += 1
+                    self.unkept_paths.append(rel)
                     continue
                 self.have[rel], self.sizes[rel] = now[:3], size
                 self.total += size

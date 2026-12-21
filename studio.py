@@ -5708,7 +5708,29 @@ def files_write(req):
         if not isinstance(expected, (int, float)) or abs(current - expected) > 1e-3:
             raise ApiError(409, "file changed on disk", mtime=current)
     write_bytes(path, content.encode("utf-8"))
+    note_own_write(path)
     return {"mtime": os.stat(path).st_mtime}
+
+
+OWN_WRITES = {}        # a file saved from the editor -> its stamp then, so a boxed command running meanwhile is not blamed for it
+OWN_WRITES_KEEP = 2000
+
+
+def note_own_write(path):
+    try:
+        OWN_WRITES[os.path.realpath(path)] = boxcopy.stamp(path)[:3]
+    except OSError:
+        return
+    while len(OWN_WRITES) > OWN_WRITES_KEEP:
+        OWN_WRITES.pop(next(iter(OWN_WRITES)))
+
+
+def saved_by_person(path):
+    """Whether a file is as the person last saved it from the editor (and so not changed by a command since)."""
+    try:
+        return OWN_WRITES.get(os.path.realpath(path)) == boxcopy.stamp(path)[:3]
+    except OSError:
+        return False
 
 
 @route("POST", "/api/files/create")
@@ -12103,6 +12125,29 @@ OUTWARD_LOCAL = [
     (r"(?:^|[\s;&|(])(?:pkill|killall)\s", "it ends processes by name, which may not be this run's"),
 ]
 OUTWARD_HOST = [(r"\bdocker\s+(?:rm|stop|kill|run|restart|compose\s+(?:up|down|rm|stop))\b", "it changes Docker containers on this machine")]
+# Where this account keeps keys and logins. A command on the host runs with the account's rights and can read them all; naming
+# one is asked about even with auto-run. A reading of the text, not a wall: only the box and the Sandbox keep these out of reach.
+SECRET_PLACES_RE = re.compile(r"(?:~|\$HOME|\$\{HOME\}|/home/[^/\s]+|/root)/\.(?:ssh|gnupg|aws|azure|kube|netrc|git-credentials|pypirc|npmrc|"
+                              r"docker/config\.json|config/(?:gh|gcloud|hub)|codex/auth\.json|local/share/keyrings|password-store)\b")
+SECRET_COMMAND_RE = re.compile(r"\bgh\s+auth\s+(?:token|status\s+(?:-t|--show-token))\b|\bgit\s+credential(?:-\w+)?\s+(?:fill|get)\b|"
+                               r"\bsecret-tool\s+lookup\b|\bsecurity\s+find-\w+-password\b")
+
+
+def secret_places(text, project=""):
+    """Why a command reaches this account's keys or Studio's own data (accounts, saved tokens), or ""."""
+    if SECRET_PLACES_RE.search(text) or SECRET_COMMAND_RE.search(text):
+        return "it reads where this machine keeps keys or logins"
+    home = os.path.expanduser("~")
+    places = [getattr(APP, "data_dir", ""), getattr(APP, "config_path", "")]
+    for place in {fn(p) for p in places if p for fn in (os.path.realpath, os.path.abspath)}:
+        if project and (project + "/").startswith(place + "/"):     # a project kept inside Studio's data (Time-skip's copy)
+            continue
+        names = [place] + (["~" + place[len(home):], "$HOME" + place[len(home):]] if place.startswith(home + "/") else [])
+        if any(re.search(re.escape(name) + r"(?![\w.-])", text) for name in names):
+            return "it reaches Studio's own data, where accounts and saved tokens are kept"
+    return ""
+
+
 WRITE_REQUEST_RE = re.compile(r"\b(?:curl|wget|http|https|xh)\b[^\n;|&]*?(?:-X\s*(?:POST|PUT|PATCH|DELETE)\b|--request\s+(?:POST|PUT|PATCH|DELETE)\b|"
                               r"\s(?:-d|--data(?:-\w+)?|-F|--form|-T|--upload-file|--post-data|--post-file|--method=(?:POST|PUT|PATCH|DELETE))\b)", re.I)
 URL_HOST_RE = re.compile(r"\bhttps?://([^/\s:'\"]+)", re.I)
@@ -12167,6 +12212,11 @@ def outward_effect(run, command):
             reasons.append("it sends data to a server outside this machine")
     if not sandboxed(run.ws):  # inside the folder's container these change only the container
         reasons += [why for pattern, why in OUTWARD_LOCAL + OUTWARD_HOST if re.search(pattern, text)]
+        secret = secret_places(text, os.path.realpath(run.ws["path"]))
+        if secret and getattr(run, "auto_box", False) and not getattr(run, "auto_commands", False) and box_choice(run, command)[0]:
+            secret = ""                    # the box hides the home folder, Studio's data with it
+        if secret:
+            reasons.append(secret)
         if phone_reached(text):
             reasons.append("it uses adb while the user's own phone is connected, so it can reach anything on that phone "
                            "(use the android tool for the app you are trying)")
@@ -12207,6 +12257,7 @@ BOX_NOTE = ("Studio note: this ran in a box: only the project can be written (no
 BOX_LOST_NOTE = ("Studio note: the command deleted files that were in the project before it: {list}. Studio kept them in the project's "
                  "trash ({trash}). If the user did not ask for that, put them back from there with cp.")
 BOX_FILES = 20000
+BOX_READ_ONLY_MAX = 2000          # large files made read-only in the box at most
 
 
 def box_choice(run, command):
@@ -12248,6 +12299,12 @@ def box_jail(run):
     for name in (".git", OWN_FOLDER, OLD_OWN_FOLDER):
         path = os.path.join(project, name)
         if os.path.exists(path):
+            jail += ["--ro-bind", path, path]
+    # files too big to copy are read-only in the box: a command that would write into one is stopped and asks to run outside,
+    # so whatever a boxed command changes can be put back (one that deletes or replaces them is kept by the hard links)
+    for rel in (run.box_copies.unkept_paths if run.box_copies else [])[:BOX_READ_ONLY_MAX]:
+        path = os.path.join(project, rel)
+        if os.path.isfile(path) and not os.path.islink(path):
             jail += ["--ro-bind", path, path]
     data = os.path.realpath(APP.data_dir)
     if data.startswith(project + "/"):                       # Studio's own folder open as a project: its accounts stay hidden
@@ -12300,7 +12357,11 @@ def box_links(run):
     state = copies.note(ws=run.ws["id"], session=run.session.get("id"), keep=keep, paths=paths if keep else [], had_git=os.path.lexists(git))
     if (too_many or copies.unkept) and not run.box_unkept:
         run.box_unkept = True
+        held = not sandboxed(run.ws) and keep and copies.unkept <= BOX_READ_ONLY_MAX
         run.emit("notice", text="This project has too many files for Studio to keep what a command deletes or overwrites inside a script, so auto-run in a box runs without that net here." if too_many else
+                 f"{copies.unkept} large file{'s' if copies.unkept != 1 else ''} of this project {'are' if copies.unkept != 1 else 'is'} read-only in the box, so a command that "
+                 f"writes into {'them' if copies.unkept != 1 else 'it'} asks to run outside (auto-run in a box keeps copies of files up to {boxcopy.FILE_LIMIT >> 20} MB, "
+                 f"{boxcopy.TOTAL_LIMIT >> 20} MB in all)." if held else
                  f"{copies.unkept} large file{'s' if copies.unkept != 1 else ''} of this project {'are' if copies.unkept != 1 else 'is'} kept "
                  f"{'only if a command deletes or replaces them, not if it writes into them' if keep else 'by nothing'} (auto-run in a box copies files up to {boxcopy.FILE_LIMIT >> 20} MB, {boxcopy.TOTAL_LIMIT >> 20} MB in all).")
     return state
@@ -12333,7 +12394,7 @@ def box_settle(ws, store, state, made=lambda rel: False, seen=None):
         written, gone = boxcopy.changed(root, store, state.get("before") or {})
         for rel in written + gone:
             done.add(rel)
-            if made(rel) or card(rel):
+            if made(rel) or card(rel) or saved_by_person(os.path.join(root, rel)):
                 continue
             to_trash(rel, os.path.join(store, "files", rel), False)
             (lost if rel in gone else over).append(rel)
@@ -12341,7 +12402,7 @@ def box_settle(ws, store, state, made=lambda rel: False, seen=None):
             if rel in done or rel.startswith(".git/") and not git_gone:          # Git itself replaces and packs its files
                 continue
             now, old = os.path.join(root, rel), os.path.join(keep, rel)
-            if not os.path.lexists(old) or made(rel):
+            if not os.path.lexists(old) or made(rel) or saved_by_person(now):
                 continue
             missing = not os.path.lexists(now)
             if not missing and (os.path.samestat(os.lstat(now), os.lstat(old)) or card(rel)):

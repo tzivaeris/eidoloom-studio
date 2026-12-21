@@ -55,6 +55,16 @@ itself, or a command written in a way the patterns do not know, is not recognise
 for an honest model, never as a security boundary: what keeps a command from your machine is the sandbox (with the
 internet off for folders that must stay local) and what the account Studio runs as is allowed to do.
 
+### Saved tokens and your other logins
+
+A command that runs on this machine, outside the box and the sandbox, runs as the account Studio runs as and can read
+everything that account can: Studio's own data folder (accounts, the GitHub token you saved), `~/.ssh`, the `gh` and
+cloud logins, keyrings. A command that names one of these places, or asks `gh` or Git for a token, asks even with
+auto-run on, but that is a reading of the text like the checks above. The box hides your home folder (only the project
+and the program folders are there), and the sandbox runs in its own container, so in either one a command cannot reach
+them. To keep a token out of reach of every command, keep auto-run off on this machine or use the box or the sandbox;
+only a separate account for Studio keeps it out of reach of programs you run yourself.
+
 ## What the sandbox does not protect
 
 - **The project folder itself.** The container can read and change everything in the project, including its `.git`
