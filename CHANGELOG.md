@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- **Answers as JSON for scripts.** `eidoloom run --schema` takes a JSON Schema (a file, or the JSON itself); the agent is asked to end with JSON that follows it, Studio checks the answer and sends it back up to twice with what is wrong, and standard output is then that JSON alone (exit code 1 when none came). From Python, `send(schema=...)`, then `output` in `wait()`. Schemas use the usual keywords for objects, arrays, strings, numbers, enums and `anyOf`; one with a keyword Studio cannot check is refused.
 - **Longer replies.** A reply may now have 32000 tokens instead of 8192, so a long file written in one call is no longer cut off before it runs. A model whose window is known gets at most a quarter of it, and a server that refuses the larger limit gets the request again with 8192. `max_reply_tokens` in the config still sets it.
 - **Tests that did not run say so.** A test command that found no tests, or whose test runner is not installed, now shows as "Tests did not run" (and in editors as a warning), not as failed tests, and never as passed.
 - **The box asks where it cannot protect large files.** In a folder with the Sandbox on, or past 2000 large files on this machine, files too big to copy cannot be made read-only, so auto-run in a box asks before each command there instead of running one whose changes could not all be put back.

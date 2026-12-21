@@ -8471,6 +8471,11 @@ class Run:
                 ev["stuck"] = self.stuck
             if isinstance(self.session.get("goal"), dict):
                 ev["goal"] = goal_public(self.session["goal"])
+            if getattr(self, "output_schema", None):     # eidoloom run --schema: the answer as JSON, or why there is none
+                if getattr(self, "output_errors", None) or not hasattr(self, "output"):
+                    ev["output_errors"] = getattr(self, "output_errors", None) or ["the run ended before an answer was checked"]
+                else:
+                    ev["output"] = self.output
             if self.silent and reason == "answered":
                 ev["silent"] = True
             elif reason == "answered" and self.worked and self.turns >= 2 and not self.plan_mode:
@@ -17674,6 +17679,160 @@ DEADLINE_NOTE = ("Studio note: about {left} of the {total} this run was given re
                  "is done and what is not.")
 
 
+# ---------------------------------------------------------------------------
+# Structured output: `eidoloom run --schema`, SDK send(schema=), /api/agent/send `output_schema`
+# ---------------------------------------------------------------------------
+
+OUTPUT_SCHEMA_MAX = 20000      # characters of the schema as JSON
+OUTPUT_TRIES = 2               # answers sent back for not following it before the run ends without one
+SCHEMA_TYPES = {"object", "array", "string", "number", "integer", "boolean", "null"}
+SCHEMA_NOTES = {"$schema", "$id", "title", "description", "default", "examples", "$comment"}
+SCHEMA_KEYS = SCHEMA_NOTES | {"type", "properties", "required", "items", "enum", "const", "additionalProperties", "anyOf",
+                              "minItems", "maxItems", "minimum", "maximum", "minLength", "maxLength"}
+OUTPUT_NOTE = ("Studio note: a program reads this run's answer. Do the work as asked, then give your answer as one JSON value "
+               "that follows this JSON Schema, with no other text and no code fence: as the summary of finish, or as your last "
+               "reply if you end without finish.\n{schema}")
+OUTPUT_BAD_NOTE = ("Studio note: your answer is not JSON that follows the schema: {errors}. Give it again as one JSON value that "
+                   "follows the schema, with no other text and no code fence.")
+
+
+def check_output_schema(schema):
+    """A schema Studio can check the answer against: the usual JSON Schema keywords for objects, arrays, strings, numbers,
+    enums and anyOf. A keyword it cannot check is refused, so the caller never trusts a rule that was not checked."""
+    if not isinstance(schema, dict):
+        raise ApiError(400, "output_schema must be a JSON object (a JSON Schema)")
+    if len(json.dumps(schema)) > OUTPUT_SCHEMA_MAX:
+        raise ApiError(400, f"output_schema is longer than {OUTPUT_SCHEMA_MAX} characters")
+
+    def walk(node, where):
+        if not isinstance(node, dict):
+            raise ApiError(400, f"output_schema: {where} must be an object")
+        unknown = sorted(set(node) - SCHEMA_KEYS)
+        if unknown:
+            raise ApiError(400, f"output_schema: {where} uses {', '.join(unknown)}, which Studio cannot check")
+        kinds = node.get("type")
+        for kind in (kinds if isinstance(kinds, list) else [kinds] if kinds is not None else []):
+            if kind not in SCHEMA_TYPES:
+                raise ApiError(400, f"output_schema: {where} has an unknown type {kind!r}")
+        for name, sub in (node.get("properties") or {}).items():
+            walk(sub, f"{where}.{name}")
+        if isinstance(node.get("items"), dict):
+            walk(node["items"], f"{where}[]")
+        if isinstance(node.get("additionalProperties"), dict):
+            walk(node["additionalProperties"], f"{where}.*")
+        for i, sub in enumerate(node.get("anyOf") or []):
+            walk(sub, f"{where} anyOf {i + 1}")
+        if "required" in node and not (isinstance(node["required"], list) and all(isinstance(k, str) for k in node["required"])):
+            raise ApiError(400, f"output_schema: {where}'s required must be a list of names")
+        if "enum" in node and not isinstance(node["enum"], list):
+            raise ApiError(400, f"output_schema: {where}'s enum must be a list")
+    walk(schema, "$")
+    return schema
+
+
+def schema_errors(value, schema, where="$"):
+    """What in `value` does not follow `schema` (checked by check_output_schema), at most 10 lines."""
+    errors = []
+
+    def is_kind(v, kind):
+        return {"object": isinstance(v, dict), "array": isinstance(v, list), "string": isinstance(v, str),
+                "boolean": isinstance(v, bool), "null": v is None,
+                "integer": isinstance(v, int) and not isinstance(v, bool) or isinstance(v, float) and v.is_integer(),
+                "number": isinstance(v, (int, float)) and not isinstance(v, bool)}[kind]
+
+    def walk(v, node, at):
+        if len(errors) >= 10:
+            return
+        kinds = node.get("type")
+        kinds = kinds if isinstance(kinds, list) else [kinds] if kinds else []
+        if kinds and not any(is_kind(v, k) for k in kinds):
+            errors.append(f"{at} should be {' or '.join(kinds)}, not {type(v).__name__ if v is not None else 'null'}")
+            return
+        if "const" in node and v != node["const"]:
+            errors.append(f"{at} should be {json.dumps(node['const'])}")
+        if "enum" in node and v not in node["enum"]:
+            errors.append(f"{at} should be one of {json.dumps(node['enum'])[:200]}")
+        if "anyOf" in node:
+            if not any(not schema_errors(v, sub, at) for sub in node["anyOf"]):
+                errors.append(f"{at} matches none of its anyOf choices")
+        if isinstance(v, dict):
+            props = node.get("properties") or {}
+            for name in node.get("required") or []:
+                if name not in v:
+                    errors.append(f"{at} lacks {name!r}")
+            for name, sub_v in v.items():
+                if name in props:
+                    walk(sub_v, props[name], f"{at}.{name}")
+                elif node.get("additionalProperties") is False:
+                    errors.append(f"{at} has {name!r}, which the schema does not allow")
+                elif isinstance(node.get("additionalProperties"), dict):
+                    walk(sub_v, node["additionalProperties"], f"{at}.{name}")
+        if isinstance(v, list):
+            if "minItems" in node and len(v) < node["minItems"]:
+                errors.append(f"{at} should have at least {node['minItems']} items, not {len(v)}")
+            if "maxItems" in node and len(v) > node["maxItems"]:
+                errors.append(f"{at} should have at most {node['maxItems']} items, not {len(v)}")
+            if isinstance(node.get("items"), dict):
+                for i, item in enumerate(v):
+                    walk(item, node["items"], f"{at}[{i}]")
+        if isinstance(v, str):
+            if "minLength" in node and len(v) < node["minLength"]:
+                errors.append(f"{at} should have at least {node['minLength']} characters")
+            if "maxLength" in node and len(v) > node["maxLength"]:
+                errors.append(f"{at} should have at most {node['maxLength']} characters")
+        if isinstance(v, (int, float)) and not isinstance(v, bool):
+            if "minimum" in node and v < node["minimum"]:
+                errors.append(f"{at} should be at least {node['minimum']}")
+            if "maximum" in node and v > node["maximum"]:
+                errors.append(f"{at} should be at most {node['maximum']}")
+    walk(value, schema, where)
+    return errors[:10]
+
+
+def parse_output(text):
+    """The JSON value an answer gives: the whole text, or inside a code fence, or the one value it holds beside words.
+    Returns (value, None) or (None, why)."""
+    text = (text or "").strip()
+    fence = re.fullmatch(r"```[\w-]*\s*\n(.*?)\n?```", text, re.S)
+    if fence:
+        text = fence[1].strip()
+    try:
+        return json.loads(text), None
+    except ValueError:
+        pass
+    found = []
+    decoder, i = json.JSONDecoder(), 0
+    while (m := re.compile(r"[\[{]").search(text, i)):
+        try:
+            value, end = decoder.raw_decode(text, m.start())
+            found.append(value)
+            i = end
+        except ValueError:
+            i = m.start() + 1
+    if len(found) == 1:
+        return found[0], None
+    return None, "it holds no JSON value" if not found else f"it holds {len(found)} JSON values, not one"
+
+
+def output_note(run, text):
+    """With an output schema: None when the answer follows it (kept as run.output), else the note that sends it back,
+    at most OUTPUT_TRIES times; after that the run ends with run.output_errors."""
+    schema = getattr(run, "output_schema", None)
+    if not schema:
+        return None
+    value, why = parse_output(text)
+    errors = [why] if why else schema_errors(value, schema)
+    if not errors:
+        run.output, run.output_errors = value, []
+        return None
+    run.output_errors = errors
+    if getattr(run, "output_tries", 0) >= OUTPUT_TRIES:
+        return None
+    run.output_tries = getattr(run, "output_tries", 0) + 1
+    guard_event(run, "triggered", "output_schema", "not_following", errors=errors[:3])
+    return OUTPUT_BAD_NOTE.format(errors="; ".join(errors))
+
+
 def deadline_note(run):
     end = getattr(run, "deadline", None)
     if not end or not APP.cfg.get("deadline_note", True) or getattr(run, "deadline_noted", False):
@@ -17921,6 +18080,11 @@ def agent_loop(run):
                 history.append({"role": "user", "content": note})
                 save_session(run.session)
                 continue
+            if (note := output_note(run, result["content"])):
+                run.emit("status", text="The answer does not follow the asked JSON schema. Sending it back…")
+                history.append({"role": "user", "content": note})
+                save_session(run.session)
+                continue
             if run.steered and run.tools_enabled:
                 # Steered mid-task, models often reply "Adding X now." without a call, which would end the run unfinished.
                 run.steered = False
@@ -18098,6 +18262,10 @@ def agent_loop(run):
             elif (note := automations_end_note(run, summary)):
                 run.emit("status", text="Your own check failed. Sending what it said to the model…")
                 history.append({"role": "user", "content": note + " Call finish again."})
+                finished = False
+            elif (note := output_note(run, summary)):
+                run.emit("status", text="The answer does not follow the asked JSON schema. Sending it back…")
+                history.append({"role": "user", "content": note + " Call finish again with it as the summary."})
                 finished = False
 
         if calls:
@@ -20657,6 +20825,11 @@ def agent_send(req):
             raise ApiError(400, f"{a['path']} is not in the folder")
     if any(a["kind"] == "image" for a in attachments) and known.get(model, {}).get("vision") is False:
         raise ApiError(400, f"{model} cannot see pictures; pick a model that can, or remove the picture")
+    schema = None
+    if req.field("output_schema") is not None:
+        if is_codex(model):
+            raise ApiError(400, "output_schema is not available for Codex runs")
+        schema = check_output_schema(req.field("output_schema"))
     if session_busy(session["id"]):
         raise ApiError(409, "a run is already active in this chat")
     APP.room.claim(req.current_user)
@@ -20666,6 +20839,9 @@ def agent_send(req):
     run.vision = model_sees(model, known)
     run.auto_box = req.field("auto_box") is True
     run.plan_mode = req.field("plan_mode") is True
+    if schema:                                   # a program reads the answer: JSON that follows this schema
+        run.output_schema = schema
+        run.notes.append(OUTPUT_NOTE.format(schema=json.dumps(schema, ensure_ascii=False)))
     limit = req.field("time_limit_s")
     if isinstance(limit, (int, float)) and not isinstance(limit, bool) and 0 < limit <= 7 * 86400:
         run.time_limit, run.deadline = float(limit), time.time() + float(limit)     # deadline_note

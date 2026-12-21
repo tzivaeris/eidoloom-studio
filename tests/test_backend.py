@@ -7597,6 +7597,16 @@ def test_cli(tmp, gw_port):
     check("--sandbox turns the folder's Sandbox on, and then there is no warning about this computer",
           boxed.returncode == 0 and "commands run on this computer" not in boxed.stderr and "--yes also says yes" not in boxed.stderr,
           (boxed.returncode, boxed.stderr[-400:]))
+    shaped = subprocess.run(cli + ["run", "--gateway", gw, "--model", "keystone:strata", "--dir", folder, "--schema",
+                                   '{"type": "object", "required": ["count"], "properties": {"count": {"type": "integer"}}}',
+                                   "Please give a json answer"], capture_output=True, text=True, timeout=300)
+    check("eidoloom run --schema prints only the JSON answer on standard output, exit code 0",
+          shaped.returncode == 0 and json.loads(shaped.stdout) == {"count": 2, "names": ["README.md", "src"]}, (shaped.stdout[-300:], shaped.stderr[-300:]))
+    shaped = subprocess.run(cli + ["run", "--gateway", gw, "--model", "keystone:strata", "--dir", folder, "--schema",
+                                   '{"type": "object", "required": ["count"], "properties": {"count": {"type": "integer"}}}',
+                                   "Please give a json answer stubbornly"], capture_output=True, text=True, timeout=300)
+    check("without an answer that follows it: nothing on standard output, why on standard error, exit code 1",
+          shaped.returncode == 1 and not shaped.stdout.strip() and "no answer that follows the schema" in shaped.stderr, (shaped.stdout[-300:], shaped.stderr[-300:]))
     nopw = subprocess.run(cli + ["run", "--url", "http://127.0.0.1:1", "--model", "m", "--dir", folder, "x"], capture_output=True, text=True,
                           timeout=60, env={k: v for k, v in os.environ.items() if k != "EIDOLOOM_PASSWORD"})
     check("a running Studio needs EIDOLOOM_PASSWORD, never a password on the command line", nopw.returncode != 0 and "EIDOLOOM_PASSWORD" in nopw.stderr, nopw.stderr)
@@ -7604,6 +7614,7 @@ def test_cli(tmp, gw_port):
                                                                capture_output=True, text=True, timeout=60).returncode != 0)
     sys.path.insert(0, ROOT)
     import eidoloom_sdk
+    from studio import schema_errors as sm_schema_errors
     with eidoloom_sdk.Studio.private(gw, folders=[folder]) as studio:
         ws = studio.open_folder(folder)
         run = studio.send(ws, "Please list the files", "quartz:strata")
@@ -7619,6 +7630,34 @@ def test_cli(tmp, gw_port):
               and one["message"].startswith("Please list the files"), one)
         check("the SDK runs the same: a private Studio, a run, its summary with tokens", result["reason"] == "finished" and result["tokens_out"] > 0
               and studio.chat(run.session)["model"] == "quartz:strata", result)
+        # structured output (eidoloom run --schema, SDK send(schema=)): the answer checked against a JSON Schema
+        schema = {"type": "object", "properties": {"count": {"type": "integer"}, "names": {"type": "array", "items": {"type": "string"}}},
+                  "required": ["count", "names"], "additionalProperties": False}
+        events = []
+        res = studio.send(ws, "Please give a json answer", "keystone:strata", schema=schema).wait(on_event=events.append)
+        guards = [e for e in events if e.get("type") == "guard_triggered" and e.get("guard") == "output_schema"]
+        check("an answer that does not follow the schema is sent back with what is wrong, and the right one comes back as output",
+              res["reason"] == "finished" and res.get("output") == {"count": 2, "names": ["README.md", "src"]} and "output_errors" not in res
+              and len(guards) == 1 and "$.count should be integer" in json.dumps(guards[0]), (res, guards))
+        res = studio.send(ws, "Please give a json answer stubbornly", "keystone:strata", schema=schema).wait()
+        check("an answer that never follows it is sent back twice, then the run ends with why and no output",
+              res["reason"] == "finished" and "output" not in res and any("$.count should be integer" in e for e in res.get("output_errors", [])), res)
+        res = studio.send(ws, "Please give a json answer as text", "keystone:strata", schema=schema).wait()
+        check("a last reply holding the JSON in a code fence counts too", res.get("output") == {"count": 3, "names": ["a", "b", "c"]}, res)
+        for bad, why in (([1], "a JSON object"), ({"type": "object", "patternProperties": {}}, "cannot check"),
+                         ({"type": "thing"}, "unknown type"), ({"properties": {"a": {"format": "email"}}}, "$.a uses format")):
+            try:
+                studio.send(ws, "hello", "keystone:strata", schema=bad)
+                check(f"a schema Studio cannot check is refused: {why}", False)
+            except eidoloom_sdk.StudioError as exc:
+                check(f"a schema Studio cannot check is refused: {why}", why in str(exc), str(exc))
+        check("schema errors name the place: required, extra names, enum, bounds and anyOf",
+              sm_schema_errors({"a": 5, "x": 1, "e": "z", "l": [], "u": True},
+                               {"type": "object", "required": ["a", "b"], "additionalProperties": False,
+                                "properties": {"a": {"type": "number", "maximum": 3}, "e": {"enum": ["y"]}, "l": {"type": "array", "minItems": 1},
+                                               "u": {"anyOf": [{"type": "string"}, {"type": "null"}]}}})
+              == ["$ lacks 'b'", "$.a should be at most 3", "$ has 'x', which the schema does not allow", '$.e should be one of ["y"]',
+                  "$.l should have at least 1 items, not 0", "$.u matches none of its anyOf choices"])
         # helper agents (the delegate tool, 2026-12-05): read-only tools, its calls marked, only its report back
         events = []
         hrun = studio.send(ws, "Please delegate to a helper", "quartz:strata")

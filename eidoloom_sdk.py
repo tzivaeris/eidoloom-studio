@@ -124,11 +124,12 @@ class Studio:
     def new_chat(self, ws):
         return self.call("POST", "/api/agent/sessions", {"ws": ws})["id"]
 
-    def send(self, ws, message, model, session=None, auto_apply=True, auto_commands=True, goal=False, effort=None, tools=None, minutes=None, auto_box=False):
+    def send(self, ws, message, model, session=None, auto_apply=True, auto_commands=True, goal=False, effort=None, tools=None, minutes=None, auto_box=False, schema=None):
         """Sends a message (a new chat unless session is given) and returns its Run. `tools`: "full", "lean" (only files,
         search and commands, no tool servers), or a list of tool names to turn off (Studio tools, "mcp:<server>",
         "user_tools"); the chat keeps it for later messages. `auto_box` with auto_commands False runs without asking only the
-        commands a box holds (Auto-run in a box)."""
+        commands a box holds (Auto-run in a box). `schema`: a JSON Schema the answer must follow; wait() then returns the
+        answer as `output`, or why there is none as `output_errors`."""
         session = session or self.new_chat(ws)
         if effort:
             self.call("POST", "/api/agent/session/settings", {"ws": ws, "id": session, "effort": effort})
@@ -140,6 +141,8 @@ class Studio:
         if tools is not None:
             body["tool_set"] = ({"set": tools, "off": []} if isinstance(tools, str)
                                 else {"set": "custom", "off": list(tools)} if tools else {"set": "full", "off": []})
+        if schema is not None:
+            body["output_schema"] = schema
         if minutes:
             body["time_limit_s"] = float(minutes) * 60      # Studio tells the model when little time is left
         data = self.call("POST", "/api/agent/send", body)
@@ -272,7 +275,7 @@ class Run:
 
     def wait(self, on_approval=None, on_event=None, minutes=None):
         """Follows the run to its end and returns a summary: {reason, summary, turns, calls, tokens_in, tokens_out,
-        seconds, files, errors}. on_approval(event) returns "accept" or "reject" for a card that asks (with the auto modes
+        seconds, files, errors}, plus output or output_errors when the run was sent with a schema. on_approval(event) returns "accept" or "reject" for a card that asks (with the auto modes
         on, only cards that must ask); by default they are refused. minutes stops the run after that long."""
         started, out = time.time(), {"reason": "lost", "summary": "", "turns": 0, "calls": 0, "tokens_in": 0, "tokens_out": 0,
                                      "files": [], "errors": []}
@@ -296,6 +299,9 @@ class Run:
                 out["errors"].append(str(ev.get("text"))[:300])
             elif kind == "done":
                 out["reason"], out["summary"] = ev.get("reason"), ev.get("summary") or ""
+                for key in ("output", "output_errors"):
+                    if key in ev:
+                        out[key] = ev[key]
             if minutes and time.time() - started > minutes * 60 and out["reason"] == "lost":
                 self.stop()
         out["seconds"] = round(time.time() - started, 1)

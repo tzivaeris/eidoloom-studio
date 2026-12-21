@@ -10,6 +10,8 @@ Special cases:
   - model name contains "nostream": streaming requests are refused with HTTP 400 (exercises the fallback)
   - model name contains "repeat": always calls list_files with the same arguments (exercises the nudge)
   - GET /_mock/requests returns a summary of every chat request received
+  - "json answer" (eidoloom run --schema): the wrong type first, then the right JSON after Studio's note; "stubbornly":
+    never; "as text": JSON in a code fence as the last reply
   - "too long once": chat requests are refused as too long for the window (Strata's 400) until the chat starts from a summary, then it finishes
   - POST /_mock/maxtokens {"limit": N} answers a request asking for more than N tokens by 400, like vLLM past max_model_len
   - POST /_mock/bias {"refuse": true} answers a request with logit_bias by 400, like Strata's split engine
@@ -166,6 +168,16 @@ def plan(req):
         return "", "Summary: the user asked to rename Sample to Demo in README.md; it is done and echo ok ran. Nothing is left to do.", None
     if "too long once" in user_text.lower():
         return "", "Done.", ("finish", {"summary": "Carried on after the summary."})
+    if "json answer" in user_text.lower() and req.get("tools"):
+        # eidoloom run --schema: a first answer with the wrong type, then the right one after Studio's note ("stubbornly":
+        # never); "as text": a reply in a code fence without finish
+        sent_back = sum(1 for m in messages[idx + 1:] if str(m.get("content", "")).startswith("Studio note: your answer is not JSON"))
+        if "as text" in user_text.lower():
+            return "", '```json\n{"count": 3, "names": ["a", "b", "c"]}\n```', None
+        if tools_seen == 0:
+            return "", "Looking.", ("list_files", {"path": "."})
+        good = sent_back and "stubbornly" not in user_text.lower()
+        return "", "", ("finish", {"summary": '{"count": 2, "names": ["README.md", "src"]}' if good else 'Found: {"count": "two"}'})
     if "repeat" in req.get("model", "") and req.get("tools"):
         return "Same again.", "Listing.", ("list_files", {"path": "."})
     if not req.get("tools") and str(messages[0].get("content", "")).startswith("You describe pictures") and isinstance(messages[-1].get("content"), list):
