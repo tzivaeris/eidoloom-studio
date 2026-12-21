@@ -1992,6 +1992,14 @@ def test_improvements(c, projects, cfg_path):
           and small({"t.rb": "", "test.rb": ""}) == "ruby test.rb"
           and "java -cp" in (small({"A.java": "", "ATest.java": "class ATest { public static void main(String[] a) {} }"}) or "")
           and small({"pom.xml": ""}) == "mvn -q test" and small({"ATest.java": "class ATest {}"}) is None)
+    check("a Python test script that checks with assert runs as a script, not through unittest (which finds no tests in it)",
+          small({"calc.py": "", "test.py": "from calc import f\nassert f(1) == 2\nprint('ok')\n"}) == "python3 test.py"
+          and small({"test_a.py": "import unittest\nclass T(unittest.TestCase): pass\n"}) == "python3 -m unittest discover -s . -p 'test*.py'"
+          and small({"test_a.py": "def test_one():\n    assert True\n"}) == "python3 -m pytest -q .")
+    check("a test run that found no tests is not taken as failing tests",
+          sm.ran_no_tests("----\nRan 0 tests in 0.000s\n\nNO TESTS RAN\n") and sm.ran_no_tests("no tests ran in 0.01s")
+          and sm.ran_no_tests("/usr/bin/python3: No module named pytest")
+          and not sm.ran_no_tests("Ran 3 tests in 0.1s\n\nFAILED (failures=1)"))
     checked = os.path.join(projects, "checked")
     os.makedirs(checked)
     with open(os.path.join(checked, "README.md"), "w") as fh:

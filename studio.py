@@ -18934,8 +18934,17 @@ def detect_test_command(root):
         return "python3 -m pytest -q"
     for folder, pattern in (("tests", "test*.py"), (".", "test*.py")):
         path = os.path.join(root, folder)
-        if os.path.isdir(path) and any(re.fullmatch(r"test.*\.py", name) for name in os.listdir(path)):
+        found = sorted(name for name in os.listdir(path) if re.fullmatch(r"test.*\.py", name)) if os.path.isdir(path) else []
+        if not found:
+            continue
+        texts = [read(os.path.join(folder, name)) for name in found]
+        if any(re.search(r"\bunittest\b|\bTestCase\b", text) for text in texts):
             return f"python3 -m unittest discover -s {folder} -p '{pattern}'"
+        # a plain script that checks with assert or prints (unittest would find no tests in it and fail with exit 5)
+        if len(found) == 1 and texts[0].strip() and not any(re.search(r"^\s*def test_", text, re.M) for text in texts):
+            return f"python3 {os.path.join(folder, found[0]) if folder != '.' else found[0]}"
+        return f"python3 -m pytest -q {folder}" if any(re.search(r"^\s*def test_", text, re.M) for text in texts) \
+            else f"python3 -m unittest discover -s {folder} -p '{pattern}'"
     if os.path.exists(os.path.join(root, "pom.xml")):
         return "mvn -q test"
     if os.path.exists(os.path.join(root, "build.gradle")) or os.path.exists(os.path.join(root, "build.gradle.kts")):
@@ -19169,6 +19178,15 @@ TESTS_RED_NOTE = ("Studio note: Studio ran the project's tests ({command}) befor
                   "summary. Do not edit, weaken or skip a test to make it pass unless the user asked for that.")
 
 
+NO_TESTS_RE = re.compile(r"^NO TESTS RAN$|^Ran 0 tests in|^no tests ran\b|\bno tests? (?:were )?(?:found|collected)\b|^\S*python\S*: No module named pytest$", re.I | re.M)
+
+
+def ran_no_tests(output):
+    """A test command that found no tests to run (unittest's exit 5 on a script that checks with assert), or a test runner
+    that is not installed: it says nothing about the code, so it is not sent back as failing tests."""
+    return bool(NO_TESTS_RE.search(output or ""))
+
+
 def run_tests_now(run, why):
     """Runs the project's test command under the usual approval rules. (command, ok, summary, output), or None when the
     project has none or the user said no."""
@@ -19194,7 +19212,7 @@ def tests_note(run, text=""):
         return None
     run.tests_fed = True
     got = run_tests_now(run, "Running the tests before the run ends")
-    if not got or got[1]:
+    if not got or got[1] or ran_no_tests(got[3]):
         return None
     command, _, summary, output = got
     run.emit("check", status="failed", command=command, summary=summary, output=output[-4000:], claimed=True, fed=True)

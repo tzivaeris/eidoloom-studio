@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **Tests that are a plain script run as one.** A project whose only test file is a Python script that checks with `assert` (no unittest, no pytest) was tested with `unittest discover`, which found no tests and exited 5, so Studio told the agent its tests failed and sent it back to work. Such a file now runs as `python3 test.py`, and a run that found no tests, or a test runner that is not installed, is no longer taken as failing tests. On a coding benchmark 8 of 48 runs had been sent back this way.
+
 ## 0.15.0 (2026-12-21)
 
 - **A pull request update says what it drops.** Two of the three models rewrote a pull request's description when they updated it and lost a line of it. The card of an update now names the description lines that would go. Where the pull request tool is offered, a `git push` command's card says it would use this machine's own Git logins, and the tool's description says a note on a line is answered with a reply, not a comment.
