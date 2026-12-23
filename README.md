@@ -11,7 +11,7 @@
   <a href="docs/BENCHMARK.md#the-guarded-arm-a-fourth-time-030"><img src="https://img.shields.io/badge/benchmark-119%2F120%20%C2%B7%20strict%20115-brightgreen" alt="Benchmark: 119 of 120 with the guards, 115 by the strict review"></a>
   <br>
   <img src="https://img.shields.io/badge/python-3.10%2B%20%C2%B7%20stdlib%20only-3776AB?logo=python&amp;logoColor=white" alt="Python 3.10 or newer, standard library only">
-  <img src="https://img.shields.io/badge/models-Ollama%20%C2%B7%20llama.cpp%20%C2%B7%20vLLM%20%C2%B7%20LM%20Studio%20%C2%B7%20Strata%20%C2%B7%20PolyStrata-6f42c1" alt="Models: Ollama, llama.cpp, vLLM, LM Studio, Strata, PolyStrata">
+  <img src="https://img.shields.io/badge/models-Okyloom%20%C2%B7%20Ollama%20%C2%B7%20llama.cpp%20%C2%B7%20vLLM%20%C2%B7%20LM%20Studio%20%C2%B7%20Strata%20%C2%B7%20PolyStrata-6f42c1" alt="Models: Okyloom, Ollama, llama.cpp, vLLM, LM Studio, Strata, PolyStrata">
   <img src="https://img.shields.io/badge/sandbox-Docker%2C%20per%20folder-2496ED?logo=docker&amp;logoColor=white" alt="Sandbox: Docker, per folder">
   <img src="https://img.shields.io/badge/server-Linux%20%C2%B7%20folders%20on%20Windows%20too-555" alt="Server on Linux; folders on Windows computers through the helper">
   <a href="LICENSE"><img src="https://img.shields.io/badge/licence-AGPL--3.0-blue" alt="Licence: AGPL-3.0"></a>
@@ -21,7 +21,8 @@
 
 Eidoloom Studio is an AI agent harness with a code editor around it, in your browser. The harness is everything that
 turns a model into an agent: the loop that plans and calls tools, the tools themselves, approvals and undo, context
-management, and checks after every edit. The model is yours and interchangeable: [Ollama](https://ollama.com),
+management, and checks after every edit. The model is yours and interchangeable:
+[Okyloom](https://github.com/tzivaeris/okyloom) (our own engine for AMD cards), [Ollama](https://ollama.com),
 [llama.cpp](https://github.com/ggml-org/llama.cpp), [vLLM](https://github.com/vllm-project/vllm),
 [LM Studio](https://lmstudio.ai), [Strata](https://github.com/Niko1221/Strata) or [PolyStrata](https://github.com/simplexai-labs/PolyStrata), on your own machine. Nothing goes to a cloud service unless you add one.
 
@@ -258,19 +259,21 @@ picture, video, voice, music and sound engines need a graphics card; Tools & set
 2. Open http://127.0.0.1:8790 and create the admin password.
 
 3. Get a model. Either install one with Studio itself: Account & settings → Tools & setup → **Local models**
-   installs [PolyStrata](https://github.com/simplexai-labs/PolyStrata) or [Strata](https://github.com/Niko1221/Strata)
+   installs [Okyloom](https://github.com/tzivaeris/okyloom) (Radeon RX 7000 cards),
+   [PolyStrata](https://github.com/simplexai-labs/PolyStrata) or [Strata](https://github.com/Niko1221/Strata)
    with a model that fits your machine, and Studio starts it whenever a chat picks it (see
-   [Local models](#local-models-strata-and-polystrata)). Or point Studio at a model server you already run: set
+   [Local models](#local-models-okyloom-strata-and-polystrata)). Or point Studio at a model server you already run: set
    `gateway` in `studio.config.json` (or in Account & settings → Models), then run `systemctl --user restart eidoloom-studio`.
 
    | Server | `gateway` | Notes |
    | --- | --- | --- |
+   | [Okyloom](https://github.com/tzivaeris/okyloom) | `http://127.0.0.1:9931` | `okyloom serve MODEL.gguf -c 131072`; or let Studio install and start it, see [Local models](#local-models-okyloom-strata-and-polystrata). |
    | [Ollama](https://ollama.com) | `http://127.0.0.1:11434` (the default) | Give it a long context, since agent prompts are 10–30K tokens: set `OLLAMA_CONTEXT_LENGTH=32768` or more for the Ollama service. |
    | [llama.cpp](https://github.com/ggml-org/llama.cpp) | `http://127.0.0.1:8080` | Start `llama-server` with `--jinja`, so tool calls work, and a large `-c`. An AMD build needs ROCm 6.3 or newer. |
    | [vLLM](https://github.com/vllm-project/vllm) | `http://127.0.0.1:8000` | Start it with `--enable-auto-tool-choice` and the model's `--tool-call-parser`. It reads models in their own format (AWQ, GPTQ, safetensors), not most GGUF files. |
    | [LM Studio](https://lmstudio.ai) | `http://127.0.0.1:1234` | Start its server in the Developer tab, or `lms server start` without a screen. On a 24 GB card, turn off the model's MTP drafting if it does not load. |
-   | [Strata](https://github.com/Niko1221/Strata) | `http://127.0.0.1:8080` | Its own server; or let Studio start it, see [Local models](#local-models-strata-and-polystrata). |
-   | [PolyStrata](https://github.com/simplexai-labs/PolyStrata) | `http://127.0.0.1:8080` | Its own server; or let Studio install and start it, see [Local models](#local-models-strata-and-polystrata). |
+   | [Strata](https://github.com/Niko1221/Strata) | `http://127.0.0.1:8080` | Its own server; or let Studio start it, see [Local models](#local-models-okyloom-strata-and-polystrata). |
+   | [PolyStrata](https://github.com/simplexai-labs/PolyStrata) | `http://127.0.0.1:8080` | Its own server; or let Studio install and start it, see [Local models](#local-models-okyloom-strata-and-polystrata). |
 
    If the server needs a key (`--api-key`), put it in `gateway_key`. An address ending in `/v1` works too.
 
@@ -296,15 +299,22 @@ and command cards to approve, undo, plans, goals, and Studio's tools (pictures, 
 Codex is for admins, in folders with the Sandbox off; its model runs on OpenAI's servers, so your code goes there, and
 it counts against your plan's Codex limits.
 
-## Local models: Strata and PolyStrata
+## Local models: Okyloom, Strata and PolyStrata
+
+**[Okyloom](https://github.com/tzivaeris/okyloom)** (MIT licence) is our own engine for AMD Radeon cards: llama.cpp tuned for the RX 7000 family, with the ROCm
+libraries it needs inside, so nothing is built or installed on the system. Tools & setup → Local models → Okyloom
+installs it with Qwen3.6-35B-A3B (22.7 GB), Inkling 2 Mini (17.6 GB) or Mistral 5 Nano 95B (53.4 GB, needs 64 GB of
+RAM), each checked against its sha256; a file PolyStrata already downloaded is used again. The first message to one of
+its models starts it. The model is listed in Account & settings → Models → More model servers, where you can also remove
+it. It is an early version, tried on an RX 7900 XTX, and its models read text, not pictures.
 
 [Strata](https://github.com/Niko1221/Strata) (MIT licence) runs Qwen3.8-Flash-Next, a 125B mixture-of-experts model, and
 its fine-tune Swift 1.5 on an ordinary graphics card with 64 GB of RAM. [PolyStrata](https://github.com/simplexai-labs/PolyStrata)
 (MIT licence), built on Strata, adds a second engine for more models, among them Qwen3.6-35B-A3B and Ornith 1.5 122B,
-with 128K of context. Eidoloom Studio was built and tested night after night with Strata. Both are separate projects
-by their own authors.
+with 128K of context. Eidoloom Studio was built and tested night after night with Strata. These two are separate
+projects by their own authors.
 
-**Install them from Studio.** Account & settings → Tools & setup → Local models lists PolyStrata and Strata, each with
+**Install Strata or PolyStrata from Studio.** Account & settings → Tools & setup → Local models lists both, each with
 the models that fit this machine's card, RAM and disk. Pick a model and press Install: Studio fetches the server at a
 tested version, its own setup builds the engine for your card (AMD or NVIDIA) and downloads the model, with the
 download's progress on the page. Nothing else is needed. The installed models appear in
@@ -340,13 +350,6 @@ recognises it and then:
   (this needs `slot_save_path` in the Strata profile);
 - unloads the model after `strata_idle_minutes` without requests (15), so the card is free for other work;
 - passes pictures to it, and lets you give its model a friendly name (Account & settings → Models → Rename).
-
-**On a Radeon RX 7000 card: Okyloom.** [Okyloom](https://github.com/tzivaeris/okyloom) (MIT licence) is a build of
-llama.cpp tuned for these cards, with the ROCm libraries it needs inside, so nothing is built or installed on the system.
-Tools & setup → Local models → Okyloom installs it with Qwen3.6-35B-A3B (22.7 GB), Inkling 2 Mini (17.6 GB) or Mistral 5
-Nano 95B (53.4 GB, needs 64 GB of RAM), each checked against its sha256; a file PolyStrata already downloaded is used
-again. It adds the model to Account & settings → Models → More model servers with the command that starts it, where you
-can also remove it. It is an early version, tried on an RX 7900 XTX only, and its models read text, not pictures.
 
 **Or let Studio start a Strata you installed yourself.** Set `strata_dir` to your Strata folder (or `polystrata_dir`
 to a PolyStrata folder) and `local_port` to a free port, for example:

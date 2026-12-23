@@ -49,8 +49,8 @@
 <rect x="20" y="972" width="560" height="206" rx="12" fill="#f6f8fa" stroke="#d1d9e0" stroke-width="1.5"/>
 <text x="300.0" y="1008" font-size="22" font-weight="600" fill="#1f2328" text-anchor="middle">Model server</text>
 <text x="300.0" y="1034" font-size="16" font-weight="400" fill="#59636e" text-anchor="middle">yours, interchangeable</text>
-<text x="300.0" y="1072" font-size="18" font-weight="400" fill="#1f2328" text-anchor="middle">Ollama · llama.cpp</text>
-<text x="300.0" y="1102" font-size="18" font-weight="400" fill="#1f2328" text-anchor="middle">vLLM · LM Studio</text>
+<text x="300.0" y="1072" font-size="18" font-weight="400" fill="#1f2328" text-anchor="middle">Okyloom · Ollama</text>
+<text x="300.0" y="1102" font-size="18" font-weight="400" fill="#1f2328" text-anchor="middle">llama.cpp · vLLM · LM Studio</text>
 <text x="300.0" y="1132" font-size="18" font-weight="400" fill="#1f2328" text-anchor="middle">Strata · PolyStrata</text>
 <text x="300.0" y="1162" font-size="18" font-weight="400" fill="#59636e" text-anchor="middle">or Codex (OpenAI)</text>
 <line x1="240.0" y1="1184" x2="240.0" y2="1242" stroke="#0969da" stroke-width="2.5" marker-end="url(#head)" marker-start="url(#head)"/><text x="260.0" y="1219.0" font-size="16" font-weight="400" fill="#59636e" text-anchor="start">stdio or HTTP (MCP), from studio.py</text>

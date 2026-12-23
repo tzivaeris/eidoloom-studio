@@ -73,7 +73,7 @@ def draw(t):
     box(770, 20, 190, 160, t["box"], t["line"])
     text(865, 46, "Model server", 15, weight=600, anchor="middle")
     text(865, 64, "yours, interchangeable", 11.5, t["muted"], anchor="middle")
-    for i, line in enumerate(["Ollama · llama.cpp", "vLLM · LM Studio", "Strata"]):
+    for i, line in enumerate(["Okyloom · Ollama", "llama.cpp · vLLM", "LM Studio · Strata"]):
         text(865, 92 + i * 21, line, 13, anchor="middle")
     text(865, 164, "or Codex (OpenAI)", 11.5, t["muted"], anchor="middle")
 
