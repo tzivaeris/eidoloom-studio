@@ -22920,17 +22920,90 @@ def backups_dir(data_dir):
     return os.path.join(os.path.dirname(data_dir), "backups")
 
 
+BACKUP_IN_MEMORY = 32 << 20         # a file up to this size is read whole before it is archived, so it may change meanwhile
+
+
+def sqlite_copy(path):
+    """The bytes of an SQLite database as of one moment, with what is still in its -wal file, while others write to it."""
+    folder = tempfile.mkdtemp(prefix="studio-backup-")
+    try:
+        copy = os.path.join(folder, "copy")
+        source = sqlite3.connect(f"file:{urllib.parse.quote(path)}?mode=ro", uri=True, timeout=30)
+        try:
+            target = sqlite3.connect(copy)
+            try:
+                source.backup(target)
+            finally:
+                target.close()
+        finally:
+            source.close()
+        with open(copy, "rb") as fh:
+            return fh.read()
+    finally:
+        shutil.rmtree(folder, ignore_errors=True)
+
+
+def backup_file(archive, path, name):
+    """Adds one file of data/ as it is now. The folder is in use: a file gone since it was listed is left out."""
+    try:
+        with open(path, "rb") as fh:
+            info = archive.gettarinfo(name, name, fh)
+            info.type, info.linkname, info.size = tarfile.REGTYPE, "", os.fstat(fh.fileno()).st_size   # hard links too, each with its contents
+            head = fh.read(16)
+            fh.seek(0)
+            if head == b"SQLite format 3\0":
+                content = sqlite_copy(path)
+            elif info.size <= BACKUP_IN_MEMORY:
+                content = fh.read()
+            else:
+                archive.addfile(info, fh)
+                return
+    except FileNotFoundError:
+        return
+    info.size = len(content)
+    archive.addfile(info, io.BytesIO(content))
+
+
+def backup_tree(archive, folder, name):
+    """Adds a folder of data/ and what is in it, but not a database's -wal and -shm files: sqlite_copy holds their part."""
+    try:
+        archive.add(folder, arcname=name, recursive=False)
+        entries = sorted(os.scandir(folder), key=lambda e: e.name)
+    except FileNotFoundError:
+        return
+    names = {e.name for e in entries}
+    for e in entries:
+        inside = name + "/" + e.name
+        if e.name in BACKUP_SKIP or (e.name[-4:] in ("-wal", "-shm") and e.name[:-4] in names):
+            continue
+        if e.is_symlink():
+            try:
+                archive.add(e.path, arcname=inside, recursive=False)
+            except FileNotFoundError:
+                pass
+        elif e.is_dir():
+            backup_tree(archive, e.path, inside)
+        elif e.is_file():
+            backup_file(archive, e.path, inside)
+
+
 def make_backup(data_dir, keep):
     """Write data/ to a private archive, then drop the oldest. It holds password hashes, so only this user can read it."""
     folder = backups_dir(data_dir)
     os.makedirs(folder, mode=0o700, exist_ok=True)
     os.chmod(folder, 0o700)
+    for left in glob.glob(os.path.join(folder, ".studio-data-*.tar.gz.tmp")):     # from a Studio stopped in the middle of one
+        try:
+            if time.time() - os.stat(left).st_mtime > 3600:
+                os.remove(left)
+        except FileNotFoundError:
+            pass
     name = f"studio-data-{time.strftime('%Y%m%d-%H%M%S')}.tar.gz"
     tmp = os.path.join(folder, "." + name + ".tmp")
     descriptor = os.open(tmp, os.O_CREAT | os.O_WRONLY | os.O_TRUNC, 0o600)
     try:
         with os.fdopen(descriptor, "wb") as raw, tarfile.open(fileobj=raw, mode="w:gz") as archive:
-            archive.add(data_dir, arcname="data", filter=lambda m: None if set(m.name.split("/")) & BACKUP_SKIP else m)
+            backup_tree(archive, data_dir, "data")
         os.replace(tmp, os.path.join(folder, name))
     finally:
         if os.path.exists(tmp):
@@ -24156,7 +24229,7 @@ def backup_loop():
             if not backups or time.time() - backups[0]["time"] > hours * 3600:
                 try:
                     make_backup(APP.data_dir, APP.cfg["backup_keep"])
-                except (OSError, tarfile.TarError) as exc:
+                except (OSError, tarfile.TarError, sqlite3.Error) as exc:
                     print(f"backup failed: {exc}", flush=True)
         time.sleep(600)
 
@@ -24170,7 +24243,7 @@ def admin_backups(req):
 def admin_backup_now(req):
     try:
         return {"name": make_backup(APP.data_dir, APP.cfg["backup_keep"])}
-    except (OSError, tarfile.TarError) as exc:
+    except (OSError, tarfile.TarError, sqlite3.Error) as exc:
         raise ApiError(500, f"backup failed: {exc}")
 
 

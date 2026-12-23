@@ -10,9 +10,11 @@ import math
 import os
 import shutil
 import socket
+import sqlite3
 import struct
 import subprocess
 import sys
+import tarfile
 import tempfile
 import threading
 import time
@@ -2119,6 +2121,46 @@ def test_improvements(c, projects, cfg_path):
     for _ in range(4):
         sm.make_backup(folder2, 2)
         time.sleep(1.05)
+    # data/ is in use while it is archived: a database another connection writes to, files that go away or grow
+    busy = os.path.join(tempfile.mkdtemp(), "data")
+    os.makedirs(os.path.join(busy, "sessions"))
+    open(os.path.join(busy, "sessions", "a.json"), "w").write("{}")
+    open(os.path.join(busy, "zz-gone.json"), "w").write("{}")
+    os.symlink("sessions/a.json", os.path.join(busy, "link"))
+    os.link(os.path.join(busy, "sessions", "a.json"), os.path.join(busy, "sessions", "b.json"))
+    con = sqlite3.connect(os.path.join(busy, "energy.sqlite3"))
+    con.execute("PRAGMA journal_mode=WAL")
+    con.execute("CREATE TABLE t (n INTEGER)")
+    con.execute("INSERT INTO t VALUES (7)")
+    con.commit()
+    waiting = os.path.getsize(os.path.join(busy, "energy.sqlite3-wal")) > 0
+    real_copy = sm.sqlite_copy
+
+    def copy_then_lose(path):
+        os.remove(os.path.join(busy, "zz-gone.json"))
+        return real_copy(path)
+    sm.sqlite_copy = copy_then_lose
+    os.makedirs(sm.backups_dir(busy))
+    left = [os.path.join(sm.backups_dir(busy), f".studio-data-2026010{n}-000000.tar.gz.tmp") for n in (1, 2)]
+    for f in left:
+        open(f, "w").close()
+    os.utime(left[0], (1, 1))
+    try:
+        name = sm.make_backup(busy, 2)
+    finally:
+        sm.sqlite_copy = real_copy
+    con.close()
+    out = tempfile.mkdtemp()
+    with tarfile.open(os.path.join(sm.backups_dir(busy), name)) as archive:
+        names = sorted(archive.getnames())
+        same = archive.extractfile("data/sessions/b.json").read() == archive.extractfile("data/sessions/a.json").read() == b"{}"
+        open(os.path.join(out, "energy.sqlite3"), "wb").write(archive.extractfile("data/energy.sqlite3").read())
+    back = sqlite3.connect(os.path.join(out, "energy.sqlite3"))
+    rows = back.execute("SELECT n FROM t").fetchall()
+    back.close()
+    check("a backup made while data/ is in use holds the database with its newest rows, and a file that goes away does not stop it",
+          waiting and same and rows == [(7,)] and names == ["data", "data/energy.sqlite3", "data/link", "data/sessions", "data/sessions/a.json", "data/sessions/b.json"], (waiting, rows, names))
+    check("an unfinished archive of an earlier Studio is removed, one that may still be written is not", [os.path.exists(f) for f in left] == [False, True])
     check("only the newest backups are kept", len(sm.list_backups(folder2)) == 2)
     context = next(e for e in run_agent(c, repo_ws, c.post("/api/agent/sessions", {"ws": repo_ws})[1]["id"], "hello there")[1] if e["type"] == "usage")
     check("usage carries the context size when known", "context_tokens" in context, context)

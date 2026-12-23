@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- **Backups no longer fail while Studio works.** The daily backup of `data/` stopped when a file went away while it was being archived, most often the energy log's temporary files, and was tried again every ten minutes. The energy database is now copied as of one moment, with its newest entries, a file that is gone is left out, and an unfinished archive from a Studio that was stopped meanwhile is removed.
 - **Okyloom in Tools & setup.** On a Radeon RX 7000 card, Local models can now install [Okyloom](https://github.com/tzivaeris/okyloom), an engine built on llama.cpp that comes ready built with the ROCm libraries it needs, with Qwen3.6-35B-A3B, Inkling 2 Mini or Mistral 5 Nano 95B. Its own check of the card and the system runs before a model is downloaded, and a model file already on the machine is used again. An early version, tried on an RX 7900 XTX.
 - A download that its server refuses or does not have (401, 403, 404) now fails at once instead of after four tries.
 - **Answers as JSON for scripts.** `eidoloom run --schema` takes a JSON Schema (a file, or the JSON itself); the agent is asked to end with JSON that follows it, Studio checks the answer and sends it back up to twice with what is wrong, and standard output is then that JSON alone (exit code 1 when none came). From Python, `send(schema=...)`, then `output` in `wait()`. Schemas use the usual keywords for objects, arrays, strings, numbers, enums and `anyOf`; one with a keyword Studio cannot check is refused.
