@@ -8471,7 +8471,7 @@ class Run:
                 ev["stuck"] = self.stuck
             if isinstance(self.session.get("goal"), dict):
                 ev["goal"] = goal_public(self.session["goal"])
-            if getattr(self, "output_schema", None):     # eidoloom run --schema: the answer as JSON, or why there is none
+            if getattr(self, "output_schema", None) is not None:     # eidoloom run --schema: the answer as JSON, or why there is none
                 if getattr(self, "output_errors", None) or not hasattr(self, "output"):
                     ev["output_errors"] = getattr(self, "output_errors", None) or ["the run ended before an answer was checked"]
                 else:
@@ -17696,36 +17696,96 @@ OUTPUT_BAD_NOTE = ("Studio note: your answer is not JSON that follows the schema
                    "follows the schema, with no other text and no code fence.")
 
 
+OUTPUT_SCHEMA_DEPTH = 64       # objects and lists inside each other, in a schema and in an answer
+SCHEMA_COUNTS = ("minItems", "maxItems", "minLength", "maxLength")
+
+
+def json_depth(value):
+    """How many objects and lists of a JSON value are inside each other."""
+    depth, level = 0, [value]
+    while level := [v for v in level if isinstance(v, (dict, list))]:
+        depth += 1
+        level = [x for v in level for x in (v.values() if isinstance(v, dict) else v)]
+    return depth
+
+
+def json_same(a, b):
+    """Whether two JSON values are equal as JSON Schema means it: 1 and 1.0 are, true and 1 are not (Python says they are)."""
+    if isinstance(a, bool) or isinstance(b, bool):
+        return a is b
+    if isinstance(a, dict) and isinstance(b, dict):
+        return a.keys() == b.keys() and all(json_same(a[k], b[k]) for k in a)
+    if isinstance(a, list) and isinstance(b, list):
+        return len(a) == len(b) and all(map(json_same, a, b))
+    return a == b
+
+
+def strict_json_decoder():
+    """JSON as its standard has it. Python's own reads NaN and Infinity, and makes infinity of a number too large, such as 1e999."""
+    def refuse(name):
+        raise ValueError(f"{name} is not JSON")
+
+    def number(text):
+        value = float(text)
+        return value if math.isfinite(value) else refuse(text)
+    return json.JSONDecoder(parse_constant=refuse, parse_float=number)
+
+
 def check_output_schema(schema):
     """A schema Studio can check the answer against: the usual JSON Schema keywords for objects, arrays, strings, numbers,
-    enums and anyOf. A keyword it cannot check is refused, so the caller never trusts a rule that was not checked."""
+    enums and anyOf. A keyword it cannot check, or one whose value has the wrong form, is refused, so the caller never
+    trusts a rule that was not checked, and checking an answer cannot fail on the schema itself."""
+    def bad(why):
+        raise ApiError(400, f"output_schema: {why}")
+
     if not isinstance(schema, dict):
         raise ApiError(400, "output_schema must be a JSON object (a JSON Schema)")
-    if len(json.dumps(schema)) > OUTPUT_SCHEMA_MAX:
+    if json_depth(schema) > OUTPUT_SCHEMA_DEPTH:
+        bad(f"more than {OUTPUT_SCHEMA_DEPTH} objects and lists inside each other")
+    try:
+        size = len(json.dumps(schema, allow_nan=False))
+    except ValueError:
+        bad("NaN and Infinity are not JSON")
+    if size > OUTPUT_SCHEMA_MAX:
         raise ApiError(400, f"output_schema is longer than {OUTPUT_SCHEMA_MAX} characters")
 
     def walk(node, where):
         if not isinstance(node, dict):
-            raise ApiError(400, f"output_schema: {where} must be an object")
+            bad(f"{where} must be an object")
         unknown = sorted(set(node) - SCHEMA_KEYS)
         if unknown:
-            raise ApiError(400, f"output_schema: {where} uses {', '.join(unknown)}, which Studio cannot check")
-        kinds = node.get("type")
-        for kind in (kinds if isinstance(kinds, list) else [kinds] if kinds is not None else []):
-            if kind not in SCHEMA_TYPES:
-                raise ApiError(400, f"output_schema: {where} has an unknown type {kind!r}")
-        for name, sub in (node.get("properties") or {}).items():
-            walk(sub, f"{where}.{name}")
-        if isinstance(node.get("items"), dict):
+            bad(f"{where} uses {', '.join(unknown)}, which Studio cannot check")
+        if "type" in node:
+            kinds = node["type"] if isinstance(node["type"], list) else [node["type"]]
+            if not kinds:
+                bad(f"{where}'s type is an empty list")
+            for kind in kinds:
+                if not isinstance(kind, str) or kind not in SCHEMA_TYPES:
+                    bad(f"{where} has an unknown type {kind!r}")
+        if "properties" in node:
+            if not isinstance(node["properties"], dict):
+                bad(f"{where}'s properties must be an object")
+            for name, sub in node["properties"].items():
+                walk(sub, f"{where}.{name}")
+        if "items" in node:
             walk(node["items"], f"{where}[]")
-        if isinstance(node.get("additionalProperties"), dict):
+        if "additionalProperties" in node and not isinstance(node["additionalProperties"], bool):
             walk(node["additionalProperties"], f"{where}.*")
-        for i, sub in enumerate(node.get("anyOf") or []):
-            walk(sub, f"{where} anyOf {i + 1}")
+        if "anyOf" in node:
+            if not isinstance(node["anyOf"], list) or not node["anyOf"]:
+                bad(f"{where}'s anyOf must be a list of at least one schema")
+            for i, sub in enumerate(node["anyOf"]):
+                walk(sub, f"{where} anyOf {i + 1}")
         if "required" in node and not (isinstance(node["required"], list) and all(isinstance(k, str) for k in node["required"])):
-            raise ApiError(400, f"output_schema: {where}'s required must be a list of names")
-        if "enum" in node and not isinstance(node["enum"], list):
-            raise ApiError(400, f"output_schema: {where}'s enum must be a list")
+            bad(f"{where}'s required must be a list of names")
+        if "enum" in node and not (isinstance(node["enum"], list) and node["enum"]):
+            bad(f"{where}'s enum must be a list of at least one value")
+        for key in SCHEMA_COUNTS:
+            if key in node and (not isinstance(node[key], int) or isinstance(node[key], bool) or node[key] < 0):
+                bad(f"{where}'s {key} must be a whole number, 0 or more")
+        for key in ("minimum", "maximum"):
+            if key in node and (not isinstance(node[key], (int, float)) or isinstance(node[key], bool)):
+                bad(f"{where}'s {key} must be a number")
     walk(schema, "$")
     return schema
 
@@ -17748,9 +17808,9 @@ def schema_errors(value, schema, where="$"):
         if kinds and not any(is_kind(v, k) for k in kinds):
             errors.append(f"{at} should be {' or '.join(kinds)}, not {type(v).__name__ if v is not None else 'null'}")
             return
-        if "const" in node and v != node["const"]:
+        if "const" in node and not json_same(v, node["const"]):
             errors.append(f"{at} should be {json.dumps(node['const'])}")
-        if "enum" in node and v not in node["enum"]:
+        if "enum" in node and not any(json_same(v, x) for x in node["enum"]):
             errors.append(f"{at} should be one of {json.dumps(node['enum'])[:200]}")
         if "anyOf" in node:
             if not any(not schema_errors(v, sub, at) for sub in node["anyOf"]):
@@ -17792,16 +17852,19 @@ def schema_errors(value, schema, where="$"):
 def parse_output(text):
     """The JSON value an answer gives: the whole text, or inside a code fence, or the one value it holds beside words.
     Returns (value, None) or (None, why)."""
+    decoder, too_deep = strict_json_decoder(), f"it has more than {OUTPUT_SCHEMA_DEPTH} objects and lists inside each other"
     text = (text or "").strip()
     fence = re.fullmatch(r"```[\w-]*\s*\n(.*?)\n?```", text, re.S)
     if fence:
         text = fence[1].strip()
     try:
-        return json.loads(text), None
+        value = decoder.decode(text)
+        return (value, None) if json_depth(value) <= OUTPUT_SCHEMA_DEPTH else (None, too_deep)
     except ValueError:
         pass
-    found = []
-    decoder, i = json.JSONDecoder(), 0
+    except RecursionError:
+        return None, too_deep
+    found, i = [], 0
     while (m := re.compile(r"[\[{]").search(text, i)):
         try:
             value, end = decoder.raw_decode(text, m.start())
@@ -17809,8 +17872,10 @@ def parse_output(text):
             i = end
         except ValueError:
             i = m.start() + 1
+        except RecursionError:
+            return None, too_deep
     if len(found) == 1:
-        return found[0], None
+        return (found[0], None) if json_depth(found[0]) <= OUTPUT_SCHEMA_DEPTH else (None, too_deep)
     return None, "it holds no JSON value" if not found else f"it holds {len(found)} JSON values, not one"
 
 
@@ -17818,7 +17883,7 @@ def output_note(run, text):
     """With an output schema: None when the answer follows it (kept as run.output), else the note that sends it back,
     at most OUTPUT_TRIES times; after that the run ends with run.output_errors."""
     schema = getattr(run, "output_schema", None)
-    if not schema:
+    if schema is None:                           # {} is a schema too: any JSON value follows it
         return None
     value, why = parse_output(text)
     errors = [why] if why else schema_errors(value, schema)
@@ -20839,7 +20904,7 @@ def agent_send(req):
     run.vision = model_sees(model, known)
     run.auto_box = req.field("auto_box") is True
     run.plan_mode = req.field("plan_mode") is True
-    if schema:                                   # a program reads the answer: JSON that follows this schema
+    if schema is not None:                       # a program reads the answer: JSON that follows this schema
         run.output_schema = schema
         run.notes.append(OUTPUT_NOTE.format(schema=json.dumps(schema, ensure_ascii=False)))
     limit = req.field("time_limit_s")

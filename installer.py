@@ -872,7 +872,7 @@ class Installer:
         vram = max([g.get("vram_gb") or 0 for g in cards] or [0])
         for c in item.get("choices", []):
             why, room = "", c.get("disk_gb", 12)                    # beside the model: what the engine and its build take
-            here = bool(c.get("files")) and all(self.model_file(c, f) for f in c["files"])
+            here = bool(c.get("files")) and all(self.model_files(c, f) for f in c["files"])
             download = 0 if here else c["download_gb"]
             if item.get("gfx") and (not vram or m.get("arch") != "x86_64"):
                 why = f"needs one of the {OKYLOOM['cards']} on an x86_64 machine"
@@ -1255,16 +1255,14 @@ class Installer:
         return os.path.isfile(os.path.join(OPT, "okyloom", "current", "okyloom")) \
             and any(first in s.get("command", "") for s in (listed() if listed else []))
 
-    def model_file(self, choice, spec):
-        """A model file already on this machine, by name and size: Okyloom's own, or the one PolyStrata downloaded; or None."""
+    def model_files(self, choice, spec):
+        """The files on this machine with a model file's name and size: Okyloom's own, then the one PolyStrata downloaded."""
         name, size = os.path.basename(spec[2]), spec[3]
         get = self.hooks.get("config_get")
         poly = os.path.expanduser((get("polystrata_dir") if get else "") or os.path.join(OPT, "PolyStrata")).rstrip("/")
-        for f in [os.path.join(OPT, "okyloom", "models", choice["id"], name)] + glob.glob(glob.escape(poly) + "-data/models/*/" + glob.escape(name)) \
-                + glob.glob(glob.escape(os.path.join(OPT, "models")) + "/*/" + glob.escape(name)):
-            if os.path.isfile(f) and os.path.getsize(f) == size:
-                return f
-        return None
+        found = [os.path.join(OPT, "okyloom", "models", choice["id"], name)] + glob.glob(glob.escape(poly) + "-data/models/*/" + glob.escape(name)) \
+                + glob.glob(glob.escape(os.path.join(OPT, "models")) + "/*/" + glob.escape(name))
+        return [f for f in found if os.path.isfile(f) and os.path.getsize(f) == size]
 
     def okyloom_engine(self):
         """Okyloom's ready archive, checked against its pinned sha256, in ~/.local/opt/okyloom/<version>, with `current`
@@ -1304,18 +1302,24 @@ class Installer:
         first = self.okyloom_model(spec)
         for repo, rev, path, size, sha in spec["files"]:
             target = os.path.join(os.path.dirname(first), os.path.basename(path))
-            here = self.model_file(spec, (repo, rev, path, size, sha))
-            if here == target:
-                continue
-            if here:
+            ready = False
+            for here in self.model_files(spec, (repo, rev, path, size, sha)):
                 self.log(f"   {os.path.basename(path)} is already on this machine; checking it")
-                if self.sha256(here) == sha:
+                if self.sha256(here) != sha:        # also Okyloom's own: a name and a size do not say what is inside
+                    self.log(f"   {here} does not match its sha256, so it is not used")
+                    continue
+                if here != target:
                     os.makedirs(os.path.dirname(target), exist_ok=True)
                     try:
-                        os.link(here, target)       # the same file under a second name: it takes no room, and stays when the other goes
-                        continue
+                        os.link(here, target + ".link")       # the same file under a second name: it takes no room, and stays when the other goes
+                        os.replace(target + ".link", target)
                     except OSError:
                         self.log("   it is on another disk: downloading a copy")
+                        continue
+                ready = True
+                break
+            if ready:
+                continue
             self.fetch(f"https://huggingface.co/{repo}/resolve/{rev}/{path}", target, size=size, sha=sha)
         listed, add = self.hooks.get("model_servers"), self.hooks.get("add_model_server")
         servers = listed() if listed else []
@@ -1750,7 +1754,7 @@ class Installer:
     def engine_files(self, item):
         for repo, rev, path, size, sha, folder in item.get("files", []):
             dest = os.path.join(OPT, "comfyui", "models", folder, os.path.basename(path))
-            if self.model_size((repo, rev, path, size, sha, folder)) == size:
+            if self.intact(os.path.join(OPT, "comfyui", "models", folder, os.path.basename(path)), size, sha):
                 self.log(f"   {os.path.basename(path)} is already here")
                 continue
             self.log(f"   downloading {os.path.basename(path)} ({size / 2 ** 30:.1f} GB) from {repo}")
@@ -1772,11 +1776,23 @@ class Installer:
             path = os.path.join(dest, f["path"])
             if f["path"].startswith("/") or ".." in f["path"].split("/"):
                 raise Fail(f"{repo} lists a file outside its folder: {f['path']}")
-            if os.path.exists(path) and os.path.getsize(path) == f.get("size"):
+            if self.intact(path, f.get("size"), (f.get("lfs") or {}).get("oid")):
                 continue
             self.fetch(f"https://huggingface.co/{repo}/resolve/{rev}/{f['path']}", path, f.get("size"), (f.get("lfs") or {}).get("oid"))
         with open(os.path.join(dest, ".studio-complete"), "w") as fh:
             fh.write(f"{repo}@{rev}\n")
+
+    def intact(self, path, size, sha):
+        """Whether a file is there already with the right size and, where its sha256 is known, the right contents."""
+        if not os.path.isfile(path) or os.path.getsize(path) != size:
+            return False
+        if not sha:
+            return True
+        self.log(f"   {os.path.basename(path)} is here; checking it")
+        if self.sha256(path) == sha:
+            return True
+        self.log(f"   {os.path.basename(path)} does not match its sha256: downloading it again")
+        return False
 
     def fetch(self, url, path, size=None, sha=None, tries=4):
         """Downloads to path.part and moves it in place when whole: resumes after a broken connection or a stop, and checks

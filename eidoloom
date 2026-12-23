@@ -89,7 +89,7 @@ def cmd_run(a):
     if not os.path.isdir(folder):
         raise SystemExit(f"eidoloom: no folder {folder}")
     prompt = a.prompt if a.prompt != "-" else sys.stdin.read()
-    schema = read_schema(a.schema) if a.schema else None
+    schema = read_schema(a.schema) if a.schema is not None else None
     studio = connect(a, [folder])
     try:
         ws = studio.open_folder(folder)
@@ -104,7 +104,7 @@ def cmd_run(a):
         else:
             text = []
 
-            words = sys.stderr if schema else sys.stdout      # with --schema, standard output is the JSON answer alone
+            words = sys.stderr if schema is not None else sys.stdout      # with --schema, standard output is the JSON answer alone
 
             def follow(ev):
                 if ev.get("type") == "token":
@@ -115,9 +115,9 @@ def cmd_run(a):
                     text.clear()
                 show(ev, sys.stderr)
             result = run.wait(on_approval=lambda ev: "accept" if a.yes else "reject", on_event=follow, minutes=a.minutes)
-            if "".join(text).strip() and not schema:
+            if "".join(text).strip() and schema is None:
                 print("".join(text).strip(), flush=True)
-            if schema:
+            if schema is not None:
                 if "output" in result:
                     print(json.dumps(result["output"], ensure_ascii=False, indent=2), flush=True)
                 else:
@@ -130,7 +130,7 @@ def cmd_run(a):
         else:
             print(f"— {result['reason']} · {result['turns']} turns · {result['calls']} tool calls · {result['tokens_in']:,} tokens read · "
                   f"{result['tokens_out']:,} written · {result['seconds']:.0f} s", file=sys.stderr)
-        return 0 if result["reason"] in ("finished", "answered") and (not schema or "output" in result) else 1
+        return 0 if result["reason"] in ("finished", "answered") and (schema is None or "output" in result) else 1
     finally:
         studio.close()
 

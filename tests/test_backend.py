@@ -5446,6 +5446,8 @@ def test_installer(c):
     except installer.Fail as e:
         refused = "sha256" in str(e) and not os.path.exists(dest + "2") and not os.path.exists(dest + "2.part")
     check("a download is checked against its sha256: a match moves in, a mismatch is removed", fetched and refused)
+    states = [inst.intact(dest, 6000, good), inst.intact(dest, 6000, "0" * 64), inst.intact(dest, 5999, good), inst.intact(dest, 6000, None), inst.intact(dest + "3", 6000, good)]
+    check("a model file already here counts only with the right size and, where it is known, the right sha256", states == [True, False, False, True, False], states)
     # Local models: which of PolyStrata's and Strata's models fit, and the install through their own setup.sh.
     saved_manager, installer.MANAGER = installer.MANAGER, "http://127.0.0.1:9"
     inst.machine.update(ram_gb=30, disk_free_gb=500)
@@ -5591,6 +5593,14 @@ def test_installer(c):
     fetched.clear()
     inst.install_okyloom(oky)
     check("installing again only adds the entry back", not fetched and len(servers) == 2 and inst.okyloom_ready(spec), (fetched, servers))
+    servers.pop()
+    second = first.replace("00001", "00002", 1)
+    open(second, "wb").write(b"other bytes")                     # Okyloom's own file, of the right size, with other contents
+    os.remove(first)
+    open(first, "wb").write(b"FIRST PART")
+    inst.install_okyloom(oky)
+    check("Okyloom's own files are checked too: a changed one is replaced, from the other copy here or by a download",
+          os.path.samefile(first, kept) and digest(second) == digest(good) and len(fetched) == 1 and len(servers) == 2, fetched)
     servers.pop()
     open(os.path.join(installer.OPT, "okyloom", "test", "bad"), "w").close()
     try:
@@ -7732,6 +7742,10 @@ def test_cli(tmp, gw_port):
                                    "Please give a json answer stubbornly"], capture_output=True, text=True, timeout=300)
     check("without an answer that follows it: nothing on standard output, why on standard error, exit code 1",
           shaped.returncode == 1 and not shaped.stdout.strip() and "no answer that follows the schema" in shaped.stderr, (shaped.stdout[-300:], shaped.stderr[-300:]))
+    shaped = subprocess.run(cli + ["run", "--gateway", gw, "--model", "keystone:strata", "--dir", folder, "--schema", "{}",
+                                   "Please give a json answer"], capture_output=True, text=True, timeout=300)
+    check("--schema {} prints only JSON on standard output too", shaped.returncode == 0 and isinstance(json.loads(shaped.stdout or "null"), dict),
+          (shaped.stdout[-300:], shaped.stderr[-300:]))
     nopw = subprocess.run(cli + ["run", "--url", "http://127.0.0.1:1", "--model", "m", "--dir", folder, "x"], capture_output=True, text=True,
                           timeout=60, env={k: v for k, v in os.environ.items() if k != "EIDOLOOM_PASSWORD"})
     check("a running Studio needs EIDOLOOM_PASSWORD, never a password on the command line", nopw.returncode != 0 and "EIDOLOOM_PASSWORD" in nopw.stderr, nopw.stderr)
@@ -7783,6 +7797,32 @@ def test_cli(tmp, gw_port):
                                                "u": {"anyOf": [{"type": "string"}, {"type": "null"}]}}})
               == ["$ lacks 'b'", "$.a should be at most 3", "$ has 'x', which the schema does not allow", '$.e should be one of ["y"]',
                   "$.l should have at least 1 items, not 0", "$.u matches none of its anyOf choices"])
+        import studio as sm
+        check("true is not 1 and 1.0 is, as JSON Schema has it, for const and enum, also inside lists and objects",
+              [bool(sm_schema_errors(v, node)) for v, node in ((True, {"const": 1}), (1, {"enum": [True, "a"]}), (0, {"const": False}), ([True], {"enum": [[1]]}),
+                                                               ({"a": 1}, {"const": {"a": True}}), (1.0, {"const": 1}), (True, {"enum": [1, True]}), ({"a": [1]}, {"const": {"a": [1.0]}}))]
+              == [True] * 5 + [False] * 3)
+        got = [sm.parse_output(t) for t in ("NaN", "[1, Infinity]", "-Infinity", '{"a": 1e999}', "The answer: [NaN]", "[" * 3000 + "]" * 3000, "[" * 100000)]
+        check("NaN, Infinity, a number too large for JSON and an answer nested without end are no JSON answer", all(why and value is None for value, why in got), got)
+        check("ordinary numbers still are", sm.parse_output('[1, -2.5, 1e3, "NaN"]') == ([1, -2.5, 1000.0, "NaN"], None))
+
+        def refused(schema):
+            try:
+                sm.check_output_schema(schema)
+                return ""
+            except sm.ApiError as exc:
+                return str(exc)
+        deep = {}
+        for _ in range(100):
+            deep = {"items": deep}
+        wrong = ({"minimum": "3"}, {"maximum": True}, {"minimum": float("nan")}, {"const": float("inf")}, {"minItems": -1}, {"maxLength": 2.5}, {"minLength": None},
+                 {"items": [{}]}, {"items": False}, {"additionalProperties": "no"}, {"properties": []}, {"anyOf": {}}, {"anyOf": []}, {"enum": []}, {"enum": "ab"},
+                 {"type": []}, {"type": [["string"]]}, {"type": None}, {"required": [1]}, {"properties": {"a": {"maxItems": "2"}}}, deep)
+        check("a schema keyword whose value has the wrong form is refused before the run", all(refused(w) for w in wrong), [str(w)[:60] for w in wrong if not refused(w)])
+        fine = ({}, {"minimum": -1.5, "maximum": 3}, {"additionalProperties": True}, {"type": ["string", "null"], "maxLength": 0}, schema)
+        check("and a right one is taken, {} too", not any(refused(f) for f in fine), [refused(f) for f in fine])
+        res = studio.send(ws, "Please give a json answer", "keystone:strata", schema={}).wait()
+        check("{} asks for any JSON value: the run answers with one", res["reason"] == "finished" and "output" in res and "output_errors" not in res, res)
         # helper agents (the delegate tool, 2026-12-05): read-only tools, its calls marked, only its report back
         events = []
         hrun = studio.send(ws, "Please delegate to a helper", "quartz:strata")
