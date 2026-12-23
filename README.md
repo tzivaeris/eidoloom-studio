@@ -341,6 +341,13 @@ recognises it and then:
 - unloads the model after `strata_idle_minutes` without requests (15), so the card is free for other work;
 - passes pictures to it, and lets you give its model a friendly name (Account & settings → Models → Rename).
 
+**On a Radeon RX 7000 card: Okyloom.** [Okyloom](https://github.com/tzivaeris/okyloom) (MIT licence) is a build of
+llama.cpp tuned for these cards, with the ROCm libraries it needs inside, so nothing is built or installed on the system.
+Tools & setup → Local models → Okyloom installs it with Qwen3.6-35B-A3B (22.7 GB), Inkling 2 Mini (17.6 GB) or Mistral 5
+Nano 95B (53.4 GB, needs 64 GB of RAM), each checked against its sha256; a file PolyStrata already downloaded is used
+again. It adds the model to Account & settings → Models → More model servers with the command that starts it, where you
+can also remove it. It is an early version, tried on an RX 7900 XTX only, and its models read text, not pictures.
+
 **Or let Studio start a Strata you installed yourself.** Set `strata_dir` to your Strata folder (or `polystrata_dir`
 to a PolyStrata folder) and `local_port` to a free port, for example:
 

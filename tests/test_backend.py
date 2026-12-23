@@ -21,6 +21,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import re
+import shlex
 
 ROOT = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
 RESULTS = {"pass": 0, "fail": 0}
@@ -5493,6 +5494,88 @@ def test_installer(c):
     import studio as sm
     check("and Studio starts its server from terminal/; an older Strata from its top folder",
           sm.local_home(new_strata) == os.path.join(new_strata, "terminal") and sm.local_home(installer.OPT) == "")
+    # Okyloom: a ready archive, models that may already be on the machine, and a model server entry that starts it.
+    oky = inst.items["okyloom"]
+    other = [dict(g, gfx="gfx1030") for g in inst.machine["gpus"]]
+    saved_gpus = inst.machine["gpus"]
+    inst.machine.update(gpus=other)
+    st = inst.status(oky, inst.machine)
+    check("Okyloom does not fit a card its archive was not built for, and says so once", st["status"] == "no" and st["why"].count("RX 7000") == 1, st)
+    inst.machine.update(gpus=[dict(g, gfx="gfx1100", vram_gb=24.0) for g in saved_gpus], arch="x86_64", gpu_groups=False)
+    st = inst.status(oky, inst.machine)
+    check("without the render and video groups it needs the setup script", st["status"] == "needs" and "gpu-groups" in st["extra"], st)
+    inst.machine.update(gpu_groups=True)
+    work = tempfile.mkdtemp()
+    top = os.path.join(work, "okyloom-test")
+    os.makedirs(top)
+    with open(os.path.join(top, "okyloom"), "w") as fh:         # plays the launcher: only `check`
+        fh.write("#!/bin/sh\n[ -e \"$(dirname \"$0\")/bad\" ] && echo 'okyloom: problem: no card' && exit 1\necho 'okyloom: everything is ready'\n")
+    os.chmod(os.path.join(top, "okyloom"), 0o755)
+    archive = os.path.join(work, "okyloom-test.tar.xz")
+    subprocess.run(["tar", "-cJf", archive, "-C", work, "okyloom-test"], check=True)
+    digest = lambda p: __import__("hashlib").sha256(open(p, "rb").read()).hexdigest()
+    saved_oky = dict(installer.OKYLOOM)
+    installer.OKYLOOM.update(version="test", url="file://" + archive, size=os.path.getsize(archive), sha256=digest(archive))
+    kept = os.path.join(installer.OPT, "PolyStrata-data", "models", "one", "a-00001-of-00002.gguf")
+    os.makedirs(os.path.dirname(kept))
+    open(kept, "wb").write(b"first part")
+    open(kept.replace("00001", "00002", 1), "wb").write(b"other bytes")            # the right name and size, other contents
+    good = os.path.join(work, "second")
+    open(good, "wb").write(b"second part"[:11])
+    spec = dict(oky["choices"][0], id="t", alias="okyloom-t", title="Okyloom T", download_gb=1, ram_gb=1,
+                files=[("r", "v", "a-00001-of-00002.gguf", 10, digest(kept)), ("r", "v", "sub/a-00002-of-00002.gguf", 11, digest(good))])
+    saved_choices, oky["choices"] = oky["choices"], [spec]
+    servers, fetched = [{"name": "mine", "url": "http://127.0.0.1:9941", "command": ""}], []
+    inst.hooks.update(model_servers=lambda: servers, add_model_server=lambda s, model: servers.append(dict(s, model=model)))
+    real_fetch = inst.fetch
+
+    def fetch(url, path, size=None, sha=None, tries=4):
+        fetched.append(url)
+        return real_fetch("file://" + good if "huggingface" in url else url, path, size, sha, tries)
+    inst.fetch = fetch
+    inst.job = {"options": {"okyloom": "t"}, "log": [], "progress": None}
+    c0 = inst.choices(oky, inst.machine)[0]
+    inst.install_okyloom(oky)
+    first = os.path.join(installer.OPT, "okyloom", "models", "t", "a-00001-of-00002.gguf")
+    entry = servers[-1]
+    check("Okyloom's install links a model file that is here, downloads one whose contents differ, and adds a server entry on a free port",
+          c0["here"] and c0["download_gb"] == 0 and os.path.samefile(first, kept) and fetched == ["file://" + archive, "https://huggingface.co/r/resolve/v/sub/a-00002-of-00002.gguf"]
+          and digest(first.replace("00001", "00002", 1)) == digest(good) and entry["model"] == "okyloom-t" and entry["url"] != servers[0]["url"]
+          and shlex.split(entry["command"])[:3] == [os.path.join(installer.OPT, "okyloom", "current", "okyloom"), "serve", first]
+          and entry["url"].endswith(shlex.split(entry["command"])[4]), (c0, fetched, entry))
+    before = inst.status(oky, inst.machine)["status"]
+    servers.pop()
+    check("then it is installed, and no longer is once its server entry is removed", (before, inst.status(oky, inst.machine)["status"]) == ("installed", "ready"), before)
+    fetched.clear()
+    inst.install_okyloom(oky)
+    check("installing again only adds the entry back", not fetched and len(servers) == 2 and inst.okyloom_ready(spec), (fetched, servers))
+    servers.pop()
+    open(os.path.join(installer.OPT, "okyloom", "test", "bad"), "w").close()
+    try:
+        inst.install_okyloom(oky)
+        said = ""
+    except installer.Fail as e:
+        said = str(e)
+    check("when Okyloom's own check fails, the install stops with what it said", said == "Okyloom cannot run here: no card" and len(servers) == 1, said)
+    check("every model file of Okyloom is pinned to a revision, a size and a sha256", all(len(f[1]) == 40 and f[3] > 0 and re.fullmatch(r"[0-9a-f]{64}", f[4])
+          for c in saved_choices for f in c["files"]) and len(saved_oky["sha256"]) == 64)
+    oky["choices"] = saved_choices
+    installer.OKYLOOM.update(saved_oky)
+    del inst.fetch
+    inst.machine.update(gpus=saved_gpus)
+    entry = {"name": "Okyloom T", "url": "http://127.0.0.1:9", "command": "/nowhere/okyloom serve x"}
+    saved_app, sm.APP = sm.APP, types.SimpleNamespace(cfg={"model_servers": [], "gateway": "http://127.0.0.1:1"}, mcp_edit=threading.RLock(), lock=threading.RLock(),
+                                                      data_dir=tempfile.mkdtemp(), config_path=os.path.join(tempfile.mkdtemp(), "c.json"), models_cache={}, extra_models={})
+    try:
+        json.dump({"model_servers": [{"name": "old", "url": "http://127.0.0.1:7", "key": "k"}], "port": 1}, open(sm.APP.config_path, "w"))
+        sm.installer_add_model_server(entry, "okyloom-t")
+        stored = json.load(open(sm.APP.config_path))
+        listed = [m["name"] for m in sm.extra_server_models(set())]
+        check("the installer's model server joins the config beside the others, and its model is listed before the first start",
+              [s["name"] for s in stored["model_servers"]] == ["old", "Okyloom T"] and stored["port"] == 1 and stored["model_servers"][0]["key"] == "k"
+              and listed == ["okyloom-t"], (stored, listed))
+    finally:
+        sm.APP = saved_app
     del inst.log
     installer.MANAGER = saved_manager
     installer.OPT = saved_opt

@@ -24007,13 +24007,30 @@ def installer_set_config(key, value):
         APP.cfg[key] = value
 
 
+def installer_add_model_server(server, model):
+    """Adds a model server the installer set up ({name, url, command}) to config model_servers, keeping the others as they
+    are; its model is listed at once, before the server's first start."""
+    with APP.mcp_edit:
+        if any(gateway_same(server["url"], s["url"]) for s in extra_model_servers()):
+            return
+        stored = read_json(APP.config_path, {}) or {}
+        listed = [s for s in (stored.get("model_servers") or []) if isinstance(s, dict)] + [server]
+        stored["model_servers"] = listed
+        write_json_atomic(APP.config_path, stored, private=private_config(stored))
+        APP.cfg["model_servers"] = listed
+    extra_seen(server["url"], [[model, None]])
+    with APP.lock:
+        APP.models_cache = {"t": 0.0, "models": [], "ok": False}
+
+
 def need_installer():
     if not APP.cfg.get("installer"):
         raise ApiError(404, "Tools & setup is off for this Studio (\"installer\": true in studio.config.json turns it on)")
     if APP.installer is None:
         import installer
         hooks = {"busy": updates_busy, "server_spec": APP.mcp.spec, "add_server": installer_add_server, "server_ready": updates_server_ready,
-                 "config_get": APP.cfg.get, "set_config": installer_set_config, "test": APP.cfg.get("installer_catalog") == "test"}
+                 "config_get": APP.cfg.get, "set_config": installer_set_config,
+                 "model_servers": extra_model_servers, "add_model_server": installer_add_model_server, "test": APP.cfg.get("installer_catalog") == "test"}
         APP.installer = installer.Installer(APP.data_dir, os.path.dirname(os.path.abspath(__file__)), hooks)
     return APP.installer
 

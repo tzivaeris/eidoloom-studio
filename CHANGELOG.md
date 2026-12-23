@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **Okyloom in Tools & setup.** On a Radeon RX 7000 card, Local models can now install [Okyloom](https://github.com/tzivaeris/okyloom), an engine built on llama.cpp that comes ready built with the ROCm libraries it needs, with Qwen3.6-35B-A3B, Inkling 2 Mini or Mistral 5 Nano 95B. Its own check of the card and the system runs before a model is downloaded, and a model file already on the machine is used again. An early version, tried on an RX 7900 XTX.
+- A download that its server refuses or does not have (401, 403, 404) now fails at once instead of after four tries.
 - **Answers as JSON for scripts.** `eidoloom run --schema` takes a JSON Schema (a file, or the JSON itself); the agent is asked to end with JSON that follows it, Studio checks the answer and sends it back up to twice with what is wrong, and standard output is then that JSON alone (exit code 1 when none came). From Python, `send(schema=...)`, then `output` in `wait()`. Schemas use the usual keywords for objects, arrays, strings, numbers, enums and `anyOf`; one with a keyword Studio cannot check is refused.
 - **Longer replies.** A reply may now have 32000 tokens instead of 8192, so a long file written in one call is no longer cut off before it runs. A model whose window is known gets at most a quarter of it, and a server that refuses the larger limit gets the request again with 8192. `max_reply_tokens` in the config still sets it.
 - **Tests that did not run say so.** A test command that found no tests, or whose test runner is not installed, now shows as "Tests did not run" (and in editors as a warning), not as failed tests, and never as passed.

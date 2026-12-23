@@ -736,8 +736,8 @@ async function paneSetup(box) {
     const options = Object.fromEntries(ready.filter(i => i.choices).map(i => [i.id, pick(i)?.id]).filter(([, c]) => c));
     if (!ready.length) { toast(waiting.length ? 'Run the setup script first, then press Check again.' : 'Nothing to install.', 'warn', 4000); return; }
     const size = i => i.choices && pick(i) ? Math.round(pick(i).download_gb * 1024) : null;
-    const dl = ready.reduce((a, i) => a + (size(i) ?? i.download_mb), 0), disk = ready.reduce((a, i) => a + (size(i) != null ? size(i) + 12 * 1024 : i.disk_mb), 0);
-    const text = [`${ready.map(i => i.choices && pick(i) ? `${i.name}: ${pick(i).label}` : i.name).join(', ')}.`, dl ? `About ${setupSize(dl)} to download and ${setupSize(disk)} on disk (${d.machine.disk_free_gb} GB free).` : '',
+    const dl = ready.reduce((a, i) => a + (size(i) ?? i.download_mb), 0), disk = ready.reduce((a, i) => a + (size(i) != null ? Math.round(pick(i).disk_gb * 1024) : i.disk_mb), 0);
+    const text = [`${ready.map(i => i.choices && pick(i) ? `${i.name}: ${pick(i).label}` : i.name).join(', ')}.`, dl || disk ? `About ${dl ? setupSize(dl) + ' to download and ' : ''}${setupSize(disk)} on disk (${d.machine.disk_free_gb} GB free).` : '',
       waiting.length ? `Waiting for the setup script: ${waiting.map(i => i.name).join(', ')}.` : '', 'It runs in the background; you can close this window.'].filter(Boolean).join('\n\n');
     if (!(await confirmBox(`Install ${ready.length === 1 ? ready[0].name : ready.length + ' tools'}?`, text, 'Install'))) return;
     try { await POST('/api/admin/setup/install', { ids: ready.map(i => i.id), options }); chosen.clear(); await refresh(); } catch (e) { errToast(e, 'Could not install'); }
@@ -772,7 +772,7 @@ async function paneSetup(box) {
       const sel = el('select', { class: 'su-choice', 'aria-label': 'Model for ' + i.name, disabled: d.job && !d.job.done,
         onchange: e => { picks[i.id] = e.target.value; render(); } },
         ...i.choices.map(c => el('option', { value: c.id, disabled: !c.fits || c.installed, selected: now && c.id === now.id,
-          text: `${c.label} · ${c.download_gb} GB · ~${c.ram_gb} GB RAM${c.installed ? ' · installed' : !c.fits ? ' · does not fit' : ''}` })));
+          text: `${c.label} · ${c.here ? 'already on this machine' : c.download_gb + ' GB'} · ~${c.ram_gb} GB RAM${c.installed ? ' · installed' : !c.fits ? ' · does not fit' : ''}` })));
       out.append(el('div', { class: 'su-choices' }, el('span', { class: 'up-note', text: 'Model:' }), sel));
       if (now) out.append(el('div', { class: 'up-note', text: now.about }));
       i.choices.filter(c => !c.fits && !c.installed).forEach(c => out.append(el('div', { class: 'su-why', text: `${c.label}: ${c.why}` })));

@@ -22,6 +22,7 @@ import re
 import secrets
 import shlex
 import shutil
+import socket
 import subprocess
 import tarfile
 import zipfile
@@ -300,6 +301,10 @@ def catalog(root, data_dir):
                  "it needs about 64 GB of RAM. Studio starts it when a chat picks it.",
          "needs": ["git", "venv", "cc"], "repo": STRATA, "choices": LOCAL_CHOICES["strata"],
          "download": 77600 + 10000, "disk": 77600 + 12000},
+        {"id": "okyloom", "group": "models", "name": "Okyloom (AMD cards)", "local": "okyloom", "gfx": OKYLOOM["gfx"], "extra": True,
+         "what": "A fast engine for Radeon RX 7000 cards, built on llama.cpp, with the ROCm libraries it needs inside: nothing is built or "
+                 "installed on the system. An early version, tried on an RX 7900 XTX. Studio starts it when a chat picks one of its models.",
+         "needs": ["xz"], "choices": LOCAL_CHOICES["okyloom"], "download": 22000, "disk": 23000},
         # ---- services in Docker
         {"id": "searxng", "group": "services", "name": "Web search (SearXNG)", "what": "Private web search for the agent: a local SearXNG and its tool server.",
          "needs": ["docker", "npx"], "download": 400, "disk": 450, "docker": {"image": "searxng/searxng:latest", "container": "studio-searxng",
@@ -541,7 +546,33 @@ LOCAL_CHOICES = {
         {"id": "swift-iq2_xs", "family": "swift", "model": "IQ2_XS", "context": 262144, "download_gb": 68.0, "ram_gb": 48, "vram_gb": 12,
          "label": "Swift 1.5 IQ2_XS", "about": "2-bit: less RAM, a little lower quality"},
     ],
+    # files: (Hugging Face repo, revision, path, size, sha256); a model in several files starts from the first
+    "okyloom": [
+        {"id": "qwen36", "alias": "okyloom-qwen3.6-35b-a3b", "title": "Okyloom Qwen3.6", "context": 131072, "download_gb": 22.7, "ram_gb": 24, "vram_gb": 16, "disk_gb": 2,
+         "label": "Qwen3.6-35B-A3B UD-Q4_K_M, 128K", "about": "the fastest of the three; text only here",
+         "files": [("unsloth/Qwen3.6-35B-A3B-MTP-GGUF", "5bc3e238d916f48a861bac2f8a1990a0e9b7e98d", "Qwen3.6-35B-A3B-UD-Q4_K_M.gguf", 22663387424,
+                    "0b21525e972670ed59e1812e170b27c26355381f0656ecc4e25617ece7dac58b")]},
+        {"id": "inkling", "alias": "okyloom-inkling-2-mini", "title": "Okyloom Inkling 2 Mini", "context": 131072, "download_gb": 17.6, "ram_gb": 24, "vram_gb": 16, "disk_gb": 2,
+         "label": "Inkling 2 Mini UD-Q4_K_XL, 128K", "about": "the model with the best result in Studio's benchmark; text only here",
+         "files": [("unsloth/Inkling-2-Mini-GGUF", "8078d149286eec7193795413b9e0643da6d11fa1", "Inkling-2-Mini-UD-Q4_K_XL.gguf", 17629760736,
+                    "e64276656f072e9b2197a61723667cbdb71da66a716ffd966e572c21088f3cd3")]},
+        {"id": "mistral5-nano", "alias": "okyloom-mistral-5-nano", "title": "Okyloom Mistral 5 Nano", "context": 131072, "download_gb": 53.4, "ram_gb": 62, "vram_gb": 20, "disk_gb": 2,
+         "label": "Mistral 5 Nano 95B UD-Q4_K_XL, 128K", "about": "much larger than the card: the rest of it stays in RAM, so it needs 64 GB; Mistral's own "
+                  "licence (free to use; very large companies and hosted services need a separate one)",
+         "files": [("unsloth/NemoChonk-Nano-95B-A7B-Preview-GGUF", "230bd63684ec5070de38c6feecec8ce2767de429",
+                    "UD-Q4_K_XL/NemoChonk-Nano-95B-A7B-Preview-UD-Q4_K_XL-00001-of-00002.gguf", 49524185280,
+                    "acaa1922b5c5ec587179a7781ae1d144a985b7929406e9a21c4d59dc0a594c8d"),
+                   ("unsloth/NemoChonk-Nano-95B-A7B-Preview-GGUF", "230bd63684ec5070de38c6feecec8ce2767de429",
+                    "UD-Q4_K_XL/NemoChonk-Nano-95B-A7B-Preview-UD-Q4_K_XL-00002-of-00002.gguf", 3858659584,
+                    "c874ab8b2eac25887ac94889ef1bf966f91945e35f107f020d1f1b84b94ff5c4")]},
+    ],
 }
+# Okyloom's ready archive (github.com/tzivaeris/okyloom, MIT): the server, its launcher and the ROCm libraries they need.
+# Its models are entries of config model_servers with a start command, each on its own port from OKYLOOM_PORT up.
+OKYLOOM = {"version": "0.1.0", "size": 150670652, "sha256": "045c79a275d92d9a3f29f74ee1a84eeea7d6669a4c106ade3317bef0283fc673",
+           "url": "https://github.com/tzivaeris/okyloom/releases/download/v0.1.0/okyloom-0.1.0-linux-x86_64-rdna3.tar.xz",
+           "gfx": ["gfx1100", "gfx1101", "gfx1102"], "cards": "Radeon RX 7000 cards (RDNA3)"}
+OKYLOOM_PORT = 9941
 LOCAL_KEYS = {"strata": "strata_dir", "polystrata": "polystrata_dir"}
 LOCAL_PORT = 8097
 
@@ -727,6 +758,9 @@ class Installer:
             apt += [p for p in packages if p not in apt]
         if "docker.io" in apt and not m.get("in_docker_group"):
             extra.append("docker-group")
+        if item.get("gfx") and not self.test and not m.get("gpu_groups"):
+            words.append("you in the render and video groups, which may use the card (then restart the computer)")
+            extra.append("gpu-groups")
         return words, apt, extra
 
     def server_state(self, spec):
@@ -815,6 +849,8 @@ class Installer:
 
     def local_models(self, item):
         """{profile stem: model name} of the models installed in the item's checkout."""
+        if item["local"] == "okyloom":
+            return {c["id"]: c["alias"] for c in item["choices"] if self.okyloom_ready(c)}
         folder = self.local_folder(item)
         home = next((h for h in (os.path.join(folder, "terminal"), folder) if os.path.isfile(os.path.join(h, "serve", "server.py"))), None)
         if not home:                    # terminal/: PolyStrata, and Strata since 0.2.16; the top: Strata before
@@ -832,19 +868,25 @@ class Installer:
     def choices(self, item, m):
         """The models the item can install, each with whether it fits this machine and whether it is installed."""
         have, out = self.local_models(item), []
-        vram = max([g.get("vram_gb") or 0 for g in m.get("gpus") or []] or [0])
+        cards = [g for g in m.get("gpus") or [] if not item.get("gfx") or g.get("gfx") in item["gfx"]]
+        vram = max([g.get("vram_gb") or 0 for g in cards] or [0])
         for c in item.get("choices", []):
-            why = ""
-            if not vram:
+            why, room = "", c.get("disk_gb", 12)                    # beside the model: what the engine and its build take
+            here = bool(c.get("files")) and all(self.model_file(c, f) for f in c["files"])
+            download = 0 if here else c["download_gb"]
+            if item.get("gfx") and (not vram or m.get("arch") != "x86_64"):
+                why = f"needs one of the {OKYLOOM['cards']} on an x86_64 machine"
+            elif not vram:
                 why = "needs a graphics card (AMD or NVIDIA)"
             elif vram + 0.5 < c["vram_gb"]:
                 why = f"needs a card with {c['vram_gb']} GB; this one has {vram:g} GB"
             elif m.get("ram_gb", 0) + 4 < c["ram_gb"]:
                 why = f"needs about {c['ram_gb']} GB of RAM; this machine has {m.get('ram_gb', 0):g} GB"
-            elif c["download_gb"] + 12 > m.get("disk_free_gb", 0):
-                why = f"needs {c['download_gb'] + 12:.0f} GB free on disk; {m.get('disk_free_gb', 0):g} GB are free"
+            elif download + room > m.get("disk_free_gb", 0):
+                why = f"needs {download + room:.0f} GB free on disk; {m.get('disk_free_gb', 0):g} GB are free"
             ids = {o["id"] for o in item.get("choices", [])}        # "inkling-ud-q4_k_xl-256k" is its own choice, not the 128K one
-            out.append({"id": c["id"], "label": c["label"], "about": c["about"], "download_gb": c["download_gb"], "ram_gb": c["ram_gb"],
+            out.append({"id": c["id"], "label": c["label"], "about": c["about"], "download_gb": download, "ram_gb": c["ram_gb"],
+                        "here": here, "disk_gb": download + room,
                         "fits": not why, "why": why,
                         "installed": any(s == c["id"] or (s.startswith(c["id"] + "-") and s not in ids) for s in have)})
         return out
@@ -859,7 +901,7 @@ class Installer:
         if ok:
             return {"status": "installed", "why": detail, "apt": [], "extra": []}
         if item.get("local") and not self.test and not any(c["fits"] for c in self.choices(item, m)):
-            return {"status": "no", "why": "None of its models fits this machine: " + "; ".join(c["why"] for c in self.choices(item, m)),
+            return {"status": "no", "why": "None of its models fits this machine: " + "; ".join(dict.fromkeys(c["why"] for c in self.choices(item, m))),
                     "apt": [], "extra": []}
         if item.get("engine"):
             gpu = m.get("gpu")
@@ -1184,10 +1226,8 @@ class Installer:
     def install_strata(self, item):
         return self.install_local(item)
 
-    def install_local(self, item):
-        """Clones the server at its pinned commit, runs its own setup for the chosen model (it builds the engine for the
-        card and downloads the model), then tells Studio where it is and which port to start it on."""
-        m = self.look()
+    def wanted_choice(self, item, m):
+        """The model chosen on the page, or the first that fits and is missing; None when that one is installed already."""
         wanted = (self.job or {}).get("options", {}).get(item["id"])
         choices = {c["id"]: c for c in self.choices(item, m)}
         choice = choices.get(wanted) if wanted else next((c for c in choices.values() if c["fits"] and not c["installed"]), None)
@@ -1195,9 +1235,113 @@ class Installer:
             raise Fail("no model of it fits this machine" if not any(c["fits"] for c in choices.values()) else "its models are all installed")
         if choice["installed"]:
             self.log(f"   {choice['label']} is already installed")
-            return
+            return None
         if not choice["fits"]:
             raise Fail(f"{choice['label']} does not fit: {choice['why']}")
+        return choice
+
+    def okyloom_model(self, choice):
+        """The file a model starts from, in Okyloom's folder."""
+        return os.path.join(OPT, "okyloom", "models", choice["id"], os.path.basename(choice["files"][0][2]))
+
+    def okyloom_ready(self, choice):
+        """Whether the engine, every file of the model and Studio's entry that starts it are there."""
+        first = self.okyloom_model(choice)
+        for _, _, path, size, _ in choice["files"]:
+            have = os.path.join(os.path.dirname(first), os.path.basename(path))
+            if not os.path.isfile(have) or os.path.getsize(have) != size:
+                return False
+        listed = self.hooks.get("model_servers")
+        return os.path.isfile(os.path.join(OPT, "okyloom", "current", "okyloom")) \
+            and any(first in s.get("command", "") for s in (listed() if listed else []))
+
+    def model_file(self, choice, spec):
+        """A model file already on this machine, by name and size: Okyloom's own, or the one PolyStrata downloaded; or None."""
+        name, size = os.path.basename(spec[2]), spec[3]
+        get = self.hooks.get("config_get")
+        poly = os.path.expanduser((get("polystrata_dir") if get else "") or os.path.join(OPT, "PolyStrata")).rstrip("/")
+        for f in [os.path.join(OPT, "okyloom", "models", choice["id"], name)] + glob.glob(glob.escape(poly) + "-data/models/*/" + glob.escape(name)) \
+                + glob.glob(glob.escape(os.path.join(OPT, "models")) + "/*/" + glob.escape(name)):
+            if os.path.isfile(f) and os.path.getsize(f) == size:
+                return f
+        return None
+
+    def okyloom_engine(self):
+        """Okyloom's ready archive, checked against its pinned sha256, in ~/.local/opt/okyloom/<version>, with `current`
+        pointing at it. Its own check looks at the card, the driver and the system before any model is downloaded."""
+        base = os.path.join(OPT, "okyloom")
+        folder, current = os.path.join(base, OKYLOOM["version"]), os.path.join(base, "current")
+        if not os.path.isfile(os.path.join(folder, "okyloom")):
+            archive = os.path.join(base, OKYLOOM["url"].rsplit("/", 1)[1])
+            if not (os.path.isfile(archive) and self.sha256(archive) == OKYLOOM["sha256"]):
+                self.fetch(OKYLOOM["url"], archive, size=OKYLOOM["size"], sha=OKYLOOM["sha256"])
+            fresh = os.path.join(base, "unpacking")
+            shutil.rmtree(fresh, ignore_errors=True)
+            os.makedirs(fresh)
+            self.sh(["tar", "-xJf", archive, "-C", fresh, "--strip-components=1", "--no-same-owner"], timeout=900)
+            shutil.rmtree(folder, ignore_errors=True)       # a folder without its launcher is left from a broken unpacking
+            os.replace(fresh, folder)
+            os.remove(archive)
+        code, out = self.sh([os.path.join(folder, "okyloom"), "check"], timeout=120, check=False)
+        if code != 0:
+            wrong = re.findall(r"problem: (.+)", out)
+            raise Fail("Okyloom cannot run here: " + ("; ".join(wrong) or out[-300:]))
+        if os.path.realpath(current) != os.path.realpath(folder):
+            link = current + ".new"
+            if os.path.lexists(link):
+                os.remove(link)
+            os.symlink(folder, link)
+            os.replace(link, current)
+
+    def install_okyloom(self, item):
+        """The engine, then the chosen model (a copy already on this machine is linked, not downloaded again), then the
+        entry in Studio's model servers whose command starts it."""
+        choice = self.wanted_choice(item, self.look())
+        self.okyloom_engine()
+        if not choice:
+            return
+        spec = next(c for c in item["choices"] if c["id"] == choice["id"])
+        first = self.okyloom_model(spec)
+        for repo, rev, path, size, sha in spec["files"]:
+            target = os.path.join(os.path.dirname(first), os.path.basename(path))
+            here = self.model_file(spec, (repo, rev, path, size, sha))
+            if here == target:
+                continue
+            if here:
+                self.log(f"   {os.path.basename(path)} is already on this machine; checking it")
+                if self.sha256(here) == sha:
+                    os.makedirs(os.path.dirname(target), exist_ok=True)
+                    try:
+                        os.link(here, target)       # the same file under a second name: it takes no room, and stays when the other goes
+                        continue
+                    except OSError:
+                        self.log("   it is on another disk: downloading a copy")
+            self.fetch(f"https://huggingface.co/{repo}/resolve/{rev}/{path}", target, size=size, sha=sha)
+        listed, add = self.hooks.get("model_servers"), self.hooks.get("add_model_server")
+        servers = listed() if listed else []
+        if any(first in s.get("command", "") for s in servers):
+            return
+        port = OKYLOOM_PORT
+        while any(re.search(rf":{port}(/|$)", s["url"]) for s in servers) or self.port_taken(port):
+            port += 1
+        command = [os.path.join(OPT, "okyloom", "current", "okyloom"), "serve", first, "--port", str(port), "--alias", spec["alias"], "-c", str(spec["context"])]
+        if add:
+            add({"name": spec["title"], "url": f"http://127.0.0.1:{port}", "command": shlex.join(command)}, spec["alias"])
+        self.log(f"   {spec['label']} installed; Studio starts it on port {port} when a chat picks {spec['alias']}")
+
+    @staticmethod
+    def port_taken(port):
+        with socket.socket() as s:
+            s.settimeout(1)
+            return s.connect_ex(("127.0.0.1", port)) == 0
+
+    def install_local(self, item):
+        """Clones the server at its pinned commit, runs its own setup for the chosen model (it builds the engine for the
+        card and downloads the model), then tells Studio where it is and which port to start it on."""
+        m = self.look()
+        choice = self.wanted_choice(item, m)
+        if not choice:
+            return
         spec = next(c for c in item["choices"] if c["id"] == choice["id"])
         folder = self.local_folder(item)
         if spec.get("base") and spec["base"] in self.local_models(item):
@@ -1666,7 +1810,7 @@ class Installer:
                                 self.job["progress"] = {"name": name, "done": done, "total": total}
                 break
             except (OSError, urllib.error.URLError) as e:
-                if attempt == tries - 1:
+                if attempt == tries - 1 or getattr(e, "code", 0) in (401, 403, 404, 410):     # asking again will not help
                     raise Fail(f"could not download {name}: {e}")
                 self.log(f"   {name}: {e}; trying again")
                 time.sleep(5 * (attempt + 1))
@@ -1678,7 +1822,7 @@ class Installer:
             self.log(f"   checking {name}")
             if self.sha256(part) != sha:
                 os.remove(part)
-                raise Fail(f"{name} does not match its sha256 on Hugging Face, so it was removed")
+                raise Fail(f"{name} does not match its pinned sha256, so it was removed")
         os.replace(part, path)
 
     def download(self, url, path):
