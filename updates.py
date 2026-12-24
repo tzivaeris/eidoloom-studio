@@ -9,6 +9,8 @@ Each item says what is installed, what is newest, and how to update, test and ro
   git      ComfyUI and the sound engine: git pull, pip with the AMD PyTorch build held where it is, the service restarted.
   pip      one package in a virtual environment (the voice engine, MCP for Blender), PyTorch held.
   blender  a new Blender release beside the old one, ~/.local/bin/blender moved to it, its settings and add-ons copied.
+  okyloom  Okyloom's ready archive, at the version this Studio pins by sha256; a model answers a question before the
+           earlier version is let go.
   npm      Playwright and its Chromium in tests/browser.
   weblib   a library Studio's page loads from jsdelivr at a fixed version (Monaco, xterm, three.js, KaTeX).
   apt      system packages: only listed, with the sudo command, since Studio cannot use sudo.
@@ -93,6 +95,9 @@ def catalog(root):
                                    "Its models stay; the earlier engine is kept for rolling back."},
         {"id": "strata", "group": "models", "name": "Strata", "kind": "localmodel", "key": "strata_dir", "home": "", "auto_ok": False, "model_check": True,
          "note": "The same through Strata's own setup.sh --update. A Strata that a Strata gateway runs is updated by that gateway instead."},
+        {"id": "okyloom", "group": "models", "name": "Okyloom (local models)", "kind": "okyloom", "auto_ok": False, "try_model": True,
+         "note": "Gets the version this Studio was tested with, checked by its sha256, then starts one of its models and asks it a question. "
+                 "Its models stay; the earlier version is kept for rolling back."},
         # ---- Tool servers and engines
         {"id": "context7", "group": "engines", "name": "Context7 tool server", "kind": "npx", "package": "@upstash/context7-mcp", "servers": ["context7"], "auto_ok": True},
         {"id": "playwright-mcp", "group": "engines", "name": "Browser tool server (Playwright MCP)", "kind": "npx", "package": "@playwright/mcp", "servers": ["browser"], "auto_ok": True},
@@ -242,6 +247,8 @@ class Updates:
             return not os.path.exists(item["python"])
         if kind == "localmodel":
             return not self.local_path(item)
+        if kind == "okyloom":
+            return self.okyloom_now()[0] is None
         if kind == "androidimage":
             state = self.hooks.get("android_image_state")
             return not shutil.which("docker") or not state or state() is None
@@ -516,6 +523,75 @@ class Updates:
                 "command": f"sudo apt update && sudo apt install --only-upgrade {names}" if rows else "sudo apt update && apt list --upgradable",
                 "detail": "As of the last apt update on " + time.strftime("%Y-%m-%d", time.localtime(stamp)) + "; Studio cannot use sudo, so run the command yourself."}
 
+
+    # Okyloom: the ready archive Tools & setup installs. The newest version is the one installer.py pins, so a newer one
+    # comes with a newer Studio, and nothing is looked up on the network.
+    def okyloom_now(self):
+        """(version, folder) of the Okyloom in use, or (None, None)."""
+        import installer
+        folder = os.path.realpath(os.path.join(installer.OPT, "okyloom", "current"))
+        try:
+            with open(os.path.join(folder, "VERSION")) as fh:
+                return fh.read().strip(), folder
+        except OSError:
+            return None, None
+
+    def check_okyloom(self, item):
+        import installer
+        numbers = lambda v: [int(n) for n in re.findall(r"\d+", v)]
+        here, there = self.okyloom_now()[0], installer.OKYLOOM["version"]
+        return {"current": here, "latest": there, "available": numbers(there) > numbers(here or "")}
+
+    def okyloom_free(self):
+        """Raises when Okyloom cannot change now; else stops its servers, which Studio starts again when a chat needs them."""
+        busy = self.hooks["busy"]() or (self.hooks["installing"]() if self.hooks.get("installing") else None)
+        if busy:
+            raise Fail(f"not now: {busy}")
+        if self.hooks.get("okyloom_stop"):
+            self.hooks["okyloom_stop"]()
+
+    def update_okyloom(self, item):
+        import installer
+        before, folder = self.okyloom_now()
+        if not before:
+            raise Fail("Okyloom is not installed: install it from Tools & setup")
+        self.okyloom_free()
+        setup = installer.Installer(os.path.dirname(self.dir), self.root, {})
+        setup.job = self.job                    # its lines and its download's progress show on this update
+        try:
+            setup.okyloom_engine()              # its own check of the card and the system runs before the switch
+        except installer.Fail as e:
+            raise Fail(f"{e}; Okyloom {before} stays")
+        after, now = self.okyloom_now()
+        if now == folder:
+            return f"Okyloom {after} is already in use."
+        prev = {"version": before, "folder": folder}
+        self.tested(item, lambda: self.okyloom_use(folder))
+        self.info(item["id"])["prev"] = prev
+        base = os.path.dirname(now)
+        for name in os.listdir(base):           # versions before the last two; each takes about 1 GB
+            old = os.path.join(base, name)
+            if re.fullmatch(r"\d+(\.\d+)+", name) and not os.path.islink(old) and old not in (now, folder):
+                shutil.rmtree(old, ignore_errors=True)
+        return f"Updated from {before} to {after}; {before} stays for rolling back."
+
+    def rollback_okyloom(self, item, prev):
+        if not os.path.isfile(os.path.join(prev.get("folder") or "", "okyloom")):
+            raise Fail("the earlier Okyloom is no longer there")
+        self.okyloom_free()
+        self.okyloom_use(prev["folder"])
+        return f"Back to Okyloom {prev.get('version')}."
+
+    @staticmethod
+    def okyloom_use(folder):
+        """Points `current`, which the start commands of its models name, at one version's folder."""
+        import installer
+        link = os.path.join(installer.OPT, "okyloom", "current")
+        if os.path.lexists(link + ".new"):
+            os.remove(link + ".new")
+        os.symlink(folder, link + ".new")
+        os.replace(link + ".new", link)
+
     # ------------------------------------------------------------------ updating
     # ------------------------------------------------------------- model checks
     def models_of(self, item):
@@ -663,6 +739,10 @@ class Updates:
                 return False, f"the {name} tool server did not start with its tools"
         if item.get("test") and not answers(item["test"], item.get("test_wait", 60)):
             return False, f"{item['test']} did not answer"
+        if item.get("try_model") and self.hooks.get("okyloom_try"):
+            why = self.hooks["okyloom_try"](self.log)
+            if why:
+                return False, why
         return True, ""
 
     def restart_servers(self, item):

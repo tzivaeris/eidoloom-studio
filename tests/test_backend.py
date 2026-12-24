@@ -5256,6 +5256,74 @@ def test_updates(tmp):
     check("a Strata that Studio did not install has nothing to update here, and is listed as not installed, not as a failed check",
           not none.check_localmodel(none.items["strata"])["available"] and none.info("strata").get("absent") and not none.info("strata").get("error")
           and next(i for i in none.public()["items"] if i["id"] == "strata")["absent"])
+    # Okyloom: the version the installer pins, tried with a model, rolled back when the model does not answer.
+    import installer
+    saved_opt, saved_pin = installer.OPT, dict(installer.OKYLOOM)
+    installer.OPT = os.path.join(tmp, "okyloom-opt")
+    oky_base = os.path.join(installer.OPT, "okyloom")
+    archives = {}
+    for v in ("0.1.0", "0.1.1", "0.1.2", "0.1.10"):
+        folder = os.path.join(tmp, "okyloom-src", v)
+        os.makedirs(folder)
+        open(os.path.join(folder, "VERSION"), "w").write(v + "\n")
+        with open(os.path.join(folder, "okyloom"), "w") as fh:
+            fh.write("#!/bin/sh\necho 'okyloom: " + ("problem: no card'; exit 1" if v == "0.1.10" else "everything is ready'") + "\n")
+        os.chmod(os.path.join(folder, "okyloom"), 0o755)
+        archives[v] = os.path.join(tmp, f"okyloom-{v}.tar.xz")
+        subprocess.run(["tar", "-cJf", archives[v], "-C", os.path.dirname(folder), v], check=True)
+
+    def pin(v):
+        installer.OKYLOOM.update(version=v, url="file://" + archives[v], size=os.path.getsize(archives[v]),
+                                 sha256=__import__("hashlib").sha256(open(archives[v], "rb").read()).hexdigest())
+    asked, halted, installing = [], [], [None]
+    answer = [""]
+    ok_up = updates.Updates(os.path.join(tmp, "updates-okyloom"), ROOT, {"busy": lambda: None, "server_enabled": lambda n: False, "installing": lambda: installing[0],
+                            "okyloom_stop": lambda: halted.append(1), "okyloom_try": lambda log: asked.append(ok_up.okyloom_now()[0]) or answer[0]})
+    try:
+        ok_up.check("okyloom")
+        check("an Okyloom that is not installed has nothing to update", ok_up.info("okyloom").get("absent") and not ok_up.info("okyloom")["available"])
+        os.makedirs(oky_base)
+        shutil.copytree(os.path.join(tmp, "okyloom-src", "0.1.0"), os.path.join(oky_base, "0.1.0"))
+        os.symlink(os.path.join(oky_base, "0.1.0"), os.path.join(oky_base, "current"))
+        pin("0.1.1")
+        ok_up.check("okyloom")
+        info = ok_up.info("okyloom")
+        check("an earlier Okyloom has an update to the version the installer pins", (info["current"], info["latest"], info["available"]) == ("0.1.0", "0.1.1", True), info)
+
+        def run_okyloom(action):
+            ok_up.start("okyloom", action)
+            end = time.time() + 60
+            while not ok_up.job["done"] and time.time() < end:
+                time.sleep(0.05)
+            return ok_up.job
+        installing[0] = "Tools & setup is installing something"
+        job = run_okyloom("update")
+        check("it waits while Tools & setup installs something", not job["ok"] and "installing" in job["message"] and not halted, job)
+        installing[0] = None
+        job = run_okyloom("update")
+        check("updating stops its servers, switches to the new version and asks a model a question",
+              job["ok"] and halted and asked == ["0.1.1"] and ok_up.okyloom_now()[0] == "0.1.1" and not ok_up.info("okyloom")["available"] and ok_up.info("okyloom")["prev"]["version"] == "0.1.0", job)
+        job = run_okyloom("rollback")
+        check("rolling back returns to the version before", job["ok"] and ok_up.okyloom_now()[0] == "0.1.0" and ok_up.info("okyloom")["available"], job)
+        run_okyloom("update")
+        pin("0.1.2")
+        answer[0] = "it did not answer"
+        job = run_okyloom("update")
+        check("a version whose model does not answer is taken back", not job["ok"] and "it did not answer" in job["message"] and ok_up.okyloom_now()[0] == "0.1.1", job)
+        answer[0] = ""
+        job = run_okyloom("update")
+        check("after an update only the version before it is kept", job["ok"] and sorted(os.listdir(oky_base)) == ["0.1.1", "0.1.2", "current"], os.listdir(oky_base))
+        pin("0.1.10")
+        ok_up.check("okyloom")
+        job = run_okyloom("update")
+        check("a version that cannot run here never comes into use, and 0.1.10 is newer than 0.1.2",
+              ok_up.info("okyloom")["available"] and not job["ok"] and "no card" in job["message"] and "0.1.2 stays" in job["message"] and ok_up.okyloom_now()[0] == "0.1.2", job)
+        pin("0.1.1")
+        ok_up.check("okyloom")
+        check("an older pin is not offered as an update", not ok_up.info("okyloom")["available"])
+    finally:
+        installer.OPT = saved_opt
+        installer.OKYLOOM.update(saved_pin)
     # MCP for Blender's add-on (2026-12-01): pip moves only the tool server, so the bundled add-on is copied into every
     # Blender's add-ons, and a Blender Studio started is restarted to load it.
     fake_home, venv = os.path.join(tmp, "addon-home"), os.path.join(tmp, "addon-venv")

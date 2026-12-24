@@ -24104,6 +24104,47 @@ def updates_restart_app(name):
     return bool(APP.mcp.start_app(spec))
 
 
+def okyloom_servers():
+    """The model servers Tools & setup's Okyloom runs."""
+    import installer
+    program = os.path.join(installer.OPT, "okyloom", "current", "okyloom")
+    return [s for s in extra_model_servers() if program in s["command"]]
+
+
+def updates_okyloom_stop():
+    for server in okyloom_servers():
+        extra_stop(server)
+
+
+def updates_okyloom_try(log):
+    """Starts one of Okyloom's models and asks it a question with a known answer: "" when it is right, or none is set up to
+    ask; else what went wrong. The server is stopped after it, so the card is free again."""
+    server = next(iter(okyloom_servers()), None)
+    if server is None:
+        return ""
+    log(f"Starting {server['name']} and asking it a question")
+    try:
+        extra_start(server)
+        with on_server(server):
+            model = gateway_json("GET", "/v1/models")["data"][0]["id"]
+            out = gateway_json("POST", "/v1/chat/completions", {"model": model, "max_tokens": 2000, "messages": [
+                {"role": "user", "content": "What is 17 + 25? Answer with the number only."}]}, timeout=300)
+        said = out["choices"][0]["message"].get("content") or ""
+    except (ModelError, OSError, ValueError, LookupError, TypeError, http.client.HTTPException, GatewayStatus) as e:
+        return f"{server['name']} did not answer ({e or type(e).__name__})"
+    except Stopped:
+        return f"{server['name']} was stopped while it started"
+    finally:
+        extra_stop(server)
+    log(f"{server['name']} answered: {said.strip()[:80]}")
+    return "" if "42" in said else f"{server['name']} gave a wrong answer to 17 + 25: {said.strip()[:80]}"
+
+
+def updates_installing():
+    job = APP.installer.job if APP.installer else None
+    return "Tools & setup is installing something" if job and not job.get("done") else None
+
+
 def make_updates():
     import updates
     test = APP.cfg.get("updates_catalog") == "test"
@@ -24112,7 +24153,8 @@ def make_updates():
              "config_get": lambda key: APP.cfg.get(key), "local_stop": local_stop,
              "models_of": updates_models_of, "model_check": updates_model_check, "restart_app": updates_restart_app,
              "android_image_state": android_image_state, "android_image_rebuild": android_image_rebuild,
-             "android_image_restore": android_image_restore}
+             "android_image_restore": android_image_restore, "installing": updates_installing,
+             "okyloom_stop": updates_okyloom_stop, "okyloom_try": updates_okyloom_try}
     return updates.Updates(APP.data_dir, os.path.dirname(os.path.abspath(__file__)), hooks)
 
 

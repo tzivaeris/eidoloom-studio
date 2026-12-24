@@ -677,6 +677,7 @@ async function paneUpdates(box) {
     const job = d.job ? el('div', { class: 'ac-card up-job ' + (!d.job.done ? 'working' : d.job.ok ? 'ok' : 'bad') },
       el('b', { text: `${!d.job.done ? (d.job.action === 'rollback' ? 'Rolling back' : d.job.action === 'check' ? 'Checking' : 'Updating') : d.job.ok ? 'Done' : 'Failed'}: ${d.job.name}` }),
       d.job.message ? el('div', { text: d.job.message }) : null,
+      !d.job.done && d.job.progress ? setupProgress(d.job.progress) : null,
       d.job.log?.length ? el('pre', { class: 'up-log', text: d.job.log.join('\n') }) : null) : null;
     const models = (S.models || []).map(m => m.name).filter(n => n && !n.startsWith('codex:'));
     const checkPick = el('select', { class: 'dlg-input up-model', 'aria-label': 'Model to check' }, ...models.map(m => el('option', { value: m, text: m })));
