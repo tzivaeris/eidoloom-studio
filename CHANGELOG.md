@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- **Long chats on llama.cpp and Okyloom no longer end at the window's edge.** When such a server was the gateway, Studio did not know how much its model holds, and did not recognise its refusal of a prompt that is too long, so a very long run ended with an error. It now asks the server for the size, shortens and summarizes the chat in time, and does so after a refusal too.
 - **Backups no longer fail while Studio works.** The daily backup of `data/` stopped when a file went away while it was being archived, most often the energy log's temporary files, and was tried again every ten minutes. The energy database is now copied as of one moment, with its newest entries, a file that is gone is left out, and an unfinished archive from a Studio that was stopped meanwhile is removed.
 - **Okyloom in Tools & setup.** On a Radeon RX 7000 card, Local models can now install [Okyloom](https://github.com/tzivaeris/okyloom), an engine built on llama.cpp that comes ready built with the ROCm libraries it needs, with Qwen3.6-35B-A3B, Inkling 2 Mini or Mistral 5 Nano 95B. Its own check of the card and the system runs before a model is downloaded, and a model file already on the machine is used again. An early version, tried on an RX 7900 XTX.
 - **Model files already on the machine are checked.** Tools & setup took a file with the right name and size as the right one. It now compares its sha256 as well, for Okyloom, ComfyUI and the voice, sound and music models, and downloads a file that does not match again.

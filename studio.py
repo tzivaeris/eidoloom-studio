@@ -15249,10 +15249,12 @@ def num_ctx_of(info):
     return int(m.group(1)) if m else None
 
 
-# A model server's refusal of a prompt that does not fit, with the window it names: Strata's "context (131072)", llama.cpp's
-# and vLLM's "maximum context length is 32768", Ollama's "context length".
-CONTEXT_OVER_RE = re.compile(r"exceeds the context window|maximum context length|context length|context_length_exceeded", re.I)
-CONTEXT_SIZE_RE = re.compile(r"in the context \((\d{4,7})\)|maximum context length is (\d{4,7})|context length (?:of |is )?(\d{4,7})", re.I)
+# A model server's refusal of a prompt that does not fit, with the window it names: Strata's "context (131072)", vLLM's
+# "maximum context length is 32768", llama.cpp's "exceeds the available context size (32768 tokens)", Ollama's "context length".
+CONTEXT_OVER_RE = re.compile(r"exceeds the context window|maximum context length|context length|context_length_exceeded|"
+                             r"exceeds the available context size|exceed_context_size_error", re.I)
+CONTEXT_SIZE_RE = re.compile(r"in the context \((\d{4,7})\)|maximum context length is (\d{4,7})|context length (?:of |is )?(\d{4,7})|"
+                             r"available context size \((\d{4,7})", re.I)
 
 
 def refused_window(text):
@@ -15286,16 +15288,20 @@ def model_context(model):
     hit = MODEL_CONTEXT.get(model)
     if hit and time.time() - hit[0] < 600:
         return hit[1]
-    try:
-        if extra_server(model):             # llama.cpp says its window in /props; other servers do not say
-            with gateway_for(model):
+    ctx = None
+    with gateway_for(model):
+        if not extra_server(model):
+            try:
+                ctx = num_ctx_of(gateway_json("POST", "/api/show", {"model": model}, timeout=5))
+            except Exception:               # not Ollama
+                pass
+        if ctx is None:                     # llama.cpp says its window in /props, as the gateway too; other servers do not say
+            try:
                 props = gateway_json("GET", "/props", timeout=5)
-            ctx = (props.get("default_generation_settings") or {}).get("n_ctx") or props.get("n_ctx")
-            ctx = int(ctx) if isinstance(ctx, (int, float)) and ctx > 0 else None
-        else:
-            ctx = num_ctx_of(gateway_json("POST", "/api/show", {"model": model}, timeout=5))
-    except Exception:
-        ctx = None
+                said = (props.get("default_generation_settings") or {}).get("n_ctx") or props.get("n_ctx")
+                ctx = int(said) if isinstance(said, (int, float)) and said > 0 else None
+            except Exception:
+                pass
     MODEL_CONTEXT[model] = (time.time(), ctx)
     return ctx
 

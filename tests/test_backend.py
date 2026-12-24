@@ -3341,6 +3341,26 @@ def test_goal(c, projects, gw_port):
     check("the window comes from the refusal when Studio does not know it: Strata's and the OpenAI servers' wording",
           sm.refused_window("request exceeds the context window: prompt (131720 tokens) leaves no room to answer in the context (131072)") == 131072
           and sm.refused_window("This model's maximum context length is 32768 tokens") == 32768 and sm.refused_window("other") is None)
+    llama = '{"error":{"code":400,"message":"request (131075 tokens) exceeds the available context size (131072 tokens), try increasing it","type":"exceed_context_size_error"}}'
+    check("llama.cpp's refusal is known too, with its window", bool(sm.CONTEXT_OVER_RE.search(llama)) and sm.refused_window(llama) == 131072)
+    saved = sm.APP, sm.gateway_json
+    sm.APP = types.SimpleNamespace(cfg={"gateway": "http://127.0.0.1:1"}, extra_models={}, strata_models=set(), models_cache={"models": []}, gateway_kind="openai")
+
+    def llama_server(method, path, body=None, **kw):
+        if path == "/props":
+            return {"default_generation_settings": {"n_ctx": 40960}}
+        raise sm.GatewayStatus(404)
+
+    def ollama(method, path, body=None, **kw):
+        return {"parameters": "num_ctx    32768"} if path == "/api/show" else {"n_ctx": 5}
+    try:
+        seen = []
+        for name, server in (("ctx-llama", llama_server), ("ctx-ollama", ollama)):
+            sm.gateway_json = server
+            seen.append(sm.model_context(name))
+    finally:
+        sm.APP, sm.gateway_json = saved
+    check("the window of a model comes from Ollama's num_ctx, or from llama.cpp's /props when that server is the gateway", seen == [40960, 32768], seen)
     check("a round limit outside 1 to 100 is refused", c.post("/api/agent/send", {"session": c.post("/api/agent/sessions", {"ws": ws})[1]["id"], "ws": ws, "message": "x",
           "model": "quartz:strata", "goal": True, "goal_rounds": 500})[0] == 400)
     r = c.post("/api/agent/goal", {"ws": ws, "id": sid3, "action": "edit", "text": "Better goal", "goal_parts": {"goal": "Better goal"}, "goal_rounds": 7})[1]
