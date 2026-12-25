@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.16.0 (2026-12-25)
 
 - **A file you save while the agent works is yours everywhere.** If you saved a file from the editor while a command that writes files was running, Studio could put your file back and show your change as the command's, so rejecting that card lost it. Your save is now left alone, also by the check for rejected changes, and it no longer appears among the run's changed files or as a file the agent left behind.
 - **Okyloom updates with one button.** Account & settings → Updates now lists an Okyloom that Tools & setup installed. **Update** gets the version this Studio was tested with, checks it by its sha256, starts one of its models and asks it a question; if the model does not answer, the earlier version comes back. The models stay, and so does the earlier version, for **Roll back**.
