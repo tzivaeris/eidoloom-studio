@@ -4,6 +4,8 @@
 
 - **Okyloom's models can read pictures.** Tools & setup → Local models → Okyloom now installs Qwen3.6-35B-A3B, Inkling 2 Mini and Mistral 5 Nano 95B **with pictures**, so they take attached pictures and see the pages they make. The picture file (0.6 to 3.3 GB) is checked against its sha256, and a model file already installed is linked instead of downloaded again. Mistral 5 Nano also keeps its text-only choice, which is about a tenth faster and fits a 20 GB card. A text-only model installed before keeps working, and the one with pictures can be added beside it.
 - **Qwen4-35B-A3B on Okyloom, with pictures.** A new choice with 64K of context for cards with 24 GB (36.9 GB to download).
+- **Okyloom 0.1.3.** Its models start a reply sooner as a chat goes on, most of all in the small steps of an agent: 0.1 seconds instead of 0.18 with Qwen3.6-35B-A3B, 0.65 instead of 0.7 with Mistral 5 Nano. A model with pictures keeps the room it needs on the card. Account & settings → Updates offers it to an Okyloom installed before.
+- **Studio stops at once.** With a tool server in Docker that ignores signals, such as the PostgreSQL one, stopping or restarting its service took 15 seconds, until systemd ended the server by force. Studio now ends its tool servers itself, with their containers.
 - **Ollama's model files are used again.** When Ollama already has the exact file an Okyloom model needs, Tools & setup checks it by its sha256 and uses it where it is, so nothing is downloaded or stored twice. If Ollama later removes that model, install it again in Tools & setup.
 
 ## 0.16.0 (2026-12-25)

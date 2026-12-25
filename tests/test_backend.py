@@ -1483,6 +1483,27 @@ def test_mcp(tmp, gw_port):
         docker_spec = {"name": "pg db", "transport": "stdio", "command": "docker", "args": ["run", "-i", "--rm", "img", "--flag"]}
         check("a docker server gets a container name Studio can remove", sm.mcp_argv(docker_spec) == (["docker", "run", "--name", "studio-mcp-pg-db", "-i", "--rm", "img", "--flag"], "studio-mcp-pg-db"))
         check("its own --name is kept", sm.mcp_argv({**docker_spec, "args": ["run", "--name", "mine", "img"]}) == (["docker", "run", "--name", "mine", "img"], "mine"))
+        fake = tempfile.mkdtemp()                                 # a docker whose container ignores signals and the end of its input
+        with open(os.path.join(fake, "docker"), "w") as fh:
+            fh.write("#!/usr/bin/env python3\nimport os, signal, sys, time\npid = os.path.join(os.path.dirname(__file__), 'pid')\n"
+                     "if sys.argv[1] == 'rm':\n    os.path.exists(pid) and os.kill(int(open(pid).read()), signal.SIGKILL)\n    sys.exit(0)\n"
+                     "signal.signal(signal.SIGINT, signal.SIG_IGN)\nsignal.signal(signal.SIGTERM, signal.SIG_IGN)\n"
+                     "open(pid + '.new', 'w').write(str(os.getpid()))\nos.replace(pid + '.new', pid)\ntime.sleep(120)\n")
+        os.chmod(os.path.join(fake, "docker"), 0o755)
+        saved_path, os.environ["PATH"] = os.environ["PATH"], fake + os.pathsep + os.environ["PATH"]
+        try:
+            manager = sm.McpManager(tempfile.mkdtemp())
+            manager.servers = [{**docker_spec, "enabled": True, "env": {}}]
+            manager.start_all()
+            until = time.time() + 20
+            while not os.path.exists(os.path.join(fake, "pid")) and time.time() < until:
+                time.sleep(0.05)
+            proc, t0 = manager.clients["pg db"].proc, time.time()
+            manager.stop_all()
+            took = time.time() - t0
+            check("at Studio's stop a server in Docker that ignores signals is ended at once, with its container", proc.poll() is not None and took < 3 and not manager.clients, took)
+        finally:
+            os.environ["PATH"] = saved_path
         check("other programs run as written", sm.mcp_argv({**docker_spec, "command": "npx", "args": ["-y", "pkg"]}) == (["npx", "-y", "pkg"], None))
 
         member = Client(port)

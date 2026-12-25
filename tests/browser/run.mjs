@@ -1939,6 +1939,7 @@ z.close()`, bigXlsx]);
     await page.locator('.tl-tools .ae-b[aria-label^="Zoom in"]').click();
     check('zoom in widens the tracks', Math.abs(+(await page.locator('.tl-lanes').getAttribute('data-pps')) - pps0 * 2) < 0.01 && await page.evaluate(() => document.querySelector('.tl-scroll').scrollWidth > document.querySelector('.tl-scroll').clientWidth));
     await page.locator('.tl-tools .ae-b', { hasText: 'Fit' }).click();
+    await page.waitForFunction(() => document.querySelector('.tl-bar').classList.contains('hidden'), null, { timeout: 5000 });   // it goes 1.5 s after a render, and the tracks move up
     await page.locator('.tl-ruler').scrollIntoViewIfNeeded();
     const ruler = await page.locator('.tl-ruler').boundingBox(), pps1 = +(await page.locator('.tl-lanes').getAttribute('data-pps'));
     await page.mouse.click(ruler.x + pps1 * 1, ruler.y + 8);

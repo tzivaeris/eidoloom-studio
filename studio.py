@@ -13786,6 +13786,27 @@ class McpManager:
         if client:
             client.close()
 
+    def stop_all(self, limit=8):
+        """At Studio's own stop: every server at once, and no longer than `limit` seconds. A server in Docker is ended by removing
+        its container: its `docker run` waits for it, and one that ignores signals would hold the service's stop until systemd kills it."""
+        with self.lock:
+            clients, self.clients = list(self.clients.values()), {}
+
+        def end(client):
+            client.closed = True
+            if client.container and client.proc and client.proc.poll() is None:
+                try:
+                    subprocess.run(["docker", "rm", "-f", client.container], capture_output=True, timeout=limit)
+                except (OSError, subprocess.TimeoutExpired):
+                    pass
+            client.close()
+        threads = [threading.Thread(target=end, args=(client,), daemon=True) for client in clients]
+        for t in threads:
+            t.start()
+        deadline = time.monotonic() + limit
+        for t in threads:
+            t.join(max(0, deadline - time.monotonic()))
+
     def replace(self, servers):
         """Saves the panel's list. Servers whose settings changed are restarted; removed or turned off ones are stopped."""
         old = {s["name"]: s for s in self.servers}
@@ -24513,6 +24534,11 @@ def stop_started_programs():
                 APP.mcp.stop_app(name)
             except Exception as exc:
                 print(f"stopping {name}: {exc}", flush=True)
+    if getattr(APP, "mcp", None):
+        try:
+            APP.mcp.stop_all()
+        except Exception as exc:
+            print(f"stopping tool servers: {exc}", flush=True)
 
 
 if __name__ == "__main__":
