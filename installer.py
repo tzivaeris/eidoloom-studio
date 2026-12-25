@@ -549,16 +549,16 @@ LOCAL_CHOICES = {
     # files: (Hugging Face repo, revision, path, size, sha256); a model in several files starts from the first
     "okyloom": [
         {"id": "qwen36", "alias": "okyloom-qwen3.6-35b-a3b", "title": "Okyloom Qwen3.6", "context": 131072, "download_gb": 22.7, "ram_gb": 24, "vram_gb": 16, "disk_gb": 2,
-         "label": "Qwen3.6-35B-A3B UD-Q4_K_M, 128K", "about": "the fastest of the three; text only here",
+         "label": "Qwen3.6-35B-A3B UD-Q4_K_M, 128K", "about": "the fastest of the three; text only",
          "files": [("unsloth/Qwen3.6-35B-A3B-MTP-GGUF", "5bc3e238d916f48a861bac2f8a1990a0e9b7e98d", "Qwen3.6-35B-A3B-UD-Q4_K_M.gguf", 22663387424,
                     "0b21525e972670ed59e1812e170b27c26355381f0656ecc4e25617ece7dac58b")]},
         {"id": "inkling", "alias": "okyloom-inkling-2-mini", "title": "Okyloom Inkling 2 Mini", "context": 131072, "download_gb": 17.6, "ram_gb": 24, "vram_gb": 16, "disk_gb": 2,
-         "label": "Inkling 2 Mini UD-Q4_K_XL, 128K", "about": "the model with the best result in Studio's benchmark; text only here",
+         "label": "Inkling 2 Mini UD-Q4_K_XL, 128K", "about": "the model with the best result in Studio's benchmark; text only",
          "files": [("unsloth/Inkling-2-Mini-GGUF", "8078d149286eec7193795413b9e0643da6d11fa1", "Inkling-2-Mini-UD-Q4_K_XL.gguf", 17629760736,
                     "e64276656f072e9b2197a61723667cbdb71da66a716ffd966e572c21088f3cd3")]},
         {"id": "mistral5-nano", "alias": "okyloom-mistral-5-nano", "title": "Okyloom Mistral 5 Nano", "context": 131072, "download_gb": 53.4, "ram_gb": 62, "vram_gb": 20, "disk_gb": 2,
          "label": "Mistral 5 Nano 95B UD-Q4_K_XL, 128K", "about": "much larger than the card: the rest of it stays in RAM, so it needs 64 GB; Mistral's own "
-                  "licence (free to use; very large companies and hosted services need a separate one)",
+                  "licence (free to use; very large companies and hosted services need a separate one); text only",
          "files": [("unsloth/NemoChonk-Nano-95B-A7B-Preview-GGUF", "230bd63684ec5070de38c6feecec8ce2767de429",
                     "UD-Q4_K_XL/NemoChonk-Nano-95B-A7B-Preview-UD-Q4_K_XL-00001-of-00002.gguf", 49524185280,
                     "acaa1922b5c5ec587179a7781ae1d144a985b7929406e9a21c4d59dc0a594c8d"),
@@ -567,6 +567,27 @@ LOCAL_CHOICES = {
                     "c874ab8b2eac25887ac94889ef1bf966f91945e35f107f020d1f1b84b94ff5c4")]},
     ],
 }
+
+
+def with_pictures(choice, spec, vram_gb, about, args=()):
+    """The same model with its picture file (a mmproj): a choice of its own, whose model file is linked when it is here."""
+    return dict(choice, id=choice["id"] + "-pictures", alias=choice["alias"] + "-pictures", title=choice["title"] + " with pictures",
+                label=choice["label"] + ", with pictures", download_gb=round(choice["download_gb"] + spec[3] / 1e9, 1), vram_gb=vram_gb, about=about,
+                files=choice["files"] + [spec], args=list(args))
+
+
+# Qwen3.6 misreads numbers in small pictures with fewer than 1024 tokens a picture (17 of 24 right, then 24 of 24)
+LOCAL_CHOICES["okyloom"] += [
+    with_pictures(LOCAL_CHOICES["okyloom"][0], ("unsloth/Qwen3.6-35B-A3B-GGUF", "a483e9e6cbd595906af30beda3187c2663a1118c", "mmproj-F16.gguf", 899283680,
+                  "8971ee4f331ff0a4c609374f32984b3d4e6dc086c0aa35f1d637fad1829e887f"), 16,
+                  "also reads pictures and sees the pages it makes; writes as fast as without them", ["--image-min-tokens", "1024"]),
+    with_pictures(LOCAL_CHOICES["okyloom"][1], ("unsloth/Inkling-2-Mini-GGUF", "8078d149286eec7193795413b9e0643da6d11fa1", "mmproj-F16.gguf", 639348160,
+                  "3bff75ffeb2d6e0371ba7bd42e30d26a7d98aea681fa44b03b5a20891cfa2c5f"), 16,
+                  "also reads pictures and sees the pages it makes; writes as fast as without them"),
+    with_pictures(LOCAL_CHOICES["okyloom"][2], ("unsloth/NemoChonk-Nano-95B-A7B-Preview-GGUF", "230bd63684ec5070de38c6feecec8ce2767de429", "mmproj-F16.gguf", 3339516384,
+                  "35d858593cc3a0e5a235e830a02a1aa01956e7f9ffc515475902eef2ae8776c0"), 24,
+                  "also reads pictures and sees the pages it makes; writes about a tenth slower than without them; needs 64 GB of RAM and has Mistral's own licence"),
+]
 # Okyloom's ready archive (github.com/tzivaeris/okyloom, MIT): the server, its launcher and the ROCm libraries they need.
 # Its models are entries of config model_servers with a start command, each on its own port from OKYLOOM_PORT up.
 OKYLOOM = {"version": "0.1.2", "size": 153503176, "sha256": "2ff9b32ccda0cafb75c88fc2c94f43d852a7cfff6fa5c63b8dba38cc3008d170",
@@ -873,7 +894,8 @@ class Installer:
         for c in item.get("choices", []):
             why, room = "", c.get("disk_gb", 12)                    # beside the model: what the engine and its build take
             here = bool(c.get("files")) and all(self.model_files(c, f) for f in c["files"])
-            download = 0 if here else c["download_gb"]
+            missing = sum(f[3] for f in c.get("files") or [] if not self.model_files(c, f))
+            download = 0 if here else min(c["download_gb"], max(0.1, round(missing / 1e9, 1))) if c.get("files") else c["download_gb"]
             if item.get("gfx") and (not vram or m.get("arch") != "x86_64"):
                 why = f"needs one of the {OKYLOOM['cards']} on an x86_64 machine"
             elif not vram:
@@ -1256,11 +1278,12 @@ class Installer:
             and any(first in s.get("command", "") for s in (listed() if listed else []))
 
     def model_files(self, choice, spec):
-        """The files on this machine with a model file's name and size: Okyloom's own, then the one PolyStrata downloaded."""
+        """The files on this machine with a model file's name and size: Okyloom's own, those of its other choices, then the one PolyStrata downloaded."""
         name, size = os.path.basename(spec[2]), spec[3]
         get = self.hooks.get("config_get")
         poly = os.path.expanduser((get("polystrata_dir") if get else "") or os.path.join(OPT, "PolyStrata")).rstrip("/")
-        found = [os.path.join(OPT, "okyloom", "models", choice["id"], name)] + glob.glob(glob.escape(poly) + "-data/models/*/" + glob.escape(name)) \
+        found = [os.path.join(OPT, "okyloom", "models", choice["id"], name)] \
+                + glob.glob(glob.escape(os.path.join(OPT, "okyloom", "models")) + "/*/" + glob.escape(name)) + glob.glob(glob.escape(poly) + "-data/models/*/" + glob.escape(name)) \
                 + glob.glob(glob.escape(os.path.join(OPT, "models")) + "/*/" + glob.escape(name))
         return [f for f in found if os.path.isfile(f) and os.path.getsize(f) == size]
 
@@ -1329,6 +1352,10 @@ class Installer:
         while any(re.search(rf":{port}(/|$)", s["url"]) for s in servers) or self.port_taken(port):
             port += 1
         command = [os.path.join(OPT, "okyloom", "current", "okyloom"), "serve", first, "--port", str(port), "--alias", spec["alias"], "-c", str(spec["context"])]
+        for name in (os.path.basename(f[2]) for f in spec["files"]):
+            if name.startswith("mmproj"):
+                command += ["--mmproj", os.path.join(os.path.dirname(first), name)]
+        command += spec.get("args") or []
         if add:
             add({"name": spec["title"], "url": f"http://127.0.0.1:{port}", "command": shlex.join(command)}, spec["alias"])
         self.log(f"   {spec['label']} installed; Studio starts it on port {port} when a chat picks {spec['alias']}")

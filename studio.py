@@ -24216,7 +24216,7 @@ def installer_add_model_server(server, model):
         stored["model_servers"] = listed
         write_json_atomic(APP.config_path, stored, private=private_config(stored))
         APP.cfg["model_servers"] = listed
-    extra_seen(server["url"], [[model, None]])
+    extra_seen(server["url"], [[model, True if "--mmproj" in shlex.split(server.get("command") or "") else None]])      # so its first message can carry a picture
     with APP.lock:
         APP.models_cache = {"t": 0.0, "models": [], "ok": False}
 

@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **Okyloom's models can read pictures.** Tools & setup → Local models → Okyloom now offers Qwen3.6-35B-A3B, Inkling 2 Mini and Mistral 5 Nano 95B **with pictures** too, so they take attached pictures and see the pages they make. The picture file (0.6 to 3.3 GB) is checked against its sha256, and a model file already installed is linked instead of downloaded again. The text-only choices stay as they were.
+
 ## 0.16.0 (2026-12-25)
 
 - **A file you save while the agent works is yours everywhere.** If you saved a file from the editor while a command that writes files was running, Studio could put your file back and show your change as the command's, so rejecting that card lost it. Your save is now left alone, also by the check for rejected changes, and it no longer appears among the run's changed files or as a file the agent left behind.

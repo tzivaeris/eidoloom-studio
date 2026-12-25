@@ -5719,6 +5719,22 @@ def test_installer(c):
     check("Okyloom's own files are checked too: a changed one is replaced, from the other copy here or by a download",
           os.path.samefile(first, kept) and digest(second) == digest(good) and len(fetched) == 1 and len(servers) == 2, fetched)
     servers.pop()
+    eye = os.path.join(work, "eye")
+    open(eye, "wb").write(b"picture part")
+    seeing = installer.with_pictures(spec, ("r", "v", "mmproj-F16.gguf", 12, digest(eye)), 16, "sees", ["--image-min-tokens", "1024"])
+    oky["choices"], good = [spec, seeing], eye
+    inst.job["options"] = {"okyloom": "t-pictures"}
+    fetched.clear()
+    offered = inst.choices(oky, inst.machine)[1]
+    inst.install_okyloom(oky)
+    words = shlex.split(servers[-1]["command"])
+    check("a model with pictures is a choice of its own: its model file is linked, only the picture file is downloaded, and the command names it",
+          not offered["here"] and offered["download_gb"] == 0.1 and fetched == ["https://huggingface.co/r/resolve/v/mmproj-F16.gguf"] and inst.okyloom_ready(seeing) and not inst.okyloom_ready(spec)
+          and os.path.samefile(words[2], kept) and words[-4:] == ["--mmproj", os.path.join(os.path.dirname(words[2]), "mmproj-F16.gguf"), "--image-min-tokens", "1024"]
+          and digest(words[-3]) == digest(eye) and servers[-1]["model"] == "okyloom-t-pictures", (offered, fetched, servers[-1]))
+    servers.pop()
+    oky["choices"] = [spec]
+    inst.job["options"] = {"okyloom": "t"}
     open(os.path.join(installer.OPT, "okyloom", "test", "bad"), "w").close()
     try:
         inst.install_okyloom(oky)
@@ -5740,6 +5756,9 @@ def test_installer(c):
         sm.installer_add_model_server(entry, "okyloom-t")
         stored = json.load(open(sm.APP.config_path))
         listed = [m["name"] for m in sm.extra_server_models(set())]
+        sm.installer_add_model_server({"name": "Sees", "url": "http://127.0.0.1:8", "command": "/nowhere/okyloom serve x --mmproj 'a b'"}, "okyloom-sees")
+        sees = {m["name"]: bool(m.get("vision")) for m in sm.extra_server_models(set())}
+        check("one installed with its picture file is listed as a model that sees, before its first start", sees == {"okyloom-t": False, "okyloom-sees": True}, sees)
         check("the installer's model server joins the config beside the others, and its model is listed before the first start",
               [s["name"] for s in stored["model_servers"]] == ["old", "Okyloom T"] and stored["port"] == 1 and stored["model_servers"][0]["key"] == "k"
               and listed == ["okyloom-t"], (stored, listed))
