@@ -549,7 +549,7 @@ LOCAL_CHOICES = {
     # files: (Hugging Face repo, revision, path, size, sha256); a model in several files starts from the first
     "okyloom": [
         {"id": "qwen36", "alias": "okyloom-qwen3.6-35b-a3b", "title": "Okyloom Qwen3.6", "context": 131072, "download_gb": 22.7, "ram_gb": 24, "vram_gb": 16, "disk_gb": 2,
-         "label": "Qwen3.6-35B-A3B UD-Q4_K_M, 128K", "about": "the fastest of the three; text only",
+         "label": "Qwen3.6-35B-A3B UD-Q4_K_M, 128K", "about": "the fastest of them; text only",
          "files": [("unsloth/Qwen3.6-35B-A3B-MTP-GGUF", "5bc3e238d916f48a861bac2f8a1990a0e9b7e98d", "Qwen3.6-35B-A3B-UD-Q4_K_M.gguf", 22663387424,
                     "0b21525e972670ed59e1812e170b27c26355381f0656ecc4e25617ece7dac58b")]},
         {"id": "inkling", "alias": "okyloom-inkling-2-mini", "title": "Okyloom Inkling 2 Mini", "context": 131072, "download_gb": 17.6, "ram_gb": 24, "vram_gb": 16, "disk_gb": 2,
@@ -587,7 +587,16 @@ LOCAL_CHOICES["okyloom"] += [
     with_pictures(LOCAL_CHOICES["okyloom"][2], ("unsloth/NemoChonk-Nano-95B-A7B-Preview-GGUF", "230bd63684ec5070de38c6feecec8ce2767de429", "mmproj-F16.gguf", 3339516384,
                   "35d858593cc3a0e5a235e830a02a1aa01956e7f9ffc515475902eef2ae8776c0"), 24,
                   "also reads pictures and sees the pages it makes; writes about a tenth slower than without them; needs 64 GB of RAM and has Mistral's own licence"),
+    # wholly on a 24 GB card with 64K; its table of per-layer embeddings (13 GB) stays in RAM
+    {"id": "qwen4-pictures", "alias": "okyloom-qwen4-35b-a3b-pictures", "title": "Okyloom Qwen4 with pictures", "context": 65536, "download_gb": 36.9, "ram_gb": 32, "vram_gb": 24, "disk_gb": 2,
+     "label": "Qwen4-35B-A3B Q4_K_M, 64K, with pictures", "about": "reads pictures and sees the pages it makes; fills nearly the whole card, so nothing else fits beside it",
+     "files": [("loom-fun/Qwen4-35B-A3B-GGUF", "900d704785a9c33062361bf7d773655f99d30fe6", "Qwen4-35B-A3B-Q4_K_M.gguf", 36007915136,
+                "064e8f1ca0dd253ca8e6ee0120824aec43c005163654e69f7f770bf640197dea"),
+               ("unsloth/Qwen4-35B-A3B-GGUF", "3260a77d6f04ad2a5b227b1915b6a1d148140fad", "mmproj-F16.gguf", 899283200,
+                "3805de49141d2695d7d399ec67766b9f9d9b5f7b00050c1f3e78b3793be77ac6")]},
 ]
+# Where Ollama keeps its models: its own setting, its Linux service, and a user's own ollama. A file there is named by its sha256.
+OLLAMA_MODELS = [p for p in (os.environ.get("OLLAMA_MODELS"), "/usr/share/ollama/.ollama/models", os.path.expanduser("~/.ollama/models")) if p]
 # Okyloom's ready archive (github.com/tzivaeris/okyloom, MIT): the server, its launcher and the ROCm libraries they need.
 # Its models are entries of config model_servers with a start command, each on its own port from OKYLOOM_PORT up.
 OKYLOOM = {"version": "0.1.2", "size": 153503176, "sha256": "2ff9b32ccda0cafb75c88fc2c94f43d852a7cfff6fa5c63b8dba38cc3008d170",
@@ -1278,14 +1287,19 @@ class Installer:
             and any(first in s.get("command", "") for s in (listed() if listed else []))
 
     def model_files(self, choice, spec):
-        """The files on this machine with a model file's name and size: Okyloom's own, those of its other choices, then the one PolyStrata downloaded."""
+        """The files on this machine with a model file's name and size: Okyloom's own, those of its other choices, the one PolyStrata downloaded, then Ollama's."""
         name, size = os.path.basename(spec[2]), spec[3]
         get = self.hooks.get("config_get")
         poly = os.path.expanduser((get("polystrata_dir") if get else "") or os.path.join(OPT, "PolyStrata")).rstrip("/")
         found = [os.path.join(OPT, "okyloom", "models", choice["id"], name)] \
                 + glob.glob(glob.escape(os.path.join(OPT, "okyloom", "models")) + "/*/" + glob.escape(name)) + glob.glob(glob.escape(poly) + "-data/models/*/" + glob.escape(name)) \
-                + glob.glob(glob.escape(os.path.join(OPT, "models")) + "/*/" + glob.escape(name))
-        return [f for f in found if os.path.isfile(f) and os.path.getsize(f) == size]
+                + glob.glob(glob.escape(os.path.join(OPT, "models")) + "/*/" + glob.escape(name)) \
+                + self.ollama_files(spec[4])
+        return [f for f in found if os.path.isfile(f) and os.path.getsize(f) == size and os.access(f, os.R_OK)]
+
+    @staticmethod
+    def ollama_files(sha):
+        return [os.path.join(p, "blobs", "sha256-" + sha) for p in OLLAMA_MODELS]
 
     def okyloom_engine(self):
         """Okyloom's ready archive, checked against its pinned sha256, in ~/.local/opt/okyloom/<version>, with `current`
@@ -1333,12 +1347,17 @@ class Installer:
                     continue
                 if here != target:
                     os.makedirs(os.path.dirname(target), exist_ok=True)
+                    if os.path.lexists(target + ".link"):
+                        os.remove(target + ".link")
                     try:
                         os.link(here, target + ".link")       # the same file under a second name: it takes no room, and stays when the other goes
-                        os.replace(target + ".link", target)
                     except OSError:
-                        self.log("   it is on another disk: downloading a copy")
-                        continue
+                        if here not in self.ollama_files(sha):
+                            self.log("   it is on another disk: downloading a copy")
+                            continue
+                        os.symlink(here, target + ".link")    # Ollama's service owns its files, and Linux lets only the owner hard link them
+                        self.log("   it is Ollama's file: if Ollama removes that model, install this one again")
+                    os.replace(target + ".link", target)
                 ready = True
                 break
             if ready:

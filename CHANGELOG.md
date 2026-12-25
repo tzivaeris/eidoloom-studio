@@ -3,6 +3,8 @@
 ## Unreleased
 
 - **Okyloom's models can read pictures.** Tools & setup → Local models → Okyloom now offers Qwen3.6-35B-A3B, Inkling 2 Mini and Mistral 5 Nano 95B **with pictures** too, so they take attached pictures and see the pages they make. The picture file (0.6 to 3.3 GB) is checked against its sha256, and a model file already installed is linked instead of downloaded again. The text-only choices stay as they were.
+- **Qwen4-35B-A3B on Okyloom, with pictures.** A new choice with 64K of context for cards with 24 GB (36.9 GB to download).
+- **Ollama's model files are used again.** When Ollama already has the exact file an Okyloom model needs, Tools & setup checks it by its sha256 and uses it where it is, so nothing is downloaded or stored twice. If Ollama later removes that model, install it again in Tools & setup.
 
 ## 0.16.0 (2026-12-25)
 

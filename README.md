@@ -304,10 +304,11 @@ it counts against your plan's Codex limits.
 **[Okyloom](https://github.com/tzivaeris/okyloom)** (MIT licence) is our own engine for AMD Radeon cards: llama.cpp tuned for the RX 7000 family, with the ROCm
 libraries it needs inside, so nothing is built or installed on the system. Tools & setup → Local models → Okyloom
 installs it with Qwen3.6-35B-A3B (22.7 GB), Inkling 2 Mini (17.6 GB) or Mistral 5 Nano 95B (53.4 GB, needs 64 GB of
-RAM), each checked against its sha256; a file PolyStrata already downloaded is used again. The first message to one of
+RAM), each checked against its sha256; a file PolyStrata or Ollama already has is used again. The first message to one of
 its models starts it. The model is listed in Account & settings → Models → More model servers, where you can also remove
 it. It is an early version, tried on an RX 7900 XTX. Each model can also be installed **with pictures**: its picture file
-(0.6 to 3.3 GB) is added, and the model file already there is used again.
+(0.6 to 3.3 GB) is added, and the model file already there is used again. Qwen4-35B-A3B (36.9 GB) comes with pictures
+and 64K of context, which a 24 GB card holds.
 
 [Strata](https://github.com/Niko1221/Strata) (MIT licence) runs Qwen3.8-Flash-Next, a 125B mixture-of-experts model, and
 its fine-tune Swift 1.5 on an ordinary graphics card with 64 GB of RAM. [PolyStrata](https://github.com/simplexai-labs/PolyStrata)

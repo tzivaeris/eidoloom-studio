@@ -5733,6 +5733,38 @@ def test_installer(c):
           and os.path.samefile(words[2], kept) and words[-4:] == ["--mmproj", os.path.join(os.path.dirname(words[2]), "mmproj-F16.gguf"), "--image-min-tokens", "1024"]
           and digest(words[-3]) == digest(eye) and servers[-1]["model"] == "okyloom-t-pictures", (offered, fetched, servers[-1]))
     servers.pop()
+    # Ollama's copy: found by its sha256; its service owns it, so a hard link is refused and a symbolic one is made
+    saved_ollama, real_link = installer.OLLAMA_MODELS, os.link
+    installer.OLLAMA_MODELS = [os.path.join(work, "ollama")]
+    os.makedirs(os.path.join(work, "ollama", "blobs"))
+    blob = os.path.join(work, "ollama", "blobs", "sha256-" + __import__("hashlib").sha256(b"ollama's one").hexdigest())
+    open(blob, "wb").write(b"ollama's one")
+    theirs = dict(spec, id="o", alias="okyloom-o", title="Okyloom O", files=[("r", "v", "o.gguf", 12, digest(blob))])
+    oky["choices"] = [theirs]
+    inst.job["options"] = {"okyloom": "o"}
+    fetched.clear()
+
+    def refused(a, b, **kw):
+        raise PermissionError(1, "Operation not permitted", a)
+    os.link = refused
+    try:
+        offered = inst.choices(oky, inst.machine)[0]
+        inst.install_okyloom(oky)
+    finally:
+        os.link = real_link
+    mine = inst.okyloom_model(theirs)
+    ready = inst.okyloom_ready(theirs)
+    check("a model file Ollama has is used where it is, with nothing downloaded",
+          offered["here"] and offered["download_gb"] == 0 and not fetched and os.path.islink(mine) and os.path.realpath(mine) == os.path.realpath(blob) and ready, (offered, fetched))
+    os.remove(blob)
+    good = os.path.join(work, "theirs")
+    open(good, "wb").write(b"ollama's one")
+    gone = inst.okyloom_ready(theirs)
+    inst.install_okyloom(oky)
+    check("once Ollama removes it the model is no longer installed, and installing again downloads it",
+          not gone and len(fetched) == 1 and not os.path.islink(mine) and digest(mine) == digest(good) and inst.okyloom_ready(theirs), fetched)
+    installer.OLLAMA_MODELS = saved_ollama
+    servers.pop()
     oky["choices"] = [spec]
     inst.job["options"] = {"okyloom": "t"}
     open(os.path.join(installer.OPT, "okyloom", "test", "bad"), "w").close()
