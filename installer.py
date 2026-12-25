@@ -546,19 +546,19 @@ LOCAL_CHOICES = {
         {"id": "swift-iq2_xs", "family": "swift", "model": "IQ2_XS", "context": 262144, "download_gb": 68.0, "ram_gb": 48, "vram_gb": 12,
          "label": "Swift 1.5 IQ2_XS", "about": "2-bit: less RAM, a little lower quality"},
     ],
-    # files: (Hugging Face repo, revision, path, size, sha256); a model in several files starts from the first
+    # files: (Hugging Face repo, revision, path, size, sha256); a model in several files starts from the first.
+    # replaced: its choice with pictures is offered instead; this one is listed only where it is installed
     "okyloom": [
         {"id": "qwen36", "alias": "okyloom-qwen3.6-35b-a3b", "title": "Okyloom Qwen3.6", "context": 131072, "download_gb": 22.7, "ram_gb": 24, "vram_gb": 16, "disk_gb": 2,
-         "label": "Qwen3.6-35B-A3B UD-Q4_K_M, 128K", "about": "the fastest of them; text only",
+         "label": "Qwen3.6-35B-A3B UD-Q4_K_M, 128K", "about": "text only", "replaced": True,
          "files": [("unsloth/Qwen3.6-35B-A3B-MTP-GGUF", "5bc3e238d916f48a861bac2f8a1990a0e9b7e98d", "Qwen3.6-35B-A3B-UD-Q4_K_M.gguf", 22663387424,
                     "0b21525e972670ed59e1812e170b27c26355381f0656ecc4e25617ece7dac58b")]},
         {"id": "inkling", "alias": "okyloom-inkling-2-mini", "title": "Okyloom Inkling 2 Mini", "context": 131072, "download_gb": 17.6, "ram_gb": 24, "vram_gb": 16, "disk_gb": 2,
-         "label": "Inkling 2 Mini UD-Q4_K_XL, 128K", "about": "the model with the best result in Studio's benchmark; text only",
+         "label": "Inkling 2 Mini UD-Q4_K_XL, 128K", "about": "text only", "replaced": True,
          "files": [("unsloth/Inkling-2-Mini-GGUF", "8078d149286eec7193795413b9e0643da6d11fa1", "Inkling-2-Mini-UD-Q4_K_XL.gguf", 17629760736,
                     "e64276656f072e9b2197a61723667cbdb71da66a716ffd966e572c21088f3cd3")]},
         {"id": "mistral5-nano", "alias": "okyloom-mistral-5-nano", "title": "Okyloom Mistral 5 Nano", "context": 131072, "download_gb": 53.4, "ram_gb": 62, "vram_gb": 20, "disk_gb": 2,
-         "label": "Mistral 5 Nano 95B UD-Q4_K_XL, 128K", "about": "much larger than the card: the rest of it stays in RAM, so it needs 64 GB; Mistral's own "
-                  "licence (free to use; very large companies and hosted services need a separate one); text only",
+         "label": "Mistral 5 Nano 95B UD-Q4_K_XL, 128K", "about": "cannot read pictures; writes about a tenth faster and fits a 20 GB card; needs 64 GB of RAM and has Mistral's own licence",
          "files": [("unsloth/NemoChonk-Nano-95B-A7B-Preview-GGUF", "230bd63684ec5070de38c6feecec8ce2767de429",
                     "UD-Q4_K_XL/NemoChonk-Nano-95B-A7B-Preview-UD-Q4_K_XL-00001-of-00002.gguf", 49524185280,
                     "acaa1922b5c5ec587179a7781ae1d144a985b7929406e9a21c4d59dc0a594c8d"),
@@ -571,22 +571,24 @@ LOCAL_CHOICES = {
 
 def with_pictures(choice, spec, vram_gb, about, args=()):
     """The same model with its picture file (a mmproj): a choice of its own, whose model file is linked when it is here."""
-    return dict(choice, id=choice["id"] + "-pictures", alias=choice["alias"] + "-pictures", title=choice["title"] + " with pictures",
+    return dict({k: v for k, v in choice.items() if k != "replaced"}, id=choice["id"] + "-pictures", alias=choice["alias"] + "-pictures", title=choice["title"] + " with pictures",
                 label=choice["label"] + ", with pictures", download_gb=round(choice["download_gb"] + spec[3] / 1e9, 1), vram_gb=vram_gb, about=about,
                 files=choice["files"] + [spec], args=list(args))
 
 
 # Qwen3.6 misreads numbers in small pictures with fewer than 1024 tokens a picture (17 of 24 right, then 24 of 24)
-LOCAL_CHOICES["okyloom"] += [
-    with_pictures(LOCAL_CHOICES["okyloom"][0], ("unsloth/Qwen3.6-35B-A3B-GGUF", "a483e9e6cbd595906af30beda3187c2663a1118c", "mmproj-F16.gguf", 899283680,
+TEXT_ONLY = LOCAL_CHOICES["okyloom"]
+LOCAL_CHOICES["okyloom"] = [
+    with_pictures(TEXT_ONLY[0], ("unsloth/Qwen3.6-35B-A3B-GGUF", "a483e9e6cbd595906af30beda3187c2663a1118c", "mmproj-F16.gguf", 899283680,
                   "8971ee4f331ff0a4c609374f32984b3d4e6dc086c0aa35f1d637fad1829e887f"), 16,
-                  "also reads pictures and sees the pages it makes; writes as fast as without them", ["--image-min-tokens", "1024"]),
-    with_pictures(LOCAL_CHOICES["okyloom"][1], ("unsloth/Inkling-2-Mini-GGUF", "8078d149286eec7193795413b9e0643da6d11fa1", "mmproj-F16.gguf", 639348160,
+                  "the fastest of them; reads pictures and sees the pages it makes", ["--image-min-tokens", "1024"]),
+    with_pictures(TEXT_ONLY[1], ("unsloth/Inkling-2-Mini-GGUF", "8078d149286eec7193795413b9e0643da6d11fa1", "mmproj-F16.gguf", 639348160,
                   "3bff75ffeb2d6e0371ba7bd42e30d26a7d98aea681fa44b03b5a20891cfa2c5f"), 16,
-                  "also reads pictures and sees the pages it makes; writes as fast as without them"),
-    with_pictures(LOCAL_CHOICES["okyloom"][2], ("unsloth/NemoChonk-Nano-95B-A7B-Preview-GGUF", "230bd63684ec5070de38c6feecec8ce2767de429", "mmproj-F16.gguf", 3339516384,
+                  "the model with the best result in Studio's benchmark; reads pictures and sees the pages it makes"),
+    with_pictures(TEXT_ONLY[2], ("unsloth/NemoChonk-Nano-95B-A7B-Preview-GGUF", "230bd63684ec5070de38c6feecec8ce2767de429", "mmproj-F16.gguf", 3339516384,
                   "35d858593cc3a0e5a235e830a02a1aa01956e7f9ffc515475902eef2ae8776c0"), 24,
-                  "also reads pictures and sees the pages it makes; writes about a tenth slower than without them; needs 64 GB of RAM and has Mistral's own licence"),
+                  "reads pictures and sees the pages it makes; much larger than the card: the rest of it stays in RAM, so it needs 64 GB; Mistral's own "
+                  "licence (free to use; very large companies and hosted services need a separate one)"),
     # wholly on a 24 GB card with 64K; its table of per-layer embeddings (13 GB) stays in RAM
     {"id": "qwen4-pictures", "alias": "okyloom-qwen4-35b-a3b-pictures", "title": "Okyloom Qwen4 with pictures", "context": 65536, "download_gb": 36.9, "ram_gb": 32, "vram_gb": 24, "disk_gb": 2,
      "label": "Qwen4-35B-A3B Q4_K_M, 64K, with pictures", "about": "reads pictures and sees the pages it makes; fills nearly the whole card, so nothing else fits beside it",
@@ -594,7 +596,7 @@ LOCAL_CHOICES["okyloom"] += [
                 "064e8f1ca0dd253ca8e6ee0120824aec43c005163654e69f7f770bf640197dea"),
                ("unsloth/Qwen4-35B-A3B-GGUF", "3260a77d6f04ad2a5b227b1915b6a1d148140fad", "mmproj-F16.gguf", 899283200,
                 "3805de49141d2695d7d399ec67766b9f9d9b5f7b00050c1f3e78b3793be77ac6")]},
-]
+] + [dict(c, label=c["label"] + ", text only") for c in reversed(TEXT_ONLY)]
 # Where Ollama keeps its models: its own setting, its Linux service, and a user's own ollama. A file there is named by its sha256.
 OLLAMA_MODELS = [p for p in (os.environ.get("OLLAMA_MODELS"), "/usr/share/ollama/.ollama/models", os.path.expanduser("~/.ollama/models")) if p]
 # Okyloom's ready archive (github.com/tzivaeris/okyloom, MIT): the server, its launcher and the ROCm libraries they need.
@@ -916,10 +918,13 @@ class Installer:
             elif download + room > m.get("disk_free_gb", 0):
                 why = f"needs {download + room:.0f} GB free on disk; {m.get('disk_free_gb', 0):g} GB are free"
             ids = {o["id"] for o in item.get("choices", [])}        # "inkling-ud-q4_k_xl-256k" is its own choice, not the 128K one
+            installed = any(s == c["id"] or (s.startswith(c["id"] + "-") and s not in ids) for s in have)
+            if c.get("replaced") and not installed:
+                continue
             out.append({"id": c["id"], "label": c["label"], "about": c["about"], "download_gb": download, "ram_gb": c["ram_gb"],
                         "here": here, "disk_gb": download + room,
                         "fits": not why, "why": why,
-                        "installed": any(s == c["id"] or (s.startswith(c["id"] + "-") and s not in ids) for s in have)})
+                        "installed": installed})
         return out
 
     def status(self, item, m):
@@ -1261,6 +1266,8 @@ class Installer:
         """The model chosen on the page, or the first that fits and is missing; None when that one is installed already."""
         wanted = (self.job or {}).get("options", {}).get(item["id"])
         choices = {c["id"]: c for c in self.choices(item, m)}
+        if wanted and wanted not in choices:
+            raise Fail("that model is no longer offered: reload the page and pick another")
         choice = choices.get(wanted) if wanted else next((c for c in choices.values() if c["fits"] and not c["installed"]), None)
         if not choice:
             raise Fail("no model of it fits this machine" if not any(c["fits"] for c in choices.values()) else "its models are all installed")

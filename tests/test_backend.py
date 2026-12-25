@@ -5683,7 +5683,26 @@ def test_installer(c):
     open(kept.replace("00001", "00002", 1), "wb").write(b"other bytes")            # the right name and size, other contents
     good = os.path.join(work, "second")
     open(good, "wb").write(b"second part"[:11])
-    spec = dict(oky["choices"][0], id="t", alias="okyloom-t", title="Okyloom T", download_gb=1, ram_gb=1,
+    offered = lambda: [c["id"] for c in inst.choices(oky, inst.machine)]
+    new, saved_ready = offered(), inst.okyloom_ready
+    inst.okyloom_ready = lambda c: c["id"] == "qwen36"
+    old = {c["id"]: c for c in inst.choices(oky, inst.machine)}
+    inst.job = {"options": {}, "log": [], "progress": None}
+    then = inst.wanted_choice(oky, inst.machine)["id"]
+    inst.okyloom_ready = saved_ready
+    first_pick = inst.wanted_choice(oky, inst.machine)["id"]
+    inst.job["options"] = {"okyloom": "qwen36"}                 # a page opened before the list changed
+    try:
+        inst.wanted_choice(oky, inst.machine)
+        said = ""
+    except installer.Fail as e:
+        said = str(e)
+    check("Okyloom's models are offered with pictures first; only Mistral 5 Nano has a text-only choice beside it",
+          new == ["qwen36-pictures", "inkling-pictures", "mistral5-nano-pictures", "qwen4-pictures", "mistral5-nano"] and first_pick == "qwen36-pictures", (new, first_pick))
+    check("a text-only model installed before stays listed as installed, and its choice with pictures can be added",
+          old["qwen36"]["installed"] and "text only" in old["qwen36"]["label"] and "inkling" not in old and not old["qwen36-pictures"]["installed"] and then == "qwen36-pictures", old)
+    check("a choice that is no longer offered is refused with the reason", "no longer offered" in said, said)
+    spec = dict({k: v for k, v in oky["choices"][0].items() if k not in ("args", "replaced")}, id="t", alias="okyloom-t", title="Okyloom T", download_gb=1, ram_gb=1,
                 files=[("r", "v", "a-00001-of-00002.gguf", 10, digest(kept)), ("r", "v", "sub/a-00002-of-00002.gguf", 11, digest(good))])
     saved_choices, oky["choices"] = oky["choices"], [spec]
     servers, fetched = [{"name": "mine", "url": "http://127.0.0.1:9941", "command": ""}], []
