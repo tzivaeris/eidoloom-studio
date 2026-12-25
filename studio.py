@@ -9196,7 +9196,7 @@ def check_rejected_after(run, before):
             now = current_text(path)
         except (ApiError, OSError):
             continue
-        if now is None or now == old:
+        if now is None or now == old or saved_by_person(path):      # the person may make a change they rejected
             continue
         sig = edit_signature(old, now)
         now_too = repeats_rejected(run, rel, sig) or holds_rejected(run, rel, sig) or part_of_rejected(run, rel, sig)
@@ -11095,7 +11095,7 @@ def command_edits_after(run, before, skip=()):
         if old and old[2] is None:
             continue                                   # it was binary or too big before: nothing to compare with
         old_text = old[2] if old else None
-        if old_text == text:
+        if old_text == text or saved_by_person(os.path.join(run.ws["path"], rel)):     # a save from the editor meanwhile is not the command's
             continue
         changed[rel] = (old_text, text)
     if not changed:
@@ -11481,7 +11481,7 @@ def leftovers(run, summary=""):
     edited = {ev.get("path") for ev in run.events if ev["type"] == "file_changed"} - getattr(run, "command_made", set())
     shown = []
     for rel in sorted(set(now) - set(run.files_before) - edited):
-        if build_output(run.ws["path"], rel):
+        if build_output(run.ws["path"], rel) or saved_by_person(os.path.join(run.ws["path"], rel)):
             continue
         top = rel.split("/", 1)[0] + "/" if "/" in rel else rel
         if top.rstrip("/") + "/" in {e.split("/", 1)[0] + "/" for e in edited if "/" in e} and "/" in rel:
@@ -12150,17 +12150,28 @@ OUTWARD_LOCAL = [
 OUTWARD_HOST = [(r"\bdocker\s+(?:rm|stop|kill|run|restart|compose\s+(?:up|down|rm|stop))\b", "it changes Docker containers on this machine")]
 # Where this account keeps keys and logins. A command on the host runs with the account's rights and can read them all; naming
 # one is asked about even with auto-run. A reading of the text, not a wall: only the box and the Sandbox keep these out of reach.
-SECRET_PLACES_RE = re.compile(r"(?:~|\$HOME|\$\{HOME\}|/home/[^/\s]+|/root)/\.(?:ssh|gnupg|aws|azure|kube|netrc|git-credentials|pypirc|npmrc|"
-                              r"docker/config\.json|config/(?:gh|gcloud|hub)|codex/auth\.json|local/share/keyrings|password-store)\b")
+SECRET_NAMES = (r"\.(?:ssh|gnupg|aws|azure|kube|netrc|git-credentials|pypirc|npmrc|"
+                r"docker/config\.json|config/(?:gh|gcloud|hub)|codex/auth\.json|local/share/keyrings|password-store)(?![\w.-])")
+SECRET_PLACES_RE = re.compile(r"(?:~[\w.-]*|\$HOME|\$\{HOME\}|/home/[^/\s]+|/root)/+" + SECRET_NAMES)
+SECRET_BARE_RE = re.compile(r"(?<![\w/.~$}-])(?:\./)?" + SECRET_NAMES)        # .ssh/id_rsa, named after a cd to the home folder
+SECRET_UP_RE = re.compile(r"(?<![\w/~$}.-])((?:[\w.-]+/)*\.\./(?:[\w.-]+/)*)" + SECRET_NAMES)
+HOME_CD_RE = re.compile(r"(?:^|[;&|(\n])\s*(?:cd|pushd)[ \t]*(?:(?:--[ \t]+)?(?:~|\$HOME|\$\{HOME\})/*)?[ \t]*(?=$|[;&|)\n])")
 SECRET_COMMAND_RE = re.compile(r"\bgh\s+auth\s+(?:token|status\s+(?:-t|--show-token))\b|\bgit\s+credential(?:-\w+)?\s+(?:fill|get)\b|"
                                r"\bsecret-tool\s+lookup\b|\bsecurity\s+find-\w+-password\b")
 
 
 def secret_places(text, project=""):
     """Why a command reaches this account's keys or Studio's own data (accounts, saved tokens), or ""."""
-    if SECRET_PLACES_RE.search(text) or SECRET_COMMAND_RE.search(text):
-        return "it reads where this machine keeps keys or logins"
     home = os.path.expanduser("~")
+    bare = text.replace('"', "").replace("'", "")          # "$HOME"/.ssh is ~/.ssh
+    for own in {home, os.path.realpath(home)} - {"/"}:       # a home folder may be anywhere, and be written out
+        bare = re.sub(re.escape(own) + r"(?=$|[/\s;&|)])", "~", bare)
+    if (SECRET_PLACES_RE.search(bare) or SECRET_COMMAND_RE.search(text)
+            or HOME_CD_RE.search(bare) and SECRET_BARE_RE.search(bare, HOME_CD_RE.search(bare).end())):
+        return "it reads where this machine keeps keys or logins"
+    for up in SECRET_UP_RE.finditer(bare) if project else ():       # ../../.ssh, from a project inside the home folder
+        if not (os.path.normpath(os.path.join(project, up.group(1))) + "/").startswith(project + "/"):
+            return "it reads where this machine keeps keys or logins"
     places = [getattr(APP, "data_dir", ""), getattr(APP, "config_path", "")]
     for place in {fn(p) for p in places if p for fn in (os.path.realpath, os.path.abspath)}:
         if project and (project + "/").startswith(place + "/"):     # a project kept inside Studio's data (Time-skip's copy)
@@ -19408,6 +19419,7 @@ def run_files(run, before):
                 files[path] = "deleted"
             elif after[path] != before[path]:
                 files[path] = "changed"
+        files = {path: status for path, status in files.items() if status == "deleted" or not saved_by_person(os.path.join(run.ws["path"], path))}
     for path, edit in edits.items():
         files.setdefault(path, {"create": "new", "delete": "deleted"}.get(edit["action"], "changed"))
     out = [{"path": path, "status": status, **({"added": edits[path]["added"], "removed": edits[path]["removed"]} if path in edits else {})}

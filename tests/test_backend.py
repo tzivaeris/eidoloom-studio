@@ -3087,6 +3087,35 @@ def test_box_rollback(tmp, gw_port):
         lost, over, where = sm.box_settle(srun.ws, srun.box_copies.store, state)
         check("a file the person saves from the editor while a boxed command runs is not taken for the command's change, also after a restart",
               over == ["its.py"] and lost == [] and open(os.path.join(saved_root, "mine.py")).read() == "saved in the editor\n", (lost, over))
+        kept = {name: (1, 4, "old\n") for name in ("mine.py", "its.py", "both.py")}
+        sm.write_bytes(os.path.join(saved_root, "mine.py"), b"saved in the editor\n")
+        sm.note_own_write(os.path.join(saved_root, "mine.py"))
+        sm.write_bytes(os.path.join(saved_root, "both.py"), b"saved first\n")
+        sm.note_own_write(os.path.join(saved_root, "both.py"))
+        with open(os.path.join(saved_root, "both.py"), "a") as fh:
+            fh.write("then the command\n")
+        edited, apply_was, rejected_was = [], sm.apply_edit, sm.repeats_rejected
+        sm.apply_edit = lambda run, rel, path, old, new: (edited.append(rel), sm.write_bytes(path, new.encode()), (True, "ok", ""))[2]
+        sm.repeats_rejected = lambda run, rel, sig: True
+        try:
+            crun = types.SimpleNamespace(ws={"path": saved_root, "id": "w"}, id="saved2", session={"id": "s"}, events=[], emit=lambda *a, **k: None, ask=lambda **k: ("reject", ""))
+            sm.command_edits_after(crun, kept)
+            check("a file the person saves while a command writes files is not put back or shown as the command's edit; one the command changed after the save is",
+                  sorted(edited) == ["both.py", "its.py"] and open(os.path.join(saved_root, "mine.py")).read() == "saved in the editor\n", edited)
+            notes = sm.check_rejected_after(crun, {"mine.py": "old\n", "its.py": "old\n"})
+            check("a rejected change the person makes in the editor stays, and the same change by a command is put back",
+                  len(notes) == 1 and open(os.path.join(saved_root, "mine.py")).read() == "saved in the editor\n"
+                  and open(os.path.join(saved_root, "its.py")).read() == "old\n", notes)
+        finally:
+            sm.apply_edit, sm.repeats_rejected = apply_was, rejected_was
+        with open(os.path.join(saved_root, "its.py"), "w") as fh:
+            fh.write("by the command\n")
+        sm.write_bytes(os.path.join(saved_root, "new.md"), b"a new note of the person\n")
+        sm.note_own_write(os.path.join(saved_root, "new.md"))
+        had = {"mine.py": (0, 0), "its.py": (0, 0), "both.py": (0, 0)}
+        frun = types.SimpleNamespace(ws={"path": saved_root, "id": "w"}, events=[], files_before=had, leftover_noted=False, plan_mode=False)
+        check("the files card and the check for files left behind leave out what the person saved meanwhile",
+              [f["path"] for f in sm.run_files(frun, had)] == ["both.py", "its.py"] and sm.leftovers(frun) == [], (sm.run_files(frun, had), sm.leftovers(frun)))
         srun.box_copies.settled()
         check("the saves noted beside a command go when it is settled", not os.path.exists(os.path.join(srun.box_copies.store, "saved.jsonl")))
         big_root = os.path.join(tmp, "rollback-unprotected")
@@ -11022,6 +11051,16 @@ def test_repeat_and_stray(c, projects, gw_port):
             own.wait()
         check("a command that names where this account keeps keys or logins, or Studio's own data, asks even with auto-run",
               all(secret.values()) and not any(no_secret.values()), (secret, no_secret))
+        home_was, os.environ["HOME"] = os.environ.get("HOME"), "/srv/far/home"
+        far = os.environ["HOME"]
+        try:
+            named = [c for c in (f"cat {far}/.ssh/id_ed25519", f"cd {far} && ls -la .aws", 'cat "$HOME"/.ssh/id_rsa', "cd ~ && cat .ssh/id_rsa", "cd; cat .ssh/id_rsa",
+                                 "cd $HOME\ncat .config/gh/hosts.yml", "(cd ~; cat .netrc)", "cat ~/'.ssh'/id_rsa", "cat ../../.ssh/id_rsa", "ls src/../../../me/.aws") if not sm.secret_places(c, "/srv/p/app")]
+            not_keys = [c for c in ("cat .npmrc", "cd src && cat .npmrc", "cd ~/project && cat .npmrc", "echo '.ssh' >> .gitignore", "cd ~ && ls", "cat docs/.ssh-notes.md", "cat src/../.npmrc") if sm.secret_places(c, "/srv/p/app")]
+        finally:
+            os.environ["HOME"] = home_was
+        check("the keys are recognised when the home folder is written out, quoted or entered first, and a project's own .npmrc is not taken for them",
+              not named and not not_keys, (named, not_keys))
         check("outward commands are told apart: pushes, publishing, deploy scripts, remote writes, sudo, other processes, paths outside",
               all(asks.values()) and not any(passes.values()), ({k: v for k, v in asks.items() if not v}, {k: v for k, v in passes.items() if v}))
         check("data sent to a service on this machine that the project did not start asks; the folder's own server does not",
