@@ -569,8 +569,8 @@ LOCAL_CHOICES = {
 }
 # Okyloom's ready archive (github.com/tzivaeris/okyloom, MIT): the server, its launcher and the ROCm libraries they need.
 # Its models are entries of config model_servers with a start command, each on its own port from OKYLOOM_PORT up.
-OKYLOOM = {"version": "0.1.1", "size": 150674524, "sha256": "29db28d51606b206687930a8c8e402e9d4c3b603e4caf970885baefa0ae5f102",
-           "url": "https://github.com/tzivaeris/okyloom/releases/download/v0.1.1/okyloom-0.1.1-linux-x86_64-rdna3.tar.xz",
+OKYLOOM = {"version": "0.1.2", "size": 153503176, "sha256": "2ff9b32ccda0cafb75c88fc2c94f43d852a7cfff6fa5c63b8dba38cc3008d170",
+           "url": "https://github.com/tzivaeris/okyloom/releases/download/v0.1.2/okyloom-0.1.2-linux-x86_64-rdna3.tar.xz",
            "gfx": ["gfx1100", "gfx1101", "gfx1102"], "cards": "Radeon RX 7000 cards (RDNA3)"}
 OKYLOOM_PORT = 9941
 LOCAL_KEYS = {"strata": "strata_dir", "polystrata": "polystrata_dir"}
